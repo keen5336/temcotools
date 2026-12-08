@@ -33,7 +33,7 @@ export default function PickWaveLocationsEditor({ locations, onChange }: { locat
           <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => void update("GET")}>Refresh locations</button>
         </div>
         <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); void update("POST", name); }}>
-          <label className="form-control"><span className="label font-semibold">New location</span><input className="input input-bordered uppercase" value={name} onChange={(event) => setName(event.target.value)} maxLength={32} placeholder="Example: 8-E" disabled={busy} /></label>
+          <label className="form-control"><span className="label font-semibold">New location</span><input className="input input-bordered uppercase" value={name} onChange={(event) => setName(event.target.value)} maxLength={32} placeholder="Example: STG-12-C" disabled={busy} /></label>
           <button className="btn btn-primary" disabled={busy || !name.trim()}>Add location</button>
         </form>
         {error ? <div role="alert" className="alert alert-error"><span>{error}</span></div> : null}

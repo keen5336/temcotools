@@ -58,6 +58,7 @@ export const ACTIONS: readonly AppAction[] = [
   route("mars.audit.report", "Generate a saved audit report snapshot.", "write", "POST", "/api/mars/audit/[auditSessionId]/reports", z.object({ label: str.optional() }).strict()),
   route("pick_waves.preview", "Preview an uploaded pick workbook before import.", "read", "POST", "/api/pick-waves/preview", undefined, true),
   route("pick_waves.create", "Create a pick wave. form.name is required; form.routeMappings is a JSON string array of routeNumber/stagingLocation. Include every route from the preview, with null for No Location.", "write", "POST", "/api/pick-waves", undefined, true),
+  route("pick_waves.import_wms", "Import a pick wave directly from a connected WMS API relay, auto-mapping routes to configured STG-* staging locations from the Dispatch Board.", "write", "POST", "/api/pick-waves/wms", z.object({ name: z.string().min(1).max(120), dispatchDate: z.string().min(8).max(20), connectionId: id.optional(), columnName: z.string().min(1).max(64).optional() }).strict()),
   route("pick_waves.archive", "Archive or restore a pick wave.", "write", "PATCH", "/api/pick-waves/[id]", archive),
   route("pick_waves.routes", "Replace route/staging mappings, using configured staging locations.", "write", "PUT", "/api/pick-waves/[id]/routes", z.object({ routeMappings }).strict()),
   route("pick_waves.scan", "Scan an LPN or item in a pick wave.", "write", "POST", "/api/pick-waves/[id]/scan", z.object({ scannedValue: id }).strict()),

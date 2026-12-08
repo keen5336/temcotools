@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
+import { useApiRelays } from "@/components/api-relay/ApiRelayProvider";
 import PickWaveLocationsEditor from "./PickWaveLocationsEditor";
 
 export interface PickWaveSummary {
@@ -21,12 +22,21 @@ export interface PickWaveSummary {
 
 interface SpreadsheetPreview { itemCount: number; routeNumbers: string[]; missingColumns: string[] }
 
+function defaultDispatchDate() {
+  const date = new Date();
+  if (date.getHours() >= 12) date.setDate(date.getDate() + 1);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
 export default function PickWavesClient({ initialWaves, initialLocations }: { initialWaves: PickWaveSummary[]; initialLocations: string[] }) {
   const router = useRouter();
+  const api = useApiRelays();
   const [waves, setWaves] = useState(initialWaves);
   const [locations, setLocations] = useState(initialLocations);
   const [showArchived, setShowArchived] = useState(false);
   const [name, setName] = useState("");
+  const [dispatchDate, setDispatchDate] = useState(defaultDispatchDate);
+  const [importingWms, setImportingWms] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<SpreadsheetPreview | null>(null);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
@@ -36,6 +46,11 @@ export default function PickWavesClient({ initialWaves, initialLocations }: { in
   const visibleWaves = useMemo(() => waves.filter((wave) => Boolean(wave.archivedAt) === showArchived), [waves, showArchived]);
   const assignedLocations = useMemo(() => new Set(Object.values(assignments).filter(Boolean)), [assignments]);
   const noLocationRoutes = preview?.routeNumbers.filter((route) => !assignments[route]) ?? [];
+  const wmsConnection = useMemo(
+    () => api.status?.connections.find((connection) => connection.relayId === "wms" && connection.ready) ?? null,
+    [api.status],
+  );
+  const wmsConnected = Boolean(wmsConnection);
 
   async function handleFile(fileValue: File | null) {
     setFile(fileValue); setPreview(null); setAssignments({}); setError(null);
@@ -59,6 +74,32 @@ export default function PickWavesClient({ initialWaves, initialLocations }: { in
     setLocations(next);
     setAssignments((current) => Object.fromEntries(Object.entries(current).map(([route, location]) => [route, next.includes(location) ? location : ""])));
     router.refresh();
+  }
+
+  async function handleWmsImport() {
+    if (!wmsConnection || !name.trim() || !dispatchDate || importingWms || isPending) return;
+    setImportingWms(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/pick-waves/wms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.trim(),
+          dispatchDate,
+          connectionId: wmsConnection.id,
+        }),
+      });
+      const payload = await response.json() as { ok: true; pickWave: { id: string } } | { ok: false; error: string };
+      if (!response.ok || !payload.ok) {
+        throw new Error("error" in payload ? payload.error : "Failed to import pick wave from WMS.");
+      }
+      router.push(`/tools/pick-waves/${encodeURIComponent(payload.pickWave.id)}`);
+      router.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Failed to import pick wave from WMS.");
+      setImportingWms(false);
+    }
   }
 
   function handleCreate(event: React.FormEvent<HTMLFormElement>) {
@@ -102,17 +143,90 @@ export default function PickWavesClient({ initialWaves, initialLocations }: { in
         <form className="card-body gap-5" onSubmit={handleCreate}>
           <div>
             <h2 className="card-title">Create Pick Wave</h2>
-            <p className="text-sm text-base-content/65 mt-1">Upload an XLSX workbook first. Its routes will populate the staging map, defaulting to No Location.</p>
+            <p className="text-sm text-base-content/65 mt-1">Name the pick wave, then import directly from the connected WMS relay or upload an XLSX backup spreadsheet.</p>
           </div>
+
+          <label className="form-control max-w-xl">
+            <span className="label font-semibold">Pick-wave name</span>
+            <input className="input input-bordered" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: AM Wave - Dec 9" disabled={importingWms || isPending} />
+          </label>
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <label className="form-control">
-              <span className="label font-semibold">Pick-wave name</span>
-              <input className="input input-bordered" maxLength={120} value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: AM Wave - West" />
-            </label>
-            <label className="form-control">
-              <span className="label font-semibold">Pick spreadsheet (.xlsx)</span>
-              <input className="file-input file-input-bordered w-full" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void handleFile(event.target.files?.[0] ?? null)} />
-            </label>
+            <div className="rounded-xl border border-base-300 bg-base-200/40 p-4 flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-semibold flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block h-2.5 w-2.5 rounded-full ${wmsConnected ? "bg-success" : "bg-base-content/30"}`}
+                    />
+                    Live WMS Import
+                  </h3>
+                  <span className={`badge badge-sm ${wmsConnected ? "badge-success badge-outline" : "badge-ghost"}`}>
+                    {wmsConnected ? `Connected${wmsConnection?.dmpUser ? ` · ${wmsConnection.dmpUser}` : ""}` : "Not connected"}
+                  </span>
+                </div>
+                <p className="text-sm text-base-content/65">
+                  Pulls Dispatch Board routes, delivery LPNs, and <span className="font-mono text-xs">STG-*</span> load locations directly from WMS.
+                </p>
+                <label className="form-control max-w-xs">
+                  <span className="label py-1 text-sm font-medium">Dispatch date</span>
+                  <input
+                    className="input input-bordered input-sm"
+                    type="date"
+                    value={dispatchDate}
+                    onChange={(event) => setDispatchDate(event.target.value)}
+                    disabled={importingWms || isPending}
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  className="btn btn-primary gap-2"
+                  disabled={!wmsConnected || !name.trim() || !dispatchDate || importingWms || isPending}
+                  onClick={() => void handleWmsImport()}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`inline-block h-2.5 w-2.5 rounded-full ring-2 ring-base-100/70 ${wmsConnected ? "bg-success" : "bg-base-content/35"}`}
+                  />
+                  {importingWms ? (
+                    <>
+                      <span className="loading loading-spinner loading-xs" />
+                      Importing from WMS…
+                    </>
+                  ) : (
+                    "Import From WMS"
+                  )}
+                </button>
+                {!wmsConnected ? (
+                  <Link href="/configuration" className="link link-primary text-sm">Connect WMS relay</Link>
+                ) : !name.trim() ? (
+                  <span className="text-xs text-base-content/60">Enter a pick-wave name to import.</span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-base-200 p-4 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <h3 className="font-semibold">Spreadsheet Backup (.xlsx)</h3>
+                <p className="text-sm text-base-content/65">
+                  Upload an exported XLSX workbook if WMS relay is unavailable. Routes will populate the staging map below.
+                </p>
+                <label className="form-control pt-1">
+                  <span className="label py-1 text-sm font-medium">Pick spreadsheet (.xlsx)</span>
+                  <input className="file-input file-input-bordered file-input-sm w-full" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={importingWms || isPending} onChange={(event) => void handleFile(event.target.files?.[0] ?? null)} />
+                </label>
+              </div>
+              {file ? (
+                <div className="flex justify-end">
+                  <button className="btn btn-outline btn-primary btn-sm" disabled={!name.trim() || !file || !preview || previewing || importingWms || isPending}>
+                    {isPending ? "Creating…" : "Create from Spreadsheet"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
 
           {previewing ? <div className="flex items-center gap-3 text-base-content/70"><span className="loading loading-spinner loading-sm" /> Reading spreadsheet and discovering routes…</div> : null}
@@ -125,11 +239,11 @@ export default function PickWavesClient({ initialWaves, initialLocations }: { in
                 return <tr key={routeNumber}><td className="font-semibold">{routeNumber}</td><td><select className="select select-bordered select-sm w-full" value={currentLocation} onChange={(event) => assignLocation(routeNumber, event.target.value)}><option value="">No Location</option>{locations.map((location) => <option key={location} value={location} disabled={assignedLocations.has(location) && location !== currentLocation}>{location}</option>)}</select></td></tr>;
               })}</tbody></table>
             </div>
+            <div className="card-actions justify-end">
+              <button className="btn btn-primary" disabled={!name.trim() || !file || !preview || previewing || importingWms || isPending}>{isPending ? "Creating…" : "Create Pick Wave"}</button>
+            </div>
           </div> : null}
           {error ? <div className="alert alert-error"><span>{error}</span></div> : null}
-          <div className="card-actions justify-end">
-            <button className="btn btn-primary" disabled={!name.trim() || !file || !preview || previewing || isPending}>{isPending ? "Creating…" : "Create Pick Wave"}</button>
-          </div>
         </form>
       </section>
 

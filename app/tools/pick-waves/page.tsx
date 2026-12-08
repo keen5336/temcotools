@@ -12,7 +12,7 @@ export default async function PickWavesPage() {
       <NavBar session={session} />
       <main className="max-w-[1500px] mx-auto px-4 py-8">
         <h1 className="text-2xl font-semibold mb-1">Pick Waves</h1>
-        <p className="text-base-content/70 mb-6">Upload a pick spreadsheet, map routes to staging locations, then scan and label each item.</p>
+        <p className="text-base-content/70 mb-6">Import directly from WMS or upload a backup spreadsheet, then scan and label each item.</p>
         <PickWavesClient initialLocations={locations} initialWaves={waves.map((wave) => ({
           id: wave.id, name: wave.name, sourceFilename: wave.sourceFilename,
           createdAt: wave.createdAt.toISOString(), updatedAt: wave.updatedAt.toISOString(), archivedAt: wave.archivedAt?.toISOString() ?? null,

@@ -117,6 +117,39 @@ function findHeaderRow(worksheet: ExcelJS.Worksheet) {
   return { headerMap: bestHeaderMap, headerRowNumber: bestHeaderRowNumber };
 }
 
+export async function createPickWaveFromItems(options: {
+  name: string;
+  sourceFilename: string;
+  items: PickWaveImportedItem[];
+  routeMappings: PickWaveRouteInput[];
+  userId: string;
+  missingColumns?: string[];
+}) {
+  const name = options.name.trim();
+  if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
+  if (name.length > 120) throw new PickWaveValidationError("Pick-wave name must be 120 characters or fewer.");
+  if (!options.items.length) throw new PickWaveValidationError("At least one pick-wave item is required.");
+  const routeMappings = normalizeRouteMappings(options.routeMappings, await listPickWaveLocations());
+  const itemRoutes = [...new Set(options.items.map((item) => item.routeNumber).filter((route): route is string => Boolean(route)))];
+  const mappedRoutes = new Set(routeMappings.map((mapping) => mapping.routeNumber.toLowerCase()));
+  const missingRoutes = itemRoutes.filter((route) => !mappedRoutes.has(route.toLowerCase()));
+  const extraRoutes = routeMappings.filter((mapping) => !itemRoutes.some((route) => route.toLowerCase() === mapping.routeNumber.toLowerCase()));
+  if (missingRoutes.length) throw new PickWaveValidationError(`Choose a staging location or No Location for every route. Missing: ${missingRoutes.join(", ")}.`);
+  if (extraRoutes.length) throw new PickWaveValidationError(`These mapped routes are not in the imported items: ${extraRoutes.map((mapping) => mapping.routeNumber).join(", ")}.`);
+
+  const wave = await prisma.pickWave.create({
+    data: {
+      name,
+      sourceFilename: options.sourceFilename.slice(0, 255),
+      createdByUserId: options.userId,
+      items: { create: options.items },
+      routeMappings: { create: routeMappings },
+    },
+    select: { id: true, name: true, createdAt: true, _count: { select: { items: true } } },
+  });
+  return { ...wave, missingColumns: options.missingColumns ?? [] };
+}
+
 export async function createPickWave(options: {
   name: string;
   filename: string;
@@ -128,25 +161,14 @@ export async function createPickWave(options: {
   if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
   if (name.length > 120) throw new PickWaveValidationError("Pick-wave name must be 120 characters or fewer.");
   const parsed = await parsePickWaveWorkbook(options.fileBuffer);
-  const routeMappings = normalizeRouteMappings(options.routeMappings, await listPickWaveLocations());
-  const spreadsheetRoutes = [...new Set(parsed.items.map((item) => item.routeNumber).filter((route): route is string => Boolean(route)))];
-  const mappedRoutes = new Set(routeMappings.map((mapping) => mapping.routeNumber.toLowerCase()));
-  const missingRoutes = spreadsheetRoutes.filter((route) => !mappedRoutes.has(route.toLowerCase()));
-  const extraRoutes = routeMappings.filter((mapping) => !spreadsheetRoutes.some((route) => route.toLowerCase() === mapping.routeNumber.toLowerCase()));
-  if (missingRoutes.length) throw new PickWaveValidationError(`Choose a staging location or No Location for every route. Missing: ${missingRoutes.join(", ")}.`);
-  if (extraRoutes.length) throw new PickWaveValidationError(`These mapped routes are not in the spreadsheet: ${extraRoutes.map((mapping) => mapping.routeNumber).join(", ")}.`);
-
-  const wave = await prisma.pickWave.create({
-    data: {
-      name,
-      sourceFilename: options.filename,
-      createdByUserId: options.userId,
-      items: { create: parsed.items },
-      routeMappings: { create: routeMappings },
-    },
-    select: { id: true, name: true, createdAt: true, _count: { select: { items: true } } },
+  return createPickWaveFromItems({
+    name,
+    sourceFilename: options.filename,
+    items: parsed.items,
+    routeMappings: options.routeMappings,
+    userId: options.userId,
+    missingColumns: parsed.missingColumns,
   });
-  return { ...wave, missingColumns: parsed.missingColumns };
 }
 
 export async function listPickWaves() {
