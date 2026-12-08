@@ -4,6 +4,17 @@ export function startDmpRelay(config) {
   if (!config.allowedOrigins.includes(location.origin)) { alert("This page is not a configured external site."); return; }
   if (window.__temcoApiRelay?.busy?.()) { alert("Relay work is still running. Wait for its original result."); return; }
   window.__temcoApiRelay?.stop();
+  const toBase64Url = (bytes) => {
+    let bin = "";
+    for (const byte of bytes) bin += String.fromCharCode(byte);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  };
+  const makePairSecret = async () => {
+    if (typeof crypto?.getRandomValues !== "function" || typeof crypto?.subtle?.digest !== "function" || typeof btoa !== "function") return null;
+    const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    return { verifier, challenge: toBase64Url(new Uint8Array(digest)) };
+  };
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647";
   const panel = host.attachShadow({ mode: "open" });
@@ -17,14 +28,28 @@ export function startDmpRelay(config) {
   box.append(title, status, connectButton, document.createTextNode(" "), stopButton); panel.append(box); document.body.append(host);
   const active = new Map();
   const controllers = new Set();
-  let stopped = false, socket, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
+  let stopped = false, socket, waitSocket, waitTimer, waitDeadline = 0, pairSecret = null, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
   let generation = 0;
+  const refreshPairSecret = () => {
+    pairSecret = null;
+    void makePairSecret().then((secret) => { if (!stopped) pairSecret = secret; }).catch(() => {});
+  };
+  refreshPairSecret();
+  const clearPairWait = () => {
+    clearTimeout(waitTimer);
+    waitTimer = undefined;
+    waitDeadline = 0;
+    const ws = waitSocket;
+    waitSocket = undefined;
+    if (ws && ws !== socket && ws.readyState < WebSocket.CLOSING) ws.close();
+  };
   const say = (message) => { status.textContent = message; };
   const reply = (message) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
   function stop() {
     if (stopped) return;
     stopped = true;
     generation++;
+    clearPairWait();
     clearInterval(checkTimer);
     clearInterval(popupPoll);
     for (const controller of controllers) controller.abort();
@@ -37,9 +62,11 @@ export function startDmpRelay(config) {
   }
   function fail(message) {
     say(message);
+    clearPairWait();
     for (const controller of controllers) controller.abort();
     clearInterval(checkTimer);
     socket?.close();
+    socket = undefined;
     connectButton.disabled = false;
   }
   async function perform(request, controller) {
@@ -112,6 +139,63 @@ export function startDmpRelay(config) {
       if (version === generation) reply({ type: "result", requestId: message.requestId, ok: false, error: error.name === "AbortError" ? "External site request cancelled or timed out; it was not retried." : error.message });
     } finally { clearTimeout(timer); active.delete(message.requestId); controllers.delete(controller); }
   }
+  async function handleSocketMessage(current, message) {
+    if (socket !== current || stopped) return;
+    if (message.type === "paired") {
+      identity = message.identity; subjectPath = message.subjectPath; subject = undefined;
+      const version = generation;
+      const user = await identify();
+      if (version !== generation) return;
+      subject = user;
+      reply({ type: "identity", subject });
+    } else if (message.type === "ready") {
+      say(`Connected as external account ${subject}. Keep this tab open.`);
+      checkTimer = setInterval(() => { void identify().catch(() => {}); }, 15000);
+    } else if (message.type === "request") { void onRequest(message); }
+    else if (message.type === "cancel") active.get(message.requestId)?.abort();
+  }
+  function attemptPairWait(verifier, version) {
+    waitTimer = undefined;
+    if (stopped || socket || version !== generation || Date.now() >= waitDeadline) return;
+    try { actualPage(); } catch { clearPairWait(); return; }
+    let current;
+    try { current = new WebSocket(config.wsUrl); }
+    catch { return; }
+    waitSocket = current;
+    let promoted = false;
+    current.onopen = () => {
+      if (waitSocket === current && !stopped && version === generation) current.send(JSON.stringify({ type: "pair-wait", verifier }));
+    };
+    current.onmessage = async (event) => {
+      if (stopped || version !== generation) return;
+      try {
+        const message = JSON.parse(event.data);
+        if (!promoted && message.type === "paired") {
+          promoted = true;
+          clearTimeout(waitTimer); waitTimer = undefined; waitDeadline = 0;
+          waitSocket = undefined; nonce = undefined;
+          clearInterval(popupPoll);
+          identityPromise = undefined;
+          socket = current;
+          connectButton.disabled = true;
+          say("Checking external session…");
+          await handleSocketMessage(current, message);
+          return;
+        }
+        if (promoted) await handleSocketMessage(current, message);
+      } catch { if (promoted && socket === current) fail("External site relay could not initialize. Connect again."); }
+    };
+    current.onerror = () => { if (promoted && socket === current) fail("Cannot reach Temco API relay. Check your connection and the source page permissions."); };
+    current.onclose = () => {
+      if (promoted && socket === current) { fail("Disconnected. Connect again to pair this tab; requests are never replayed."); return; }
+      if (waitSocket === current) {
+        waitSocket = undefined;
+        if (!stopped && !socket && version === generation && Date.now() < waitDeadline) {
+          waitTimer = setTimeout(() => attemptPairWait(verifier, version), 2000);
+        }
+      }
+    };
+  }
   function onPair(event) {
     if (stopped || event.origin !== config.temcoOrigin || event.source !== popup || event.data?.type !== "temco-api-relay-pair" || event.data.nonce !== nonce || typeof event.data.token !== "string") return;
     const token = event.data.token;
@@ -120,6 +204,7 @@ export function startDmpRelay(config) {
     nonce = undefined; popup?.close();
     clearInterval(popupPoll);
     generation++;
+    clearPairWait();
     identityPromise = undefined;
     try { socket = new WebSocket(config.wsUrl); }
     catch { fail("External site blocked the Temco WebSocket connection. Check the page’s connection policy."); return; }
@@ -127,21 +212,8 @@ export function startDmpRelay(config) {
     socket.onopen = () => { if (socket === current) current.send(JSON.stringify({ type: "pair", token })); };
     socket.onmessage = async (event) => {
       if (socket !== current || stopped) return;
-      try {
-        const message = JSON.parse(event.data);
-        if (message.type === "paired") {
-          identity = message.identity; subjectPath = message.subjectPath; subject = undefined;
-          const version = generation;
-          const user = await identify();
-          if (version !== generation) return;
-          subject = user;
-          reply({ type: "identity", subject });
-        } else if (message.type === "ready") {
-          say(`Connected as external account ${subject}. Keep this tab open.`);
-          checkTimer = setInterval(() => { void identify().catch(() => {}); }, 15000);
-        } else if (message.type === "request") { void onRequest(message); }
-        else if (message.type === "cancel") active.get(message.requestId)?.abort();
-      } catch { if (socket === current) fail("External site relay could not initialize. Connect again."); }
+      try { await handleSocketMessage(current, JSON.parse(event.data)); }
+      catch { if (socket === current) fail("External site relay could not initialize. Connect again."); }
     };
     socket.onerror = () => { if (socket === current) fail("Cannot reach Temco API relay. Check your connection and the source page permissions."); };
     socket.onclose = () => { if (socket === current) fail("Disconnected. Connect again to pair this tab; requests are never replayed."); };
@@ -150,15 +222,25 @@ export function startDmpRelay(config) {
   connectButton.onclick = () => {
     if (socket && socket.readyState < WebSocket.CLOSING) return;
     try { actualPage(); } catch (error) { fail(error.message); return; }
+    clearPairWait();
+    generation++;
+    const attemptVersion = generation;
+    const activeSecret = pairSecret;
+    refreshPairSecret();
     nonce = crypto.randomUUID();
     const url = new URL("/tools/api-relay/pair", config.temcoOrigin);
     url.searchParams.set("origin", location.origin); url.searchParams.set("nonce", nonce);
+    if (activeSecret?.challenge) url.searchParams.set("challenge", activeSecret.challenge);
     if (config.relayId) {
       url.searchParams.set("relayId", config.relayId); url.searchParams.set("relayRevision", String(config.relayRevision)); url.searchParams.set("pathname", location.pathname);
     }
     popup = window.open(url.href, "_blank", "popup,width=560,height=650");
     if (!popup) { say("Allow this pairing popup, then press Connect again."); return; }
     connectButton.disabled = true; say("Confirm your account in the Temco pairing window.");
+    if (activeSecret?.verifier) {
+      waitDeadline = Date.now() + 90000;
+      waitTimer = setTimeout(() => attemptPairWait(activeSecret.verifier, attemptVersion), 600);
+    }
     clearInterval(popupPoll);
     popupPoll = setInterval(() => { if (stopped || popup?.closed) { clearInterval(popupPoll); if (!socket || socket.readyState >= WebSocket.CLOSING) connectButton.disabled = false; } }, 1000);
   };

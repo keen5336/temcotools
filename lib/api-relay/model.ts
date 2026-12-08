@@ -51,6 +51,14 @@ export function validateRelayFields(input: unknown): RelayFields {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || !value || typeof value !== "object" || Array.isArray(value)) throw new RelayError("Each operation needs a stable name and request definition.");
     const op = value as Operation;
     if (typeof op.label !== "string" || !op.label.trim() || op.label.length > 100) throw new RelayError("Each operation needs a label of up to 100 characters.");
+    const formEncoded = Object.entries(op.headers || {}).some(([k, v]) => k.toLowerCase() === "content-type" && typeof v === "string" && v.toLowerCase().includes("application/x-www-form-urlencoded"));
+    if (formEncoded && op.body !== undefined) {
+      if (!op.body || typeof op.body !== "object" || Array.isArray(op.body)) throw new RelayError("Form-encoded operation bodies must be a flat object.");
+      for (const entry of Object.values(op.body as Record<string, unknown>)) {
+        const isParam = !!entry && typeof entry === "object" && !Array.isArray(entry) && Object.keys(entry).length === 1 && typeof (entry as Record<string, unknown>).$param === "string";
+        if (entry !== null && !["string", "number", "boolean"].includes(typeof entry) && !isParam) throw new RelayError("Form-encoded body fields must be scalar values or {$param} references.");
+      }
+    }
     validateRequest({ method: op.method || "GET", path: op.path, headers: op.headers || {}, ...(op.body === undefined ? {} : { body: JSON.stringify(op.body) }), timeoutMs: op.timeoutMs ?? 30000 });
     if (op.defaults && (typeof op.defaults !== "object" || Array.isArray(op.defaults) || Object.values(op.defaults).some(value => !["string", "number", "boolean"].includes(typeof value)))) throw new RelayError("Operation defaults must contain scalar parameters.");
   }

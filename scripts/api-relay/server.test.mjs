@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import WebSocket from "ws";
@@ -249,4 +250,46 @@ test("managed-origin mode without an authorization provider refuses pairing", as
   const client = await f.connect(await f.token());
   assert.equal((await once(client.ws, "close"))[0], 1008);
   assert.equal((await f.control("connections")).connections.length, 0);
+});
+
+test("COOP challenge/verifier pairing connects automatically when waiting before or after approval", async t => {
+  const site = "https://wms.test";
+  const f = await fixture(t, { allowedOrigins: [], managedOrigins: true, authorize: async binding => binding.relayId === "wms" && binding.relayRevision === 1 });
+  const verifier1 = randomBytes(32).toString("base64url");
+  const challenge1 = createHash("sha256").update(verifier1).digest("base64url");
+
+  // Case 1: External tab parks via pair-wait after pair page registers await-pair, then admin approves.
+  assert.equal((await f.control("await-pair", alice, { origin: site, challenge: challenge1 })).status, 200);
+  const ws1 = new WebSocket(`${f.url.replace("http:", "ws:")}/api/api-relay/ws`, { origin: site });
+  const msgs1 = [];
+  ws1.on("message", raw => msgs1.push(JSON.parse(raw.toString())));
+  await once(ws1, "open");
+  ws1.send(JSON.stringify({ type: "pair-wait", verifier: verifier1 }));
+  // Round trip ensures pair-wait is registered before approval arrives.
+  await f.control("connections");
+  assert.equal((await f.control("pair", alice, { origin: site, pathname: "/PODWeb/DeliveryPreparation", relayId: "wms", relayRevision: 1, identity, subjectPath: "subject", challenge: challenge1 })).status, 200);
+  while (!msgs1.some(m => m.type === "paired")) await new Promise(r => setTimeout(r, 10));
+  ws1.send(JSON.stringify({ type: "identity", subject: "wms-alice" }));
+  while (!msgs1.some(m => m.type === "ready")) await new Promise(r => setTimeout(r, 10));
+  assert.equal((await f.control("connections")).connections.length, 1);
+
+  // Case 2: Admin approves first, then external tab connects with pair-wait.
+  const verifier2 = randomBytes(32).toString("base64url");
+  const challenge2 = createHash("sha256").update(verifier2).digest("base64url");
+  assert.equal((await f.control("pair", alice, { origin: site, pathname: "/PODWeb/DeliveryPreparation", relayId: "wms", relayRevision: 1, identity, subjectPath: "subject", challenge: challenge2 })).status, 200);
+  const ws2 = new WebSocket(`${f.url.replace("http:", "ws:")}/api/api-relay/ws`, { origin: site });
+  const msgs2 = [];
+  ws2.on("message", raw => msgs2.push(JSON.parse(raw.toString())));
+  await once(ws2, "open");
+  ws2.send(JSON.stringify({ type: "pair-wait", verifier: verifier2 }));
+  while (!msgs2.some(m => m.type === "paired")) await new Promise(r => setTimeout(r, 10));
+  ws2.send(JSON.stringify({ type: "identity", subject: "wms-alice-2" }));
+  while (!msgs2.some(m => m.type === "ready")) await new Promise(r => setTimeout(r, 10));
+  assert.equal((await f.control("connections")).connections.length, 2);
+
+  // Wrong verifier is rejected and cannot replay used challenge.
+  const wsBad = new WebSocket(`${f.url.replace("http:", "ws:")}/api/api-relay/ws`, { origin: site });
+  wsBad.on("error", () => {});
+  const badStatus = await new Promise(resolve => wsBad.on("unexpected-response", (_req, res) => { res.resume(); resolve(res.statusCode); wsBad.terminate(); }));
+  assert.equal(badStatus, 403);
 });

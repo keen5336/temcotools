@@ -129,3 +129,55 @@ test("reinjecting cannot replace or cancel an executor with in-flight work", asy
   assert.throws(() => f.inject(), /still running/);
   assert.equal(f.window.__temcoApiRelay, original); assert.equal(ws.readyState, 1);
 });
+
+test("executor supports COOP challenge/verifier pairing without window.opener postMessage", async t => {
+  const elements = [], sockets = [], openedUrls = [];
+  const popup = { closed: true, close() {} };
+  const element = (tag) => {
+    const el = { tag, textContent: "", style: {}, children: [], append(...children) { this.children.push(...children); }, remove() {}, setAttribute() {}, attachShadow() { return element("shadow"); } };
+    elements.push(el); return el;
+  };
+  const windowObj = { addEventListener() {}, removeEventListener() {}, open: (url) => { openedUrls.push(url); return popup; } };
+  class Socket {
+    static OPEN = 1; static CLOSING = 2;
+    constructor(url) { this.url = url; this.readyState = 1; this.sent = []; sockets.push(this); }
+    send(text) { this.sent.push(JSON.parse(text)); }
+    close() { this.readyState = 3; }
+    message(message) { return this.onmessage({ data: JSON.stringify(message) }); }
+  }
+  const scheduled = [];
+  const fakeSetTimeout = (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; };
+  const context = vm.createContext({
+    window: windowObj,
+    document: { createElement: element, createTextNode: (s) => s, body: element("body") },
+    location: { origin: "https://wms.test", pathname: "/PODWeb/DeliveryPreparation" },
+    WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, btoa,
+    crypto: globalThis.crypto,
+    alert: (s) => { throw new Error(s); },
+    setTimeout: fakeSetTimeout, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    fetch: async () => new Response(JSON.stringify({ subject: "wms-user" }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  });
+  const config = { temcoOrigin: "https://temco.test", wsUrl: "wss://temco.test/api/api-relay/ws", allowedOrigins: ["https://wms.test"], relayId: "wms", relayRevision: 1, pathPrefix: "/PODWeb", maxConcurrent: 4, maxResponseBytes: 1024 };
+  vm.runInContext(`(()=>{${protocol}\n${executor}\nstartDmpRelay(${JSON.stringify(config)});})();`, context);
+  t.after(() => windowObj.__temcoApiRelay?.stop());
+  // Let pre-generated pairSecret resolve before Connect click.
+  await new Promise(r => setTimeout(r, 20));
+  const connect = elements.find((e) => e.tag === "button" && e.textContent === "Connect");
+  connect.onclick();
+  assert.equal(openedUrls.length, 1);
+  const pairUrl = new URL(openedUrls[0]);
+  const challenge = pairUrl.searchParams.get("challenge");
+  assert.match(challenge || "", /^[A-Za-z0-9_-]{43}$/);
+  // Trigger the scheduled 600ms pair-wait timer.
+  const waitJob = scheduled.find(j => j.ms === 600);
+  assert.ok(waitJob);
+  waitJob.fn();
+  const ws = sockets.at(-1);
+  ws.onopen();
+  assert.equal(ws.sent[0].type, "pair-wait");
+  assert.notEqual(ws.sent[0].verifier, challenge);
+  await ws.message({ type: "paired", identity: { path: "/PODWeb/", timeoutMs: 1000 }, subjectPath: "subject" });
+  assert.equal(ws.sent[1].type, "identity");
+  assert.equal(ws.sent[1].subject, "wms-user");
+  await ws.message({ type: "ready" });
+});

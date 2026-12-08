@@ -3,21 +3,24 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export default function ApiRelayPairClient({ origin, pathname, nonce, displayName, binding }: { origin: string; pathname: string; nonce: string; displayName: string | null; binding: { relayId: string; relayRevision: number; name: string } | null }) {
+export default function ApiRelayPairClient({ origin, pathname, nonce, challenge = "", displayName, binding }: { origin: string; pathname: string; nonce: string; challenge?: string; displayName: string | null; binding: { relayId: string; relayRevision: number; name: string } | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   async function pair() {
     setBusy(true); setMessage("");
     try {
-      if (!window.opener || !binding) throw new Error("Open this pairing window using Connect on the external tab.");
-      const response = await fetch("/api/api-relay/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ origin, pathname, ...binding }) });
+      const hasOpener = !!window.opener;
+      if ((!hasOpener && !challenge) || !binding) throw new Error("Open this pairing window using Connect on the external tab.");
+      const response = await fetch("/api/api-relay/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ origin, pathname, ...binding, ...(!hasOpener && challenge ? { challenge } : {}) }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Pairing failed.");
-      window.opener.postMessage({ type: "temco-api-relay-pair", nonce, token: result.token, relayId: binding.relayId, relayRevision: binding.relayRevision }, origin);
+      if (hasOpener) {
+        window.opener.postMessage({ type: "temco-api-relay-pair", nonce, token: result.token, relayId: binding.relayId, relayRevision: binding.relayRevision }, origin);
+      }
       // Refresh the shared layout so its authenticated lease starts immediately.
       router.refresh();
-      setMessage("Pairing approved. Return to the external tab; this window may close automatically.");
+      setMessage(hasOpener ? "Pairing approved. Return to the external tab; this window may close automatically." : "Pairing approved. Return to the external tab — it will connect automatically.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Pairing failed."); setBusy(false); }
   }
   return <main className="max-w-lg mx-auto p-6 space-y-5">

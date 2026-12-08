@@ -36,3 +36,21 @@ test("DMP defaults use the supplied signed-in identity endpoint", () => {
   assert.equal(config.subjectPath, "subject");
   assert.equal(config.configured, true);
 });
+
+test("form-urlencoded operations serialize defaults and scalar params with URLSearchParams", () => {
+  process.env.DMP_API_OPERATIONS = JSON.stringify({
+    delivery_routes: {
+      label: "Dispatch Board — GetDeliveryRoutes",
+      method: "POST",
+      path: "/PODWeb/DeliveryPreparation/GetDeliveryRoutes",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
+      body: { warehouseUid: { $param: "warehouseUid" }, dispatchDate: { $param: "dispatchDate" } },
+      defaults: { warehouseUid: "162" },
+    },
+  });
+  try {
+    const req = buildDmpRequest("delivery_routes", { dispatchDate: "2026/12/09" });
+    assert.equal(req.method, "POST");
+    assert.equal(req.body, "warehouseUid=162&dispatchDate=2026%2F12%2F09");
+  } finally { delete process.env.DMP_API_OPERATIONS; }
+});

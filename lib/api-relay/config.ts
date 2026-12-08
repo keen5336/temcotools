@@ -37,6 +37,32 @@ export function buildDmpRequest(name: string, input: unknown = {}) {
   return buildRelayRequest(config.operations, name, input);
 }
 
+function isFormUrlEncoded(headers?: Record<string, string>) {
+  if (!headers) return false;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "content-type") return value.toLowerCase().includes("application/x-www-form-urlencoded");
+  }
+  return false;
+}
+
+export function encodeRelayBody(body: unknown, headers?: Record<string, string>) {
+  if (isFormUrlEncoded(headers)) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new Error("Form-encoded relay bodies must be a flat object of scalar fields.");
+    }
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+      if (value === undefined || value === null) continue;
+      if (!["string", "number", "boolean"].includes(typeof value)) {
+        throw new Error(`Form-encoded field ${key} must be a scalar value.`);
+      }
+      params.append(key, String(value));
+    }
+    return params.toString();
+  }
+  return JSON.stringify(body);
+}
+
 export function buildRelayRequest(operations: Record<string, Operation>, name: string, input: unknown = {}) {
   if (!Object.hasOwn(operations, name)) throw new Error("Unknown relay operation.");
   const op = operations[name];
@@ -56,5 +82,5 @@ export function buildRelayRequest(operations: Record<string, Operation>, name: s
     }
     return value;
   };
-  return validateRequest({ method: op.method || "GET", path, headers: op.headers || {}, ...(op.body === undefined ? {} : { body: JSON.stringify(bodyValue(op.body)) }), timeoutMs: op.timeoutMs || 30000 });
+  return validateRequest({ method: op.method || "GET", path, headers: op.headers || {}, ...(op.body === undefined ? {} : { body: encodeRelayBody(bodyValue(op.body), op.headers) }), timeoutMs: op.timeoutMs || 30000 });
 }
