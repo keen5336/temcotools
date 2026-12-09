@@ -19,13 +19,66 @@ export function startDmpRelay(config) {
   host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483647";
   const panel = host.attachShadow({ mode: "open" });
   const box = document.createElement("div");
-  box.style.cssText = "background:#fff;color:#17202a;border:1px solid #888;border-radius:8px;padding:14px;box-shadow:0 3px 20px #0003;font:14px system-ui;max-width:300px";
+  box.style.cssText = "background:#fff;color:#17202a;border:1px solid #888;border-radius:8px;padding:14px;box-shadow:0 3px 20px #0003;font:14px system-ui;width:300px;max-width:calc(100vw - 32px);box-sizing:border-box";
+  const header = document.createElement("div");
+  header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:grab;user-select:none;margin:-14px -14px 10px -14px;padding:10px 14px;border-bottom:1px solid #e5e7eb;background:#f8fafc;border-radius:8px 8px 0 0";
   const title = document.createElement("strong"); title.textContent = `Temco ${config.name || "API"} Relay`;
+  const grip = document.createElement("span"); grip.textContent = "⋮⋮"; grip.style.cssText = "color:#64748b;font-size:12px;letter-spacing:-1px";
+  header.append(title, grip);
   const status = document.createElement("p"); status.textContent = "Connect this signed-in tab to your Temco account.";
+  status.style.cssText = "margin:0 0 10px 0;font-size:13px;line-height:1.35";
   status.setAttribute("role", "status");
+  const controls = document.createElement("div");
+  controls.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;align-items:center";
   const connectButton = document.createElement("button"); connectButton.textContent = "Connect";
   const stopButton = document.createElement("button"); stopButton.textContent = "Disconnect";
-  box.append(title, status, connectButton, document.createTextNode(" "), stopButton); panel.append(box); document.body.append(host);
+  controls.append(connectButton, stopButton);
+  const actions = document.createElement("div");
+  actions.style.cssText = "margin-top:0";
+  box.append(header, status, controls, actions); panel.append(box); document.body.append(host);
+  let dragState = null, dragged = false;
+  const clampPosition = (left, top, width, height) => {
+    const vw = typeof window.innerWidth === "number" ? window.innerWidth : 1024;
+    const vh = typeof window.innerHeight === "number" ? window.innerHeight : 768;
+    const maxLeft = Math.max(0, vw - width);
+    const maxTop = Math.max(0, vh - height);
+    return { left: Math.min(Math.max(0, left), maxLeft), top: Math.min(Math.max(0, top), maxTop) };
+  };
+  const onDragStart = (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (typeof host.getBoundingClientRect !== "function") return;
+    const rect = host.getBoundingClientRect();
+    dragState = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top, width: rect.width, height: rect.height };
+    dragged = true;
+    host.style.left = `${rect.left}px`;
+    host.style.top = `${rect.top}px`;
+    host.style.right = "auto";
+    host.style.bottom = "auto";
+    header.style.cursor = "grabbing";
+    event.preventDefault?.();
+  };
+  const onDragMove = (event) => {
+    if (!dragState) return;
+    const pos = clampPosition(event.clientX - dragState.offsetX, event.clientY - dragState.offsetY, dragState.width, dragState.height);
+    host.style.left = `${pos.left}px`;
+    host.style.top = `${pos.top}px`;
+  };
+  const onDragEnd = () => {
+    if (!dragState) return;
+    dragState = null;
+    header.style.cursor = "grab";
+  };
+  const onViewportResize = () => {
+    if (!dragged || typeof host.getBoundingClientRect !== "function") return;
+    const rect = host.getBoundingClientRect();
+    const pos = clampPosition(rect.left, rect.top, rect.width, rect.height);
+    host.style.left = `${pos.left}px`;
+    host.style.top = `${pos.top}px`;
+  };
+  header.addEventListener?.("mousedown", onDragStart);
+  window.addEventListener("mousemove", onDragMove);
+  window.addEventListener("mouseup", onDragEnd);
+  window.addEventListener("resize", onViewportResize);
   const active = new Map();
   const controllers = new Set();
   let stopped = false, socket, waitSocket, waitTimer, waitDeadline = 0, pairSecret = null, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
@@ -57,6 +110,10 @@ export function startDmpRelay(config) {
     socket?.close(); popup?.close();
     window.removeEventListener("message", onPair);
     window.removeEventListener("pagehide", stop);
+    window.removeEventListener("mousemove", onDragMove);
+    window.removeEventListener("mouseup", onDragEnd);
+    window.removeEventListener("resize", onViewportResize);
+    header.removeEventListener?.("mousedown", onDragStart);
     host.remove();
     if (window.__temcoApiRelay?.stop === stop) delete window.__temcoApiRelay;
   }
@@ -248,4 +305,5 @@ export function startDmpRelay(config) {
   window.addEventListener("message", onPair);
   window.addEventListener("pagehide", stop);
   window.__temcoApiRelay = { stop, busy: () => active.size > 0 };
+  return { host, panel, box, header, status, controls, actions, say, stop };
 }

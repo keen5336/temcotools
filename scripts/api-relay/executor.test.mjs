@@ -181,3 +181,62 @@ test("executor supports COOP challenge/verifier pairing without window.opener po
   assert.equal(ws.sent[1].subject, "wms-user");
   await ws.message({ type: "ready" });
 });
+
+test("executor widget is draggable from its header, clamps to viewport, and exposes actions slot", (t) => {
+  const elements = [];
+  const winListeners = new Map();
+  const element = (tag) => {
+    const listeners = new Map();
+    const el = {
+      tag,
+      textContent: "",
+      style: {},
+      children: [],
+      listeners,
+      append(...children) { this.children.push(...children); },
+      remove() { this.removed = true; },
+      setAttribute() {},
+      addEventListener(name, fn) { listeners.set(name, fn); },
+      removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
+      getBoundingClientRect() { return { left: 700, top: 600, width: 300, height: 140 }; },
+      attachShadow() { return element("shadow"); },
+    };
+    elements.push(el);
+    return el;
+  };
+  const windowObj = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener(name, fn) { winListeners.set(name, fn); },
+    removeEventListener(name, fn) { if (winListeners.get(name) === fn) winListeners.delete(name); },
+    open: () => null,
+  };
+  const context = vm.createContext({
+    window: windowObj,
+    document: { createElement: element, createTextNode: (s) => s, body: element("body") },
+    location: { origin: "https://wms.test", pathname: "/PODWeb/DeliveryPreparation" },
+    WebSocket: class {}, URL, AbortController, TextEncoder, TextDecoder,
+    crypto: { randomUUID: () => "drag-test" },
+    alert: (s) => { throw new Error(s); },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    fetch: async () => new Response("{}", { status: 200 }),
+  });
+  const config = { name: "WMS", temcoOrigin: "https://temco.test", wsUrl: "wss://temco.test/api/api-relay/ws", allowedOrigins: ["https://wms.test"], relayId: "wms", relayRevision: 5, pathPrefix: "/PODWeb", maxConcurrent: 4, maxResponseBytes: 1024 };
+  const handle = vm.runInContext(`(()=>{${protocol}\n${executor}\nreturn startDmpRelay(${JSON.stringify(config)});})();`, context);
+  t.after(() => windowObj.__temcoApiRelay?.stop());
+  assert.ok(handle.actions);
+  assert.ok(handle.header);
+  assert.match(handle.host.style.cssText, /right:16px;bottom:16px/);
+  handle.header.listeners.get("mousedown")({ button: 0, clientX: 720, clientY: 620, preventDefault() {} });
+  assert.equal(handle.host.style.right, "auto");
+  assert.equal(handle.host.style.bottom, "auto");
+  winListeners.get("mousemove")({ clientX: 2000, clientY: -100 });
+  assert.equal(handle.host.style.left, "724px");
+  assert.equal(handle.host.style.top, "0px");
+  winListeners.get("mouseup")();
+  assert.equal(handle.header.style.cursor, "grab");
+  handle.stop();
+  assert.equal(winListeners.has("mousemove"), false);
+  assert.equal(winListeners.has("mouseup"), false);
+  assert.equal(winListeners.has("resize"), false);
+});
