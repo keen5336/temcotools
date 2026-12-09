@@ -8,7 +8,6 @@ export const TOOLS: readonly Tool[] = [
   { id: "api-relay", name: "API Relays", href: "/tools/api-relay", description: "Use your connected external systems through their configured API operations." },
   { id: "mars", name: "MARS Tracking", href: "/tools/mars", description: "Import MARS spreadsheets, browse current units, run audits, and reconcile discrepancies." },
   { id: "rtv-label", name: "MARS Label Tool", href: "/tools/rtv-label", description: "Generate and print MARS return shipping labels." },
-  { id: "report-engine", name: "Report Engine", href: "/tools/report-engine", description: "Build data transformation pipelines on CSV files and export formatted reports." },
   { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Upload an LPN report and list Placing LPNs by received date." },
   { id: "inventory-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Track every reported LPN, compare Pick Wave scans, and archive completed inventory." },
   { id: "barcode-generator", name: "Barcode Generator", href: "/tools/barcode-generator", description: "Paste a list of values to generate and print a batch of barcodes." },

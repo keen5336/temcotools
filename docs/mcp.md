@@ -44,7 +44,7 @@ It exposes these discovery/execution tools rather than hundreds of separate tool
 The original five MARS convenience tool names remain available. Action discovery
 includes user/device administration, favorites, shared files, MARS inventory and
 audits, Inventory Audit, Pick Waves and staging locations, Scan Lists, Route
-Reconciliation, LPN preparation, Report Engine transformations and XLSX/CSV
+Reconciliation, LPN preparation, and XLSX/CSV
 exports, barcode generation, printer/template management, label printing, API
 relay management/requests, and Driver Paperwork preview/publishing.
 

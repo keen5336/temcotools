@@ -24,12 +24,6 @@ function route(name: string, description: string, mode: ActionMode, method: stri
 }
 const archive = z.object({ archived: z.boolean() }).strict();
 const routeMappings = z.array(z.object({ routeNumber: str, stagingLocation: z.string().max(32).nullable() })).max(10000);
-const pipelineStep = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("filter"), column: str, operator: z.enum(["eq","neq","contains","notcontains","gt","lt","gte","lte","isempty","notempty"]), value: str }).strict(),
-  z.object({ type: z.literal("map"), from: str, to: str.nullable() }).strict(),
-  z.object({ type: z.literal("sort"), column: str, direction: z.enum(["asc","desc"]) }).strict(),
-  z.object({ type: z.literal("join"), rightData: z.array(row).max(100000), on: str, prefix: str }).strict(),
-]);
 const printer = z.object({ resource: z.literal("printer"), name: id, endpoint: z.string().max(2048), contentType: z.string().max(100).optional() }).strict();
 const labelTemplate = z.object({ resource: z.literal("template"), name: id, kind: z.enum(["mars_return","pick_wave"]), zpl: z.string().min(1).max(100000) }).strict();
 export const ACTIONS: readonly AppAction[] = [
@@ -134,8 +128,7 @@ export const SERVICE_ACTIONS: readonly AppAction[] = [
   service("mars.status_rules", "Explain MARS status classification."),
   ...["pick_waves", "scan_lists", "route_recon"].flatMap(family => [service(`${family}.list`, `List ${family.replaceAll("_", " ")} saved in the application.`), service(`${family}.get`, `Read one saved ${family.replaceAll("_", " ")} workspace.`, z.object({ id }).strict())]),
   service("lpn.prepare", "Prepare LPN Put Away rows with the same parser/normalization used by the UI.", z.object({ rows: z.array(row).max(100000) }).strict()),
-  service("spreadsheets.parse", "Parse XLSX, legacy XLS or CSV into rows for lpn.prepare, reports.execute or inventory.import. Omit sheet to use the first worksheet; dates are returned as ISO strings.", z.object({ file: uploadSchema, sheet: str.optional() }).strict()),
-  service("reports.execute", "Execute the Report Engine filter/map/sort/join pipeline on supplied rows.", z.object({ rows: z.array(row).max(100000), steps: z.array(pipelineStep).max(100) }).strict()),
+  service("spreadsheets.parse", "Parse XLSX, legacy XLS or CSV into rows for lpn.prepare or inventory.import. Omit sheet to use the first worksheet; dates are returned as ISO strings.", z.object({ file: uploadSchema, sheet: str.optional() }).strict()),
   service("reports.export", "Export supplied report rows to XLSX (the UI default) or CSV.", z.object({ rows: z.array(row).max(100000), format: z.enum(["xlsx","csv"]).default("xlsx") }).strict()),
   service("labels.mars.parse", "Parse pasted MARS text into label fields using the UI parser.", z.object({ text }).strict()),
   service("labels.mars.render", "Render MARS return ZPL from fields using the shared label template.", z.object({ fields: z.record(z.string(), z.string().max(1000)), template: z.string().max(100000).optional() }).strict()),

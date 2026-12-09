@@ -5,6 +5,11 @@ type SheetJs = {
   read: (data: Uint8Array, options: Record<string, unknown>) => { SheetNames: string[]; Sheets: Record<string, unknown> };
   utils: { sheet_to_json: (sheet: unknown, options: Record<string, unknown>) => LpnSourceRow[] };
 };
+declare global {
+  interface Window {
+    XLSX?: SheetJs;
+  }
+}
 let loading: Promise<void> | null = null;
 export function loadLpnSpreadsheetParser() {
   if (window.XLSX) return Promise.resolve();

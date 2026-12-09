@@ -16,7 +16,6 @@ import { listPickWaves, getPickWave } from "@/lib/pick-waves";
 import { listRouteRecons, getRouteRecon } from "@/lib/route-recons";
 import { listScanLists, getScanList } from "@/lib/scan-lists";
 import { prepareLpnReport } from "@/lib/lpn-report";
-import { executePipeline, type Step } from "@/lib/pipeline/executePipeline";
 import { parseFields, renderTemplate, DEFAULT_TEMPLATE_ZPL, type LabelFields } from "@/app/tools/rtv-label/marsLabelShared";
 import { renderPickWaveLabel, DEFAULT_PICK_WAVE_TEMPLATE, type PickWaveLabelFields } from "@/components/pick-waves/pickWaveLabel";
 import { revokeOwnDevices } from "@/lib/auth/identity";
@@ -107,7 +106,6 @@ async function serviceCall(action: string, input: Record<string, unknown>, princ
     case "route_recon.get": return getRouteRecon(input.id as string);
     case "lpn.prepare": return prepareLpnReport(input.rows as Record<string,unknown>[]);
     case "spreadsheets.parse": return parseSpreadsheet(input.file as { filename: string; dataBase64: string }, input.sheet as string | undefined);
-    case "reports.execute": return executePipeline(input.rows as Record<string,unknown>[], input.steps as Step[]);
     case "reports.export": {
       const rows = input.rows as Record<string,unknown>[], keys = [...new Set(rows.flatMap(Object.keys))];
       if (input.format === "xlsx") return createArtifact(principal.grant.id, reportWorkbook(rows), "report.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
