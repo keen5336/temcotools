@@ -8,7 +8,10 @@ import type {
   StagingLaneRuleState,
   StagingPlanResult,
 } from "@/lib/staging-lanes";
-import { sortOpenLanes } from "@/lib/staging-lanes-core";
+import { computeStagingPlan, sortOpenLanes } from "@/lib/staging-lanes-core";
+import type { ManifestRouteSummary } from "@/lib/manifests-core";
+
+type PreviewManifestRoute = Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance">;
 
 type WorkspaceData = {
   config: StagingLaneConfigState;
@@ -46,6 +49,19 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
   const [selectedLane, setSelectedLane] = useState<string | null>(null);
   const [routeDraft, setRouteDraft] = useState("");
   const [selectedDate, setSelectedDate] = useState(initialWorkspace.selectedDate);
+  const [activeManifest, setActiveManifest] = useState(initialWorkspace.manifest);
+  const [manifestRoutes, setManifestRoutes] = useState<PreviewManifestRoute[] | null>(() =>
+    initialWorkspace.previewPlan
+      ? initialWorkspace.previewPlan.assignments
+          .filter((a) => a.onManifest)
+          .map((a) => ({
+            routeCode: a.routeCode,
+            driverName: a.driverName,
+            totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
+          }))
+      : null,
+  );
+  const [loadingDate, setLoadingDate] = useState(false);
   const [livePlan, setLivePlan] = useState<LivePlanResponse | null>(null);
   const [minLockRouteNum, setMinLockRouteNum] = useState(21);
   const [busy, setBusy] = useState(false);
@@ -290,7 +306,54 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     }
   }
 
-  const displayedPlan = livePlan?.plan ?? initialWorkspace.previewPlan;
+  async function handleDateChange(nextDate: string) {
+    setSelectedDate(nextDate);
+    setLivePlan(null);
+    setConfirmApply(false);
+    if (!nextDate) {
+      setActiveManifest(null);
+      setManifestRoutes(null);
+      return;
+    }
+    setLoadingDate(true);
+    try {
+      const res = await fetch(`/api/staging-lanes?date=${encodeURIComponent(nextDate)}`);
+      const json = (await res.json()) as {
+        ok?: boolean;
+        manifest?: WorkspaceData["manifest"];
+        previewPlan?: StagingPlanResult | null;
+      };
+      if (res.ok && json.ok) {
+        setActiveManifest(json.manifest ?? null);
+        setManifestRoutes(
+          json.previewPlan
+            ? json.previewPlan.assignments
+                .filter((a) => a.onManifest)
+                .map((a) => ({
+                  routeCode: a.routeCode,
+                  driverName: a.driverName,
+                  totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
+                }))
+            : null,
+        );
+      }
+    } catch {
+      // Ignore transient preview fetch errors
+    } finally {
+      setLoadingDate(false);
+    }
+  }
+
+  const localPreviewPlan = useMemo(() => {
+    if (!manifestRoutes) return null;
+    return computeStagingPlan({
+      rules: lanes,
+      config,
+      manifestRoutes,
+    });
+  }, [config, lanes, manifestRoutes]);
+
+  const displayedPlan = livePlan?.plan ?? localPreviewPlan;
 
   return (
     <div className="space-y-6">
@@ -562,8 +625,27 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             <div>
               <h2 className="card-title text-lg">Set Staging Lanes (Preview &amp; Apply)</h2>
               <p className="text-xs text-base-content/65">
-                Uses the latest loaded Route Manifest for the chosen date + your lane locks/rules above.
+                {loadingDate
+                  ? `Loading manifest for ${selectedDate}…`
+                  : activeManifest
+                    ? `Manifest ${activeManifest.manifestDate} Rev #${activeManifest.revision} (${activeManifest.routeCount} routes) + your current lane rules above.`
+                    : `No saved Route Manifest for ${selectedDate || "this date"}. Load one from Route Planner first.`}
               </p>
+              {initialWorkspace.manifestDates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                  <span className="text-[11px] text-base-content/60">Loaded manifests:</span>
+                  {initialWorkspace.manifestDates.slice(0, 7).map((d) => (
+                    <button
+                      key={d.manifestDate}
+                      type="button"
+                      className={`btn btn-xs ${selectedDate === d.manifestDate ? "btn-primary" : "btn-ghost border border-base-300"}`}
+                      onClick={() => void handleDateChange(d.manifestDate)}
+                    >
+                      {d.manifestDate} ({d.routeCount})
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-end gap-2">
@@ -573,11 +655,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
                   type="date"
                   className="input input-bordered input-sm"
                   value={selectedDate}
-                  onChange={(e) => {
-                    setSelectedDate(e.target.value);
-                    setLivePlan(null);
-                    setConfirmApply(false);
-                  }}
+                  onChange={(e) => void handleDateChange(e.target.value)}
                 />
               </label>
 
