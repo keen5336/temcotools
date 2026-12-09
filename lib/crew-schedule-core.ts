@@ -74,6 +74,19 @@ export type TimelineWeek = {
   days: TimelineDay[]; // Always 7 days: Mon..Sun
 };
 
+export type CrewScheduleEmployeeHistoryPayload = {
+  row: CrewScheduleRowItem;
+  codes: CrewScheduleCodeItem[];
+  entries: CrewScheduleEntryItem[];
+  completeTotal: CrewScheduleTotalsBreakdown;
+  rolling4WeekTotal: CrewScheduleTotalsBreakdown;
+  rollingWindow: {
+    start: string;
+    end: string;
+  };
+  todayDate: string;
+};
+
 export const DEFAULT_CREW_SCHEDULE_CODES: readonly CrewScheduleCodeItem[] = [
   { code: "W", label: "Worked", color: "#55B37C", textColor: "#FFFFFF", countsAsWorked: true, sortOrder: 10, isArchived: false },
   { code: "D", label: "Distance", color: "#F59B85", textColor: "#1E293B", countsAsWorked: true, sortOrder: 20, isArchived: false },

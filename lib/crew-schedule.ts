@@ -19,6 +19,7 @@ import {
   type CrewRowKind,
   type CrewScheduleBoardPayload,
   type CrewScheduleCodeItem,
+  type CrewScheduleEmployeeHistoryPayload,
   type CrewScheduleEntryItem,
   type CrewScheduleRowItem,
   type CrewScheduleTotalsBreakdown,
@@ -175,6 +176,64 @@ export async function getCrewScheduleBoard(options?: {
       earliest: bounds._min.workDate ?? null,
       latest: bounds._max.workDate ?? null,
     },
+    todayDate,
+  };
+}
+
+export async function getCrewScheduleEmployeeHistory(
+  rowId: string,
+): Promise<CrewScheduleEmployeeHistoryPayload> {
+  const [codes, row, entries] = await Promise.all([
+    ensureDefaultCrewScheduleCodes(),
+    prisma.crewScheduleRow.findUnique({ where: { id: rowId } }),
+    prisma.crewScheduleEntry.findMany({
+      where: { rowId },
+      orderBy: [{ workDate: "desc" }],
+      select: {
+        rowId: true,
+        workDate: true,
+        code: true,
+        note: true,
+      },
+    }),
+  ]);
+
+  if (!row || row.kind !== "employee") {
+    throw new CrewScheduleValidationError("Employee not found.");
+  }
+
+  const workedCodes = buildWorkedCodeSet(codes);
+  const todayDate = getWarehouseTodayIso();
+  const rollingWindow = getRolling4WeekWindow(todayDate);
+
+  const completeTotal: CrewScheduleTotalsBreakdown = { worked: 0, byCode: {} };
+  const rolling4WeekTotal: CrewScheduleTotalsBreakdown = { worked: 0, byCode: {} };
+
+  for (const e of entries) {
+    const key = e.code.toUpperCase();
+    completeTotal.byCode[key] = (completeTotal.byCode[key] ?? 0) + 1;
+    if (workedCodes.has(key)) completeTotal.worked += 1;
+    if (e.workDate >= rollingWindow.start && e.workDate <= rollingWindow.end) {
+      rolling4WeekTotal.byCode[key] = (rolling4WeekTotal.byCode[key] ?? 0) + 1;
+      if (workedCodes.has(key)) rolling4WeekTotal.worked += 1;
+    }
+  }
+
+  return {
+    row: {
+      id: row.id,
+      kind: "employee",
+      name: row.name,
+      accentColor: row.accentColor,
+      sortOrder: row.sortOrder,
+      isArchived: row.isArchived,
+      archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
+    },
+    codes,
+    entries,
+    completeTotal,
+    rolling4WeekTotal,
+    rollingWindow,
     todayDate,
   };
 }

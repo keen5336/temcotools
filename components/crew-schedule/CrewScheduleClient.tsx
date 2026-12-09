@@ -21,6 +21,8 @@ import {
   type TimelineWeek,
 } from "@/lib/crew-schedule-core";
 import CrewScheduleCellPopover from "@/components/crew-schedule/CrewScheduleCellPopover";
+import EmployeeHistoryDrawer from "@/components/crew-schedule/EmployeeHistoryDrawer";
+import MobileWeekView from "@/components/crew-schedule/MobileWeekView";
 import {
   ArchivedRowsModal,
   CodeManagerModal,
@@ -28,14 +30,15 @@ import {
   RowEditorModal,
 } from "@/components/crew-schedule/CrewScheduleModals";
 
-const LEFT_COL_W = 236;
+const LEFT_COL_W_DESKTOP = 236;
+const LEFT_COL_W_COMPACT = 136;
 const DAY_COL_W = 44;
 const WK_COL_W = 48;
 const WEEK_W = DAY_COL_W * 7 + WK_COL_W; // 356px
 const TOTAL_4WK_W = 62;
 const TOTAL_MONTH_W = 64;
 const TOTAL_ALL_W = 66;
-const RIGHT_TOTALS_W = TOTAL_4WK_W + TOTAL_MONTH_W + TOTAL_ALL_W; // 192px
+const RIGHT_TOTALS_W_DESKTOP = TOTAL_4WK_W + TOTAL_MONTH_W + TOTAL_ALL_W; // 192px
 const OVERSCAN_WEEKS = 3;
 
 type ActivePopover = {
@@ -71,8 +74,10 @@ function getMonthKeyForWeekOffset(weeks: readonly TimelineWeek[], xPx: number): 
 
 export default function CrewScheduleClient({
   initialBoard,
+  initialEmployeeId = null,
 }: {
   initialBoard: CrewScheduleBoardPayload;
+  initialEmployeeId?: string | null;
 }) {
   const [codes, setCodes] = useState<CrewScheduleCodeItem[]>(initialBoard.codes);
   const [rows, setRows] = useState<CrewScheduleRowItem[]>(initialBoard.rows);
@@ -86,6 +91,37 @@ export default function CrewScheduleClient({
   const [rollingWindow, setRollingWindow] = useState(initialBoard.rollingWindow);
   const [loadedRange, setLoadedRange] = useState(initialBoard.loadedRange);
   const [todayDate, setTodayDate] = useState(initialBoard.todayDate);
+
+  // Responsive & Individual Employee History state
+  const [isMobileScreen, setIsMobileScreen] = useState(false);
+  const [viewModePref, setViewModePref] = useState<"auto" | "grid" | "week">("auto");
+  const [mobileWeekKey, setMobileWeekKey] = useState<string>(() =>
+    startOfWeekMondayIso(initialBoard.todayDate),
+  );
+  const [showMobileLegend, setShowMobileLegend] = useState(false);
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(initialEmployeeId);
+
+  const effectiveViewMode: "grid" | "week" =
+    viewModePref === "auto" ? (isMobileScreen ? "week" : "grid") : viewModePref;
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const sync = () => setIsMobileScreen(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  // Sync selected employee ID with ?employee= URL query param for clean deep links
+  const openEmployeeHistory = useCallback((id: string | null) => {
+    setSelectedEmployeeId(id);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (id) url.searchParams.set("employee", id);
+      else url.searchParams.delete("employee");
+      window.history.replaceState({}, "", url.toString());
+    }
+  }, []);
 
   // UI state
   const [searchQuery, setSearchQuery] = useState("");
@@ -187,6 +223,10 @@ export default function CrewScheduleClient({
     () => activeRows.filter((r) => r.kind === "employee").map((r) => r.id),
     [activeRows],
   );
+  const allEmployeeRows = useMemo(() => {
+    const activeEmps = activeRows.filter((r) => r.kind === "employee");
+    return [...activeEmps, ...archivedRows];
+  }, [activeRows, archivedRows]);
 
   const entriesByRow = useMemo(() => {
     const map = new Map<string, Map<string, CrewScheduleEntryItem>>();
@@ -227,6 +267,7 @@ export default function CrewScheduleClient({
 
   // Measure viewport width
   useEffect(() => {
+    if (effectiveViewMode !== "grid") return;
     const el = scrollRef.current;
     if (!el) return;
     const update = () => setViewportWidth(el.clientWidth || 1100);
@@ -234,9 +275,12 @@ export default function CrewScheduleClient({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [effectiveViewMode, activeRows.length]);
 
-  const timelineViewportWidth = Math.max(240, viewportWidth - LEFT_COL_W - RIGHT_TOTALS_W);
+  const compactGrid = isMobileScreen || viewportWidth < 720;
+  const leftColW = compactGrid ? LEFT_COL_W_COMPACT : LEFT_COL_W_DESKTOP;
+  const rightTotalsW = compactGrid ? 0 : RIGHT_TOTALS_W_DESKTOP;
+  const timelineViewportWidth = Math.max(180, viewportWidth - leftColW - rightTotalsW);
 
   const scrollToDate = useCallback(
     (isoDate: string, align: "start" | "recent" = "start", smooth = true) => {
@@ -250,7 +294,7 @@ export default function CrewScheduleClient({
       const targetPx = wIdx * WEEK_W + Math.max(0, dayIdx) * DAY_COL_W;
       const desiredLeft =
         align === "recent"
-          ? Math.max(0, targetPx - Math.max(WEEK_W, timelineViewportWidth - WEEK_W * 1.35))
+          ? Math.max(0, targetPx - Math.max(DAY_COL_W * 2, timelineViewportWidth - WEEK_W * 1.25))
           : Math.max(0, targetPx - DAY_COL_W);
       el.scrollTo({ left: desiredLeft, behavior: smooth ? "smooth" : "auto" });
       setScrollLeft(desiredLeft);
@@ -260,12 +304,16 @@ export default function CrewScheduleClient({
     [stopInertia, timelineViewportWidth, weeks],
   );
 
-  // Initial scroll to Today
+  // Initial scroll to Today (or active mobile week) when grid mounts
   useLayoutEffect(() => {
+    if (effectiveViewMode !== "grid") {
+      didInitialScrollRef.current = false;
+      return;
+    }
     if (didInitialScrollRef.current || weeks.length === 0) return;
     didInitialScrollRef.current = true;
     scrollToDate(todayDate, "recent", false);
-  }, [scrollToDate, todayDate, weeks.length]);
+  }, [effectiveViewMode, scrollToDate, todayDate, weeks.length]);
 
   // Preserve horizontal scroll position when prepending earlier weeks
   useLayoutEffect(() => {
@@ -285,12 +333,12 @@ export default function CrewScheduleClient({
       if (!el) return;
       const sl = el.scrollLeft;
       setScrollLeft(sl);
-      const centerX = sl + Math.max(120, (el.clientWidth - LEFT_COL_W - RIGHT_TOTALS_W) * 0.55);
+      const centerX = sl + Math.max(80, (el.clientWidth - leftColW - rightTotalsW) * 0.55);
       const mk = getMonthKeyForWeekOffset(weeks, centerX);
       if (mk) setViewedMonthKey(mk);
       setActivePopover(null);
     });
-  }, [weeks]);
+  }, [leftColW, rightTotalsW, weeks]);
 
   useEffect(() => {
     return () => {
@@ -439,7 +487,7 @@ export default function CrewScheduleClient({
 
   // Visible week slice for smooth virtualization
   const totalTimelineW = weeks.length * WEEK_W;
-  const totalBoardW = LEFT_COL_W + totalTimelineW + RIGHT_TOTALS_W;
+  const totalBoardW = leftColW + totalTimelineW + rightTotalsW;
   const startWeekIdx = Math.max(0, Math.floor(scrollLeft / WEEK_W) - OVERSCAN_WEEKS);
   const endWeekIdx = Math.min(
     weeks.length,
@@ -726,6 +774,37 @@ export default function CrewScheduleClient({
     }
   };
 
+  // Touch-friendly 1-step move up/down for Mobile Week View
+  const handleMoveRow = (rowId: string, direction: "up" | "down") => {
+    const idx = activeRows.findIndex((r) => r.id === rowId);
+    if (idx === -1) return;
+    const neighborIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (neighborIdx < 0 || neighborIdx >= activeRows.length) return;
+    const neighbor = activeRows[neighborIdx];
+    void commitReorder(rowId, neighbor.id, direction === "up" ? "before" : "after");
+  };
+
+  // Active week for Mobile Week View (falls back gracefully to nearest loaded week)
+  const activeMobileWeek = useMemo(() => {
+    const found = weeks.find((w) => w.weekKey === mobileWeekKey);
+    if (found) return found;
+    return buildTimelineWeeks(mobileWeekKey, mobileWeekKey)[0];
+  }, [mobileWeekKey, weeks]);
+
+  const stepMobileWeek = (deltaWeeks: number) => {
+    const nextMonday = addDaysIso(mobileWeekKey, deltaWeeks * 7);
+    setMobileWeekKey(nextMonday);
+    const nextMidMonth = addDaysIso(nextMonday, 3).slice(0, 7);
+    setViewedMonthKey(nextMidMonth);
+    if (nextMonday < loadedRange.start) {
+      const newStart = startOfWeekMondayIso(addDaysIso(nextMonday, -84));
+      void fetchBoard(newStart, loadedRange.end);
+    } else if (addDaysIso(nextMonday, 6) > loadedRange.end) {
+      const newEnd = endOfWeekSundayIso(addDaysIso(nextMonday, 90));
+      void fetchBoard(loadedRange.start, newEnd);
+    }
+  };
+
   // Code config CRUD
   const handleCreateCode = async (payload: {
     code: string;
@@ -835,31 +914,56 @@ export default function CrewScheduleClient({
   }, [paintMode]);
 
   return (
-    <div className="flex flex-col gap-3 flex-1 min-h-0">
+    <div className="flex flex-col gap-2.5 sm:gap-3 flex-1 min-h-0">
       {/* Top Header + Action Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">Crew Schedule</h1>
-            <span className="badge badge-primary badge-outline font-semibold">
-              {formatMonthLabel(viewedMonthKey, "long")}
-            </span>
-            {loadingRange && <span className="loading loading-spinner loading-xs text-primary" />}
+      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate">
+                Crew Schedule
+              </h1>
+              <span className="badge badge-sm sm:badge-md badge-primary badge-outline font-semibold shrink-0">
+                {formatMonthLabel(viewedMonthKey, isMobileScreen ? "short" : "long")}
+              </span>
+              {loadingRange && <span className="loading loading-spinner loading-xs text-primary" />}
+            </div>
+            <p className="text-xs text-base-content/65 mt-0.5 hidden sm:block">
+              Click a name for full employee history · Click any square to pick a code · Drag grid to pan · Drag{" "}
+              <span className="font-mono">⋮⋮</span> to reorder
+            </p>
           </div>
-          <p className="text-xs text-base-content/65 mt-0.5">
-            Continuous route &amp; attendance tracker · Click any square to pick a code · Drag grid to pan · Drag{" "}
-            <span className="font-mono">⋮⋮</span> to reorder crew
-          </p>
+
+          {/* Grid / Week View Switcher (visible on mobile right in header) */}
+          <div role="tablist" className="tabs tabs-box tabs-xs shrink-0 sm:hidden">
+            <button
+              type="button"
+              role="tab"
+              onClick={() => setViewModePref("week")}
+              className={`tab ${effectiveViewMode === "week" ? "tab-active font-semibold" : ""}`}
+            >
+              Week
+            </button>
+            <button
+              type="button"
+              role="tab"
+              onClick={() => setViewModePref("grid")}
+              className={`tab ${effectiveViewMode === "grid" ? "tab-active font-semibold" : ""}`}
+            >
+              Grid
+            </button>
+          </div>
         </div>
 
+        {/* Actions & Search Row */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative">
+          <div className="relative flex-1 sm:flex-initial">
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter crew..."
-              className="input input-sm input-bordered w-36 sm:w-44 pr-7 text-xs"
+              className="input input-sm input-bordered w-full sm:w-44 pr-7 text-xs"
             />
             {searchQuery && (
               <button
@@ -872,51 +976,128 @@ export default function CrewScheduleClient({
             )}
           </div>
 
+          {/* Desktop Grid / Week Switcher */}
+          <div role="tablist" className="tabs tabs-box tabs-xs hidden sm:inline-flex">
+            <button
+              type="button"
+              role="tab"
+              onClick={() => setViewModePref("grid")}
+              className={`tab ${effectiveViewMode === "grid" ? "tab-active font-semibold" : ""}`}
+            >
+              Timeline
+            </button>
+            <button
+              type="button"
+              role="tab"
+              onClick={() => setViewModePref("week")}
+              className={`tab ${effectiveViewMode === "week" ? "tab-active font-semibold" : ""}`}
+            >
+              Week Cards
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => setRowModal({ mode: "create", kind: "employee" })}
-            className="btn btn-sm btn-primary"
+            className="btn btn-sm btn-primary shrink-0"
           >
-            + Employee
+            + <span className="hidden xs:inline">Employee</span>
+            <span className="xs:hidden">Crew</span>
           </button>
+
+          {/* Desktop action buttons */}
           <button
             type="button"
             onClick={() => setRowModal({ mode: "create", kind: "divider" })}
-            className="btn btn-sm btn-outline"
+            className="btn btn-sm btn-outline hidden md:inline-flex"
           >
             + Divider
           </button>
           <button
             type="button"
             onClick={() => setShowCodesModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300"
+            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
           >
             Codes
           </button>
           <button
             type="button"
             onClick={() => setShowArchivedModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300"
+            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
           >
             Archived{archivedRows.length > 0 ? ` (${archivedRows.length})` : ""}
           </button>
           <button
             type="button"
             onClick={() => setShowImportModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300"
+            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
           >
             Import .xlsx
           </button>
+
+          {/* Compact mobile overflow menu for secondary actions */}
+          <div className="dropdown dropdown-end md:hidden">
+            <button
+              type="button"
+              tabIndex={0}
+              className="btn btn-sm btn-ghost border border-base-300 px-2.5"
+              aria-label="More options"
+            >
+              ⋯
+            </button>
+            <ul
+              tabIndex={0}
+              className="dropdown-content menu bg-base-100 rounded-2xl z-40 w-52 p-2 shadow-xl border border-base-300 mt-1"
+            >
+              <li>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileLegend((v) => !v)}
+                >
+                  {showMobileLegend ? "Hide Legend & Quick Paint" : "Show Legend & Quick Paint"}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => setRowModal({ mode: "create", kind: "divider" })}
+                >
+                  + Add Section Divider
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => setShowCodesModal(true)}>
+                  Configure Codes
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => setShowArchivedModal(true)}>
+                  Archived Crew ({archivedRows.length})
+                </button>
+              </li>
+              <li>
+                <button type="button" onClick={() => setShowImportModal(true)}>
+                  Import Excel (.xlsx)
+                </button>
+              </li>
+            </ul>
+          </div>
         </div>
       </div>
 
-      {/* Interactive Legend + Quick-Paint + Month Jump Bar */}
-      <div className="rounded-2xl bg-base-100 border border-base-300 shadow-sm px-3 py-2.5 flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Interactive Legend + Quick-Paint + Month Jump Bar (compact collapsible on mobile) */}
+      <div
+        className={`rounded-2xl bg-base-100 border border-base-300 shadow-sm px-3 py-2 flex-col gap-2 ${
+          effectiveViewMode === "week" && isMobileScreen && !showMobileLegend
+            ? "hidden"
+            : "flex"
+        }`}
+      >
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap">
           <button
             type="button"
             onClick={() => setPaintMode((v) => !v)}
-            className={`btn btn-xs rounded-full gap-1 ${
+            className={`btn btn-xs rounded-full gap-1 shrink-0 ${
               paintMode ? "btn-secondary shadow-sm" : "btn-ghost border border-base-300"
             }`}
             title="Quick-Paint mode lets you stamp cells with one click instead of opening the pop-out"
@@ -925,7 +1106,7 @@ export default function CrewScheduleClient({
             <span>{paintMode ? `Painting: ${paintCode}` : "Quick Paint"}</span>
           </button>
 
-          <span className="text-base-content/25 mx-0.5">|</span>
+          <span className="text-base-content/25 mx-0.5 shrink-0">|</span>
 
           {activeCodes.map((c) => {
             const isActivePaint = paintMode && paintCode === c.code;
@@ -946,7 +1127,7 @@ export default function CrewScheduleClient({
                     ? `Select ${c.code} (${c.label}) brush`
                     : `${c.label} · ${c.countsAsWorked ? "Counts as Worked" : "Non-Worked"} (Click to highlight)`
                 }
-                className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs border transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs border transition-all cursor-pointer shrink-0 ${
                   isActivePaint || isHighlighted
                     ? "border-base-content bg-base-200 ring-1 ring-base-content/40 shadow-sm scale-[1.03]"
                     : "border-base-300/80 bg-base-100 hover:bg-base-200/70"
@@ -973,7 +1154,7 @@ export default function CrewScheduleClient({
             <button
               type="button"
               onClick={() => setHighlightCode(null)}
-              className="btn btn-xs btn-ghost text-base-content/60 ml-1"
+              className="btn btn-xs btn-ghost text-base-content/60 ml-1 shrink-0"
             >
               Clear highlight
             </button>
@@ -981,61 +1162,63 @@ export default function CrewScheduleClient({
         </div>
 
         {/* Timeline Jump Bar */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-base-200">
-          <button
-            type="button"
-            disabled={loadingRange}
-            onClick={extendEarlier}
-            className="btn btn-xs btn-ghost border border-base-300 shrink-0"
-          >
-            ← Earlier
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToDate(todayDate, "recent", true)}
-            className="btn btn-xs btn-primary btn-soft shrink-0 font-semibold"
-          >
-            Today
-          </button>
+        {effectiveViewMode === "grid" && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-base-200">
+            <button
+              type="button"
+              disabled={loadingRange}
+              onClick={extendEarlier}
+              className="btn btn-xs btn-ghost border border-base-300 shrink-0"
+            >
+              ← Earlier
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToDate(todayDate, "recent", true)}
+              className="btn btn-xs btn-primary btn-soft shrink-0 font-semibold"
+            >
+              Today
+            </button>
 
-          <div className="flex items-center gap-1 overflow-x-auto">
-            {loadedMonths.map((m) => {
-              const active = m.monthKey === viewedMonthKey;
-              const isJan = m.monthKey.endsWith("-01");
-              return (
-                <button
-                  key={m.monthKey}
-                  type="button"
-                  onClick={() => {
-                    stopInertia();
-                    const el = scrollRef.current;
-                    if (!el) return;
-                    const left = Math.max(0, m.firstDayOffsetPx - 12);
-                    el.scrollTo({ left, behavior: "smooth" });
-                    setViewedMonthKey(m.monthKey);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all shrink-0 cursor-pointer ${
-                    active
-                      ? "bg-primary text-primary-content shadow-sm"
-                      : "hover:bg-base-200 text-base-content/70"
-                  }`}
-                >
-                  {formatMonthLabel(m.monthKey, "short")}
-                  {isJan ? ` '${m.monthKey.slice(2, 4)}` : ""}
-                </button>
-              );
-            })}
+            <div className="flex items-center gap-1 overflow-x-auto">
+              {loadedMonths.map((m) => {
+                const active = m.monthKey === viewedMonthKey;
+                const isJan = m.monthKey.endsWith("-01");
+                return (
+                  <button
+                    key={m.monthKey}
+                    type="button"
+                    onClick={() => {
+                      stopInertia();
+                      const el = scrollRef.current;
+                      if (!el) return;
+                      const left = Math.max(0, m.firstDayOffsetPx - 12);
+                      el.scrollTo({ left, behavior: "smooth" });
+                      setViewedMonthKey(m.monthKey);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all shrink-0 cursor-pointer ${
+                      active
+                        ? "bg-primary text-primary-content shadow-sm"
+                        : "hover:bg-base-200 text-base-content/70"
+                    }`}
+                  >
+                    {formatMonthLabel(m.monthKey, "short")}
+                    {isJan ? ` '${m.monthKey.slice(2, 4)}` : ""}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingRange}
+              onClick={extendLater}
+              className="btn btn-xs btn-ghost border border-base-300 shrink-0 ml-auto"
+            >
+              Later →
+            </button>
           </div>
-
-          <button
-            type="button"
-            disabled={loadingRange}
-            onClick={extendLater}
-            className="btn btn-xs btn-ghost border border-base-300 shrink-0 ml-auto"
-          >
-            Later →
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Toast Notification */}
@@ -1051,8 +1234,35 @@ export default function CrewScheduleClient({
         </div>
       )}
 
-      {/* Main Virtualized Scrolling Board */}
-      <div className="rounded-2xl bg-base-100 border border-base-300 shadow-sm overflow-hidden flex-1 flex flex-col min-h-[460px]">
+      {/* Main Board: Week Cards (Mobile Default) OR Virtualized Scrolling Timeline Grid */}
+      {activeRows.length > 0 && effectiveViewMode === "week" ? (
+        <MobileWeekView
+          week={activeMobileWeek}
+          todayDate={todayDate}
+          activeRows={activeRows}
+          filteredRows={filteredActiveRows}
+          activeEmployeeIds={activeEmployeeIds}
+          entriesByRow={entriesByRow}
+          codesByKey={codesByKey}
+          workedCodes={workedCodes}
+          completeTotalsByRow={completeTotalsByRow}
+          rolling4WeekTotalsByRow={rolling4WeekTotalsByRow}
+          highlightCode={highlightCode}
+          onPrevWeek={() => stepMobileWeek(-1)}
+          onNextWeek={() => stepMobileWeek(1)}
+          onJumpToday={() => {
+            const mon = startOfWeekMondayIso(todayDate);
+            setMobileWeekKey(mon);
+            setViewedMonthKey(todayDate.slice(0, 7));
+          }}
+          onCellTap={handleCellClick}
+          onOpenEmployee={(id) => openEmployeeHistory(id)}
+          onEditRow={(r) => setRowModal({ mode: "edit", row: r })}
+          onArchiveRow={(r) => void handleArchiveRow(r)}
+          onMoveRow={handleMoveRow}
+        />
+      ) : (
+      <div className="rounded-2xl bg-base-100 border border-base-300 shadow-sm overflow-hidden flex-1 flex flex-col min-h-[420px]">
         {activeRows.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-10 text-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center text-2xl font-bold">
@@ -1103,11 +1313,13 @@ export default function CrewScheduleClient({
                 {/* Row 1: Month Banners */}
                 <div className="flex items-stretch h-7 border-b border-base-200">
                   <div
-                    style={{ width: LEFT_COL_W }}
-                    className="sticky left-0 z-40 shrink-0 bg-base-200/95 backdrop-blur px-3 flex items-center justify-between border-r border-base-300 text-[10px] font-bold uppercase tracking-wider text-base-content/60"
+                    style={{ width: leftColW }}
+                    className="sticky left-0 z-40 shrink-0 bg-base-200/95 backdrop-blur px-2.5 sm:px-3 flex items-center justify-between border-r border-base-300 text-[10px] font-bold uppercase tracking-wider text-base-content/60"
                   >
-                    <span>Crew Roster ({activeEmployeeIds.length})</span>
-                    <span className="font-normal normal-case opacity-70">Drag ⋮⋮</span>
+                    <span>Crew ({activeEmployeeIds.length})</span>
+                    {!compactGrid && (
+                      <span className="font-normal normal-case opacity-70">Drag ⋮⋮</span>
+                    )}
                   </div>
 
                   {leftSpacerW > 0 && <div style={{ width: leftSpacerW }} className="shrink-0" />}
@@ -1118,7 +1330,10 @@ export default function CrewScheduleClient({
                       style={{ width: span.widthPx }}
                       className="shrink-0 px-2.5 flex items-center text-[11px] font-bold tracking-wide text-base-content/80 bg-base-200/60 border-l border-base-300 first:border-l-0 overflow-hidden"
                     >
-                      <span className="sticky left-[244px] whitespace-nowrap">
+                      <span
+                        style={{ left: leftColW + 8 }}
+                        className="sticky whitespace-nowrap"
+                      >
                         {formatMonthLabel(span.monthKey, "long")}
                       </span>
                     </div>
@@ -1126,21 +1341,23 @@ export default function CrewScheduleClient({
 
                   {rightSpacerW > 0 && <div style={{ width: rightSpacerW }} className="shrink-0" />}
 
-                  <div
-                    style={{ width: RIGHT_TOTALS_W }}
-                    className="sticky right-0 z-40 shrink-0 bg-base-200/95 backdrop-blur border-l-2 border-base-300 flex items-center justify-center text-[10px] font-bold uppercase tracking-wider text-base-content/65"
-                  >
-                    Worked Totals
-                  </div>
+                  {!compactGrid && (
+                    <div
+                      style={{ width: rightTotalsW }}
+                      className="sticky right-0 z-40 shrink-0 bg-base-200/95 backdrop-blur border-l-2 border-base-300 flex items-center justify-center text-[10px] font-bold uppercase tracking-wider text-base-content/65"
+                    >
+                      Worked Totals
+                    </div>
+                  )}
                 </div>
 
                 {/* Row 2: Weekday + Date Numbers + Dedicated Wk Column */}
                 <div className="flex items-stretch h-12">
                   <div
-                    style={{ width: LEFT_COL_W }}
-                    className="sticky left-0 z-40 shrink-0 bg-base-100 px-3 flex items-center text-xs font-semibold text-base-content/75 border-r border-base-300"
+                    style={{ width: leftColW }}
+                    className="sticky left-0 z-40 shrink-0 bg-base-100 px-2.5 sm:px-3 flex items-center text-xs font-semibold text-base-content/75 border-r border-base-300"
                   >
-                    Employee Name
+                    {compactGrid ? "Employee" : "Employee Name"}
                   </div>
 
                   {leftSpacerW > 0 && <div style={{ width: leftSpacerW }} className="shrink-0" />}
@@ -1198,43 +1415,45 @@ export default function CrewScheduleClient({
                   {rightSpacerW > 0 && <div style={{ width: rightSpacerW }} className="shrink-0" />}
 
                   {/* Sticky Right Summary Headers */}
-                  <div
-                    style={{ width: RIGHT_TOTALS_W }}
-                    className="sticky right-0 z-40 shrink-0 bg-base-100 border-l-2 border-base-300 flex items-stretch"
-                  >
+                  {!compactGrid && (
                     <div
-                      style={{ width: TOTAL_4WK_W }}
-                      title={`Rolling 4 Weeks (${rollingWindow.start} to ${rollingWindow.end})`}
-                      className="flex flex-col items-center justify-center border-r border-base-200 px-1"
+                      style={{ width: rightTotalsW }}
+                      className="sticky right-0 z-40 shrink-0 bg-base-100 border-l-2 border-base-300 flex items-stretch"
                     >
-                      <span className="text-[11px] font-bold leading-none">4 Wk</span>
-                      <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
-                        Rolling
-                      </span>
+                      <div
+                        style={{ width: TOTAL_4WK_W }}
+                        title={`Rolling 4 Weeks (${rollingWindow.start} to ${rollingWindow.end})`}
+                        className="flex flex-col items-center justify-center border-r border-base-200 px-1"
+                      >
+                        <span className="text-[11px] font-bold leading-none">4 Wk</span>
+                        <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
+                          Rolling
+                        </span>
+                      </div>
+                      <div
+                        style={{ width: TOTAL_MONTH_W }}
+                        title={`Total worked days in ${formatMonthLabel(viewedMonthKey, "long")}`}
+                        className="flex flex-col items-center justify-center border-r border-base-200 px-1 bg-primary/5"
+                      >
+                        <span className="text-[11px] font-bold text-primary leading-none">
+                          {formatMonthLabel(viewedMonthKey, "short")}
+                        </span>
+                        <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
+                          Month
+                        </span>
+                      </div>
+                      <div
+                        style={{ width: TOTAL_ALL_W }}
+                        title="Complete all-time worked days recorded"
+                        className="flex flex-col items-center justify-center px-1"
+                      >
+                        <span className="text-[11px] font-bold leading-none">Total</span>
+                        <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
+                          All-Time
+                        </span>
+                      </div>
                     </div>
-                    <div
-                      style={{ width: TOTAL_MONTH_W }}
-                      title={`Total worked days in ${formatMonthLabel(viewedMonthKey, "long")}`}
-                      className="flex flex-col items-center justify-center border-r border-base-200 px-1 bg-primary/5"
-                    >
-                      <span className="text-[11px] font-bold text-primary leading-none">
-                        {formatMonthLabel(viewedMonthKey, "short")}
-                      </span>
-                      <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
-                        Month
-                      </span>
-                    </div>
-                    <div
-                      style={{ width: TOTAL_ALL_W }}
-                      title="Complete all-time worked days recorded"
-                      className="flex flex-col items-center justify-center px-1"
-                    >
-                      <span className="text-[11px] font-bold leading-none">Total</span>
-                      <span className="text-[9px] text-base-content/50 mt-0.5 leading-none">
-                        All-Time
-                      </span>
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
 
@@ -1286,7 +1505,7 @@ export default function CrewScheduleClient({
                         <div
                           data-no-pan="true"
                           style={{
-                            width: LEFT_COL_W,
+                            width: leftColW,
                             borderLeft: row.accentColor
                               ? `4px solid ${row.accentColor}`
                               : "4px solid transparent",
@@ -1341,10 +1560,12 @@ export default function CrewScheduleClient({
                           <div className="w-full border-t border-dashed border-base-content/15" />
                         </div>
 
-                        <div
-                          style={{ width: RIGHT_TOTALS_W }}
-                          className="sticky right-0 z-20 shrink-0 bg-base-200 border-l-2 border-base-300"
-                        />
+                        {!compactGrid && (
+                          <div
+                            style={{ width: rightTotalsW }}
+                            className="sticky right-0 z-20 shrink-0 bg-base-200 border-l-2 border-base-300"
+                          />
+                        )}
                       </div>
                     );
                   }
@@ -1369,12 +1590,12 @@ export default function CrewScheduleClient({
                       <div
                         data-no-pan="true"
                         style={{
-                          width: LEFT_COL_W,
+                          width: leftColW,
                           borderLeft: row.accentColor
                             ? `4px solid ${row.accentColor}`
                             : "4px solid transparent",
                         }}
-                        draggable
+                        draggable={!compactGrid}
                         onDragStart={(e) => {
                           setDraggingRowId(row.id);
                           e.dataTransfer.effectAllowed = "move";
@@ -1384,7 +1605,9 @@ export default function CrewScheduleClient({
                           setDraggingRowId(null);
                           setDragOverState(null);
                         }}
-                        className="sticky left-0 z-20 shrink-0 bg-base-100 px-2 flex items-center justify-between gap-1.5 border-r border-base-300 cursor-grab active:cursor-grabbing"
+                        className={`sticky left-0 z-20 shrink-0 bg-base-100 px-2 flex items-center justify-between gap-1 border-r border-base-300 ${
+                          compactGrid ? "" : "cursor-grab active:cursor-grabbing"
+                        }`}
                       >
                         {row.accentColor && (
                           <span
@@ -1393,42 +1616,61 @@ export default function CrewScheduleClient({
                             className="absolute inset-0 pointer-events-none"
                           />
                         )}
-                        <div className="relative z-10 flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="text-base-content/35 group-hover:text-base-content/70 text-xs font-mono shrink-0"
-                            title="Drag to reorder"
+                        <div className="relative z-10 flex items-center gap-1.5 min-w-0 flex-1">
+                          {!compactGrid && (
+                            <span
+                              className="text-base-content/35 group-hover:text-base-content/70 text-xs font-mono shrink-0"
+                              title="Drag to reorder"
+                            >
+                              ⋮⋮
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openEmployeeHistory(row.id);
+                            }}
+                            title={`View complete schedule history for ${row.name}`}
+                            className="min-w-0 flex-1 text-left cursor-pointer group/name"
                           >
-                            ⋮⋮
-                          </span>
-                          <span className="text-[13px] font-medium truncate text-base-content">
-                            {row.name}
-                          </span>
+                            <div className="text-[12.5px] sm:text-[13px] font-medium truncate text-base-content group-hover/name:text-primary transition-colors">
+                              {row.name}
+                            </div>
+                            {compactGrid && (
+                              <div className="text-[9.5px] text-base-content/55 tabular-nums leading-none mt-0.5 truncate">
+                                4w:{rollingTotal?.worked ?? 0} · {formatMonthLabel(viewedMonthKey, "short")}:{monthTotal.worked} · {completeTotal?.worked ?? 0}
+                              </div>
+                            )}
+                          </button>
                         </div>
 
-                        <div className="relative z-10 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRowModal({ mode: "edit", row });
-                            }}
-                            className="btn btn-ghost btn-xs px-1.5 h-6 min-h-0 text-[11px]"
-                            title="Edit name & accent color"
-                          >
-                            ✎
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleArchiveRow(row);
-                            }}
-                            className="btn btn-ghost btn-xs px-1.5 h-6 min-h-0 text-[11px] text-warning"
-                            title="Archive employee (keeps history)"
-                          >
-                            ⊟
-                          </button>
-                        </div>
+                        {!compactGrid && (
+                          <div className="relative z-10 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRowModal({ mode: "edit", row });
+                              }}
+                              className="btn btn-ghost btn-xs px-1.5 h-6 min-h-0 text-[11px]"
+                              title="Edit name & accent color"
+                            >
+                              ✎
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleArchiveRow(row);
+                              }}
+                              className="btn btn-ghost btn-xs px-1.5 h-6 min-h-0 text-[11px] text-warning"
+                              title="Archive employee (keeps history)"
+                            >
+                              ⊟
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       {/* Virtualized Left Spacer */}
@@ -1541,38 +1783,40 @@ export default function CrewScheduleClient({
                       )}
 
                       {/* Sticky Right Summary Totals */}
-                      <div
-                        style={{ width: RIGHT_TOTALS_W }}
-                        className="sticky right-0 z-20 shrink-0 bg-base-100 border-l-2 border-base-300 flex items-stretch tabular-nums"
-                      >
+                      {!compactGrid && (
                         <div
-                          style={{ width: TOTAL_4WK_W }}
-                          title={`Rolling 4 Weeks (${rollingWindow.start} → ${rollingWindow.end}): ${formatBreakdownTitle(
-                            rollingTotal,
-                            codesByKey,
-                          )}`}
-                          className="flex items-center justify-center border-r border-base-200 text-xs font-semibold text-base-content/80"
+                          style={{ width: rightTotalsW }}
+                          className="sticky right-0 z-20 shrink-0 bg-base-100 border-l-2 border-base-300 flex items-stretch tabular-nums"
                         >
-                          {rollingTotal?.worked ?? 0}
+                          <div
+                            style={{ width: TOTAL_4WK_W }}
+                            title={`Rolling 4 Weeks (${rollingWindow.start} → ${rollingWindow.end}): ${formatBreakdownTitle(
+                              rollingTotal,
+                              codesByKey,
+                            )}`}
+                            className="flex items-center justify-center border-r border-base-200 text-xs font-semibold text-base-content/80"
+                          >
+                            {rollingTotal?.worked ?? 0}
+                          </div>
+                          <div
+                            style={{ width: TOTAL_MONTH_W }}
+                            title={`${formatMonthLabel(viewedMonthKey, "long")}: ${formatBreakdownTitle(
+                              monthTotal,
+                              codesByKey,
+                            )}`}
+                            className="flex items-center justify-center border-r border-base-200 text-xs font-bold text-primary bg-primary/5"
+                          >
+                            {monthTotal.worked}
+                          </div>
+                          <div
+                            style={{ width: TOTAL_ALL_W }}
+                            title={`Complete Total: ${formatBreakdownTitle(completeTotal, codesByKey)}`}
+                            className="flex items-center justify-center text-xs font-extrabold text-base-content"
+                          >
+                            {completeTotal?.worked ?? 0}
+                          </div>
                         </div>
-                        <div
-                          style={{ width: TOTAL_MONTH_W }}
-                          title={`${formatMonthLabel(viewedMonthKey, "long")}: ${formatBreakdownTitle(
-                            monthTotal,
-                            codesByKey,
-                          )}`}
-                          className="flex items-center justify-center border-r border-base-200 text-xs font-bold text-primary bg-primary/5"
-                        >
-                          {monthTotal.worked}
-                        </div>
-                        <div
-                          style={{ width: TOTAL_ALL_W }}
-                          title={`Complete Total: ${formatBreakdownTitle(completeTotal, codesByKey)}`}
-                          className="flex items-center justify-center text-xs font-extrabold text-base-content"
-                        >
-                          {completeTotal?.worked ?? 0}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1581,11 +1825,13 @@ export default function CrewScheduleClient({
               {/* STICKY BOTTOM DAILY TOTALS ROLLUP */}
               <div className="sticky bottom-0 z-30 bg-base-200 border-t-2 border-base-300 shadow-[0_-2px_8px_rgba(0,0,0,0.06)] flex items-stretch h-10 tabular-nums">
                 <div
-                  style={{ width: LEFT_COL_W }}
-                  className="sticky left-0 z-40 shrink-0 bg-base-200 px-3 flex items-center justify-between border-r border-base-300 text-xs font-bold text-base-content/80"
+                  style={{ width: leftColW }}
+                  className="sticky left-0 z-40 shrink-0 bg-base-200 px-2.5 sm:px-3 flex items-center justify-between border-r border-base-300 text-xs font-bold text-base-content/80"
                 >
                   <span>Daily Worked</span>
-                  <span className="text-[10px] font-normal text-base-content/55">Headcount</span>
+                  {!compactGrid && (
+                    <span className="text-[10px] font-normal text-base-content/55">Headcount</span>
+                  )}
                 </div>
 
                 {leftSpacerW > 0 && <div style={{ width: leftSpacerW }} className="shrink-0" />}
@@ -1628,34 +1874,58 @@ export default function CrewScheduleClient({
 
                 {rightSpacerW > 0 && <div style={{ width: rightSpacerW }} className="shrink-0" />}
 
-                <div
-                  style={{ width: RIGHT_TOTALS_W }}
-                  className="sticky right-0 z-40 shrink-0 bg-base-200 border-l-2 border-base-300 flex items-stretch text-xs font-extrabold"
-                >
+                {!compactGrid && (
                   <div
-                    style={{ width: TOTAL_4WK_W }}
-                    className="flex items-center justify-center border-r border-base-300/70"
+                    style={{ width: rightTotalsW }}
+                    className="sticky right-0 z-40 shrink-0 bg-base-200 border-l-2 border-base-300 flex items-stretch text-xs font-extrabold"
                   >
-                    {rightGrandTotals.sum4Wk}
+                    <div
+                      style={{ width: TOTAL_4WK_W }}
+                      className="flex items-center justify-center border-r border-base-300/70"
+                    >
+                      {rightGrandTotals.sum4Wk}
+                    </div>
+                    <div
+                      style={{ width: TOTAL_MONTH_W }}
+                      className="flex items-center justify-center border-r border-base-300/70 text-primary bg-primary/8"
+                    >
+                      {rightGrandTotals.sumMonth}
+                    </div>
+                    <div
+                      style={{ width: TOTAL_ALL_W }}
+                      className="flex items-center justify-center"
+                    >
+                      {rightGrandTotals.sumComplete}
+                    </div>
                   </div>
-                  <div
-                    style={{ width: TOTAL_MONTH_W }}
-                    className="flex items-center justify-center border-r border-base-300/70 text-primary bg-primary/8"
-                  >
-                    {rightGrandTotals.sumMonth}
-                  </div>
-                  <div
-                    style={{ width: TOTAL_ALL_W }}
-                    className="flex items-center justify-center"
-                  >
-                    {rightGrandTotals.sumComplete}
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           </div>
         )}
       </div>
+      )}
+
+      {/* Individual Employee Full History Drawer */}
+      {selectedEmployeeId && (
+        <EmployeeHistoryDrawer
+          key={selectedEmployeeId}
+          employeeId={selectedEmployeeId}
+          allEmployees={allEmployeeRows}
+          codes={codes}
+          onClose={() => openEmployeeHistory(null)}
+          onSelectEmployee={(id) => openEmployeeHistory(id)}
+          onEditRow={(r) => setRowModal({ mode: "edit", row: r })}
+          onArchiveToggle={async (r) => {
+            if (r.isArchived) {
+              await handleRestoreRow(r.id);
+            } else {
+              await handleArchiveRow(r);
+            }
+          }}
+          onSaveCell={saveCell}
+        />
+      )}
 
       {/* Pop-Out Cell Picker */}
       {activePopover && (
@@ -1699,6 +1969,7 @@ export default function CrewScheduleClient({
           archivedRows={archivedRows}
           completeTotalsByRow={completeTotalsByRow}
           onClose={() => setShowArchivedModal(false)}
+          onViewHistory={(id) => openEmployeeHistory(id)}
           onRestore={handleRestoreRow}
           onDelete={handlePermanentDeleteRow}
         />

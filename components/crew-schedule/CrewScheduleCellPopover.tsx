@@ -5,7 +5,7 @@ import type { CrewScheduleCodeItem, CrewScheduleEntryItem } from "@/lib/crew-sch
 import { isSundayIso, parseIsoDateUtc } from "@/lib/crew-schedule-core";
 
 type CellPopoverProps = {
-  anchorRect: DOMRect;
+  anchorRect: DOMRect | null;
   employeeName: string;
   workDate: string;
   currentEntry: CrewScheduleEntryItem | null;
@@ -36,9 +36,12 @@ export default function CrewScheduleCellPopover({
 }: CellPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState(currentEntry?.note ?? "");
+  const [isMobileSheet, setIsMobileSheet] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 640 : false,
+  );
   const [pos, setPos] = useState<{ top: number; left: number; ready: boolean }>({
-    top: anchorRect.bottom + 8,
-    left: anchorRect.left,
+    top: (anchorRect?.bottom ?? 100) + 8,
+    left: anchorRect?.left ?? 16,
     ready: false,
   });
 
@@ -47,11 +50,18 @@ export default function CrewScheduleCellPopover({
   const workedCodes = activeCodes.filter((c) => c.countsAsWorked);
   const otherCodes = activeCodes.filter((c) => !c.countsAsWorked);
 
+  useEffect(() => {
+    const onResize = () => setIsMobileSheet(window.innerWidth < 640);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   useLayoutEffect(() => {
+    if (isMobileSheet || !anchorRect) return;
     const el = popoverRef.current;
     if (!el) return;
-    const width = el.offsetWidth || 310;
-    const height = el.offsetHeight || 280;
+    const width = el.offsetWidth || 320;
+    const height = el.offsetHeight || 290;
     const pad = 12;
 
     let left = anchorRect.left + anchorRect.width / 2 - width / 2;
@@ -66,7 +76,7 @@ export default function CrewScheduleCellPopover({
     }
 
     setPos({ top, left, ready: true });
-  }, [anchorRect]);
+  }, [anchorRect, isMobileSheet]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -75,7 +85,6 @@ export default function CrewScheduleCellPopover({
         onClose();
         return;
       }
-      // Don't hijack typing while inside the note input
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA") {
         return;
       }
@@ -86,7 +95,6 @@ export default function CrewScheduleCellPopover({
       }
       const upper = e.key.toUpperCase();
       if (upper.length === 1 && /^[A-Z]$/.test(upper)) {
-        // Exact single-letter code match (W, D, P)
         const exact = activeCodes.find((c) => c.code === upper);
         if (exact) {
           e.preventDefault();
@@ -109,25 +117,39 @@ export default function CrewScheduleCellPopover({
     };
   }, [activeCodes, note, onClose, onSelect]);
 
-  return (
+  const sheetOrPopover = (
     <div
       ref={popoverRef}
       role="dialog"
       aria-label={`Set status for ${employeeName} on ${workDate}`}
-      style={{
-        position: "fixed",
-        top: pos.top,
-        left: pos.left,
-        zIndex: 60,
-      }}
-      className={`w-[320px] rounded-2xl bg-base-100 border border-base-300 shadow-2xl p-3.5 transition-all duration-150 origin-top ${
-        pos.ready ? "opacity-100 scale-100" : "opacity-0 scale-95"
-      }`}
+      style={
+        isMobileSheet
+          ? undefined
+          : {
+              position: "fixed",
+              top: pos.top,
+              left: pos.left,
+              zIndex: 80,
+            }
+      }
+      className={
+        isMobileSheet
+          ? "w-full max-w-lg mx-auto rounded-t-3xl bg-base-100 border-t border-base-300 shadow-2xl px-4 pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] animate-[fadeIn_140ms_ease-out]"
+          : `w-[320px] rounded-2xl bg-base-100 border border-base-300 shadow-2xl p-3.5 transition-all duration-150 origin-top ${
+              pos.ready ? "opacity-100 scale-100" : "opacity-0 scale-95"
+            }`
+      }
     >
+      {isMobileSheet && (
+        <div className="w-10 h-1 rounded-full bg-base-300 mx-auto mb-2.5" aria-hidden="true" />
+      )}
+
       <div className="flex items-start justify-between gap-2 pb-2.5 mb-2.5 border-b border-base-200">
         <div className="min-w-0">
-          <div className="font-semibold text-sm truncate text-base-content">{employeeName}</div>
-          <div className="text-xs text-base-content/65 flex items-center gap-1.5 mt-0.5">
+          <div className="font-semibold text-sm sm:text-sm truncate text-base-content">
+            {employeeName}
+          </div>
+          <div className="text-xs text-base-content/65 flex flex-wrap items-center gap-1.5 mt-0.5">
             <span>{formatPrettyDate(workDate)}</span>
             {sunday && (
               <span className="badge badge-xs badge-ghost font-medium">Sunday · defaults OFF</span>
@@ -150,7 +172,7 @@ export default function CrewScheduleCellPopover({
           <span>Counts as Worked</span>
           <span className="font-normal normal-case text-base-content/50">Adds to weekly total</span>
         </div>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-3 gap-2 sm:gap-1.5">
           {workedCodes.map((c) => {
             const isSelected = currentEntry?.code === c.code;
             return (
@@ -162,15 +184,17 @@ export default function CrewScheduleCellPopover({
                   backgroundColor: c.color,
                   color: c.textColor,
                 }}
-                className={`group relative rounded-xl px-2 py-2 text-left transition-all duration-100 hover:brightness-105 hover:-translate-y-0.5 active:translate-y-0 shadow-sm cursor-pointer ${
+                className={`group relative rounded-xl px-2.5 py-2.5 sm:px-2 sm:py-2 text-left transition-all duration-100 hover:brightness-105 hover:-translate-y-0.5 active:scale-95 shadow-sm cursor-pointer ${
                   isSelected ? "ring-2 ring-offset-2 ring-base-content ring-offset-base-100" : ""
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs tracking-wide">{c.code}</span>
-                  {isSelected && <span className="text-[11px] leading-none">✓</span>}
+                  <span className="font-extrabold text-sm sm:text-xs tracking-wide">{c.code}</span>
+                  {isSelected && <span className="text-xs leading-none">✓</span>}
                 </div>
-                <div className="text-[10px] opacity-90 truncate mt-0.5 font-medium">{c.label}</div>
+                <div className="text-[11px] sm:text-[10px] opacity-90 truncate mt-0.5 font-medium">
+                  {c.label}
+                </div>
               </button>
             );
           })}
@@ -182,7 +206,7 @@ export default function CrewScheduleCellPopover({
         <div className="text-[10px] font-bold uppercase tracking-wider text-base-content/55 mb-1.5">
           Standby / Absence / Off
         </div>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-3 gap-2 sm:gap-1.5">
           {otherCodes.map((c) => {
             const isSelected = currentEntry?.code === c.code;
             return (
@@ -194,15 +218,17 @@ export default function CrewScheduleCellPopover({
                   backgroundColor: c.color,
                   color: c.textColor,
                 }}
-                className={`group relative rounded-xl px-2 py-1.5 text-left transition-all duration-100 hover:brightness-105 hover:-translate-y-0.5 active:translate-y-0 shadow-sm cursor-pointer ${
+                className={`group relative rounded-xl px-2.5 py-2 sm:px-2 sm:py-1.5 text-left transition-all duration-100 hover:brightness-105 hover:-translate-y-0.5 active:scale-95 shadow-sm cursor-pointer ${
                   isSelected ? "ring-2 ring-offset-2 ring-base-content ring-offset-base-100" : ""
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-xs tracking-wide">{c.code}</span>
-                  {isSelected && <span className="text-[11px] leading-none">✓</span>}
+                  <span className="font-extrabold text-sm sm:text-xs tracking-wide">{c.code}</span>
+                  {isSelected && <span className="text-xs leading-none">✓</span>}
                 </div>
-                <div className="text-[10px] opacity-90 truncate mt-0.5 font-medium">{c.label}</div>
+                <div className="text-[11px] sm:text-[10px] opacity-90 truncate mt-0.5 font-medium">
+                  {c.label}
+                </div>
               </button>
             );
           })}
@@ -224,27 +250,30 @@ export default function CrewScheduleCellPopover({
             }}
             placeholder="Optional note (e.g. covering SH08)..."
             maxLength={240}
-            className="input input-xs input-bordered flex-1 text-xs"
+            className="input input-sm sm:input-xs input-bordered flex-1 text-xs"
           />
           {currentEntry?.code && note !== (currentEntry.note ?? "") && (
             <button
               type="button"
               onClick={() => onSelect(currentEntry.code, note.trim() || null)}
-              className="btn btn-xs btn-primary"
+              className="btn btn-sm sm:btn-xs btn-primary"
             >
               Save
             </button>
           )}
         </div>
         <div className="flex items-center justify-between">
-          <span className="text-[10px] text-base-content/50">
+          <span className="text-[10px] text-base-content/50 hidden sm:inline">
             Keys: <kbd className="kbd kbd-xs">W</kbd> <kbd className="kbd kbd-xs">D</kbd>{" "}
             <kbd className="kbd kbd-xs">P</kbd> · <kbd className="kbd kbd-xs">⌫</kbd> clear
+          </span>
+          <span className="text-[11px] text-base-content/50 sm:hidden">
+            Tap any code to assign
           </span>
           <button
             type="button"
             onClick={() => onSelect(null, null)}
-            className="btn btn-xs btn-ghost text-error hover:bg-error/10"
+            className="btn btn-sm sm:btn-xs btn-ghost text-error hover:bg-error/10"
           >
             {sunday ? "Reset to OFF" : "Clear Cell"}
           </button>
@@ -252,4 +281,19 @@ export default function CrewScheduleCellPopover({
       </div>
     </div>
   );
+
+  if (isMobileSheet) {
+    return (
+      <div
+        className="fixed inset-0 z-[80] flex flex-col justify-end bg-black/45 backdrop-blur-[1px]"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        {sheetOrPopover}
+      </div>
+    );
+  }
+
+  return sheetOrPopover;
 }
