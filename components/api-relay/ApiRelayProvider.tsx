@@ -40,8 +40,10 @@ export default function ApiRelayProvider({ userId, children }: { userId: string 
     void refresh();
     const timer = setInterval(() => { void refresh(); }, 10000);
     const focus = () => { void refresh(); };
+    const visibility = () => { if (document.visibilityState === "visible") void refresh(); };
     window.addEventListener("focus", focus);
-    return () => { alive.current = false; controller.current?.abort(); clearInterval(timer); window.removeEventListener("focus", focus); };
+    document.addEventListener("visibilitychange", visibility);
+    return () => { alive.current = false; controller.current?.abort(); clearInterval(timer); window.removeEventListener("focus", focus); document.removeEventListener("visibilitychange", visibility); };
   }, [refresh]);
   function suspend() { alive.current = false; controller.current?.abort(); setStatus(null); setError(""); }
   async function disconnect(connectionId: string) { await relayControl("disconnect", { connectionId }); await refresh(); }

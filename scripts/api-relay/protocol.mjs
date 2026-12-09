@@ -2,8 +2,8 @@ export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const MAX_REQUEST_BYTES = 128 * 1024;
 export const MAX_CONCURRENT = 4;
 export const MAX_QUEUE = 32;
-// Allow for background browser timer throttling while retaining bounded expiry.
-export const LEASE_MS = 120000;
+// Allow for background browser timer throttling and active MCP usage while retaining bounded expiry.
+export const LEASE_MS = 30 * 60 * 1000;
 
 export function relayPathMatches(pathname, prefix) {
   return typeof pathname === "string" && typeof prefix === "string" && (prefix === "/" || pathname === prefix || pathname.startsWith(prefix + "/"));

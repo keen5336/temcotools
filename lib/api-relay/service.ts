@@ -20,6 +20,9 @@ export async function getRelayStatus(owner: RelayOwner): Promise<RelayStatus> {
         const rule = resolveRelayDefinition(definitions, connection.origin, connection.pathname);
         if (rule.id !== connection.relayId || rule.revision !== connection.relayRevision) throw new Error();
         if (!connection.creatingSessionId || !await livePasswordSession(connection.creatingSessionId, owner.userId)) throw new Error();
+        if (connection.creatingSessionId !== owner.sessionId) {
+          await apiRelayControl("lease", { userId: owner.userId, sessionId: connection.creatingSessionId });
+        }
         current.push(connection);
       } catch { await apiRelayControl("disconnect", owner, { connectionId: connection.id }); }
     }
@@ -33,6 +36,9 @@ export async function requestViaRelay(owner: RelayOwner, connectionId: string, o
   const connection = (await relayConnections(owner)).find(row => row.id === connectionId);
   if (!connection) throw new RelayError("Select one of your connected API relays.", 404);
   const definition = await validateRelayBinding({ ...connection, owner: { userId: owner.userId, sessionId: connection.creatingSessionId } });
+  if (connection.creatingSessionId && connection.creatingSessionId !== owner.sessionId) {
+    await apiRelayControl("lease", { userId: owner.userId, sessionId: connection.creatingSessionId });
+  }
   const request = buildRelayRequest(definition.operations, operation, input);
   return apiRelayControl("request", owner, { connectionId, request });
 }
