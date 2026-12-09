@@ -17,13 +17,13 @@ test("restricted tools follow the current role", () => {
 });
 test("set operations are idempotent and append new favorites without losing others", () => {
   const set = { action: "set", toolId: "pick-waves", favorite: true } as const;
-  const first = changeFavorites(["api-relay"], "user", set);
-  assert.deepEqual(first, ["api-relay", "pick-waves"]);
+  const first = changeFavorites(["scan-lists"], "user", set);
+  assert.deepEqual(first, ["scan-lists", "pick-waves"]);
   assert.deepEqual(changeFavorites(first, "user", set), first);
-  assert.deepEqual(changeFavorites(first, "user", { ...set, favorite: false }), ["api-relay"]);
+  assert.deepEqual(changeFavorites(first, "user", { ...set, favorite: false }), ["scan-lists"]);
 });
 test("reordering retains a favorite added concurrently in another tab", () => {
-  assert.deepEqual(changeFavorites(["mars", "pick-waves", "api-relay"], "user", { action: "reorder", order: ["pick-waves", "mars"] }), ["pick-waves", "mars", "api-relay"]);
+  assert.deepEqual(changeFavorites(["mars", "pick-waves", "scan-lists"], "user", { action: "reorder", order: ["pick-waves", "mars"] }), ["pick-waves", "mars", "scan-lists"]);
 });
 test("hidden role-specific favorites are retained without leaking into navigation", () => {
   const stored = changeFavorites(["users", "mars", "api-relay-manager", "pick-waves"], "user", { action: "reorder", order: ["pick-waves", "mars"] });
@@ -44,8 +44,8 @@ test("request parsing rejects ambiguous input and discards client authority", ()
   assert.deepEqual(parseFavoriteChange({ action: "set", toolId: "mars", favorite: true, userId: "someone-else", role: "admin" }), { action: "set", toolId: "mars", favorite: true });
 });
 test("favorites keep their order and appear only once across dashboard sections", () => {
-  const sections = toolSections("user", ["pick-waves", "api-relay", "pick-waves", "users", "retired-tool"]);
-  assert.deepEqual(sections.favorites.map((t) => t.id), ["pick-waves", "api-relay"]);
-  assert.equal(sections.remaining.some((t) => ["pick-waves", "api-relay", "users"].includes(t.id)), false);
+  const sections = toolSections("user", ["pick-waves", "scan-lists", "pick-waves", "users", "retired-tool"]);
+  assert.deepEqual(sections.favorites.map((t) => t.id), ["pick-waves", "scan-lists"]);
+  assert.equal(sections.remaining.some((t) => ["pick-waves", "scan-lists", "users"].includes(t.id)), false);
   assert.equal(sections.favorites.length + sections.remaining.length, toolsForRole("user").length);
 });

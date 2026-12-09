@@ -5,7 +5,6 @@ export type Tool = { id: string; name: string; href: string; description: string
 // presentation only; each tool still enforces its own server authorization.
 export const TOOLS: readonly Tool[] = [
   { id: "driver-paperwork", name: "Driver Paperwork", href: "/tools/driver-paperwork", description: "Install the bookmarklet to prepare and print driver paperwork from a route manifest." },
-  { id: "api-relay", name: "API Relays", href: "/tools/api-relay", description: "Use your connected external systems through their configured API operations." },
   { id: "mars", name: "MARS Tracking", href: "/tools/mars", description: "Import MARS spreadsheets, browse current units, run audits, and reconcile discrepancies." },
   { id: "rtv-label", name: "MARS Label Tool", href: "/tools/rtv-label", description: "Generate and print MARS return shipping labels." },
   { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Upload an LPN report and list Placing LPNs by received date." },
