@@ -1,0 +1,409 @@
+import { prisma } from "@/lib/db";
+import type { RelayOwner } from "@/lib/api-relay/control";
+import { RelayError } from "@/lib/api-relay/model";
+import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
+import { listManifestDates, type ManifestRouteSummary } from "@/lib/manifests";
+import { normalizeManifestDate } from "@/lib/manifests-core";
+import { listPickWaveLocations } from "@/lib/pick-wave-locations";
+import {
+  computeStagingPlan,
+  defaultLaneBlocked,
+  extractRouteNumber,
+  normalizeRouteCode,
+  parseLaneParts,
+  parseWmsWarehouseRoutesPayload,
+  stagingConfigUpdateSchema,
+  StagingLaneValidationError,
+  type DoorDirection,
+  type FillStrategy,
+  type StagingLaneConfigState,
+  type StagingLaneRuleState,
+  type StagingPlanResult,
+  type WmsWarehouseRoute,
+} from "@/lib/staging-lanes-core";
+
+export { StagingLaneValidationError };
+export type { StagingLaneConfigState, StagingLaneRuleState, StagingPlanResult, WmsWarehouseRoute };
+
+export async function ensureStagingLaneState(): Promise<{
+  config: StagingLaneConfigState;
+  lanes: StagingLaneRuleState[];
+}> {
+  const [existingConfig, existingRules, configuredLocations] = await Promise.all([
+    prisma.stagingLaneConfig.findUnique({ where: { id: "default" } }),
+    prisma.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }, { lane: "asc" }] }),
+    listPickWaveLocations(),
+  ]);
+
+  const configRow =
+    existingConfig ??
+    (await prisma.stagingLaneConfig.create({
+      data: {
+        id: "default",
+        fillStrategy: "letter_first",
+        doorDirection: "asc",
+        clearInactiveRoutes: true,
+      },
+    }));
+
+  const existingSet = new Set(existingRules.map((r) => r.lane));
+  const missing = configuredLocations.filter((loc) => !existingSet.has(loc));
+  if (missing.length > 0) {
+    await prisma.stagingLaneRule.createMany({
+      data: missing.map((lane) => {
+        const { door, letter } = parseLaneParts(lane);
+        return {
+          lane,
+          door,
+          letter,
+          blocked: defaultLaneBlocked(lane),
+          lockedRoute: null,
+        };
+      }),
+      skipDuplicates: true,
+    });
+  }
+
+  const allRules =
+    missing.length > 0
+      ? await prisma.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }, { lane: "asc" }] })
+      : existingRules;
+
+  return {
+    config: {
+      fillStrategy: (configRow.fillStrategy === "door_first" ? "door_first" : "letter_first") as FillStrategy,
+      doorDirection: (configRow.doorDirection === "desc" ? "desc" : "asc") as DoorDirection,
+      clearInactiveRoutes: Boolean(configRow.clearInactiveRoutes),
+    },
+    lanes: allRules.map((r) => ({
+      lane: r.lane,
+      door: r.door,
+      letter: r.letter,
+      blocked: r.blocked,
+      lockedRoute: r.lockedRoute,
+    })),
+  };
+}
+
+export async function saveStagingLaneState(input: unknown, userId?: string) {
+  const parsed = stagingConfigUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new StagingLaneValidationError(parsed.error.issues[0]?.message || "Invalid staging lane configuration.");
+  }
+
+  const { config, lanes } = parsed.data;
+  const seenRoutes = new Map<string, string>();
+  const normalizedLanes = lanes.map((entry) => {
+    const lane = entry.lane.trim().toUpperCase();
+    const { door, letter } = parseLaneParts(lane);
+    const lockedRoute = normalizeRouteCode(entry.lockedRoute);
+    if (lockedRoute) {
+      const prevLane = seenRoutes.get(lockedRoute);
+      if (prevLane && prevLane !== lane) {
+        throw new StagingLaneValidationError(`Route ${lockedRoute} cannot be locked to both ${prevLane} and ${lane}.`);
+      }
+      seenRoutes.set(lockedRoute, lane);
+    }
+    // A lane with a locked route cannot simultaneously be blocked.
+    const blocked = lockedRoute ? false : Boolean(entry.blocked);
+    return { lane, door, letter, blocked, lockedRoute };
+  });
+
+  await prisma.$transaction(async (tx) => {
+    await tx.stagingLaneConfig.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        fillStrategy: config.fillStrategy,
+        doorDirection: config.doorDirection,
+        clearInactiveRoutes: config.clearInactiveRoutes,
+        updatedByUserId: userId ?? null,
+      },
+      update: {
+        fillStrategy: config.fillStrategy,
+        doorDirection: config.doorDirection,
+        clearInactiveRoutes: config.clearInactiveRoutes,
+        updatedByUserId: userId ?? null,
+      },
+    });
+
+    // Clear lockedRoute first to avoid unique-constraint conflicts during swaps between lanes.
+    await tx.stagingLaneRule.updateMany({ data: { lockedRoute: null } });
+
+    for (const item of normalizedLanes) {
+      await tx.stagingLaneRule.upsert({
+        where: { lane: item.lane },
+        create: item,
+        update: {
+          door: item.door,
+          letter: item.letter,
+          blocked: item.blocked,
+          lockedRoute: item.lockedRoute,
+        },
+      });
+    }
+  });
+
+  return ensureStagingLaneState();
+}
+
+async function resolveWmsConnection(owner: RelayOwner, connectionId?: string) {
+  const status = await getRelayStatus(owner);
+  const wmsConnections = status.connections.filter((c) => c.relayId === "wms" && c.ready);
+  const selected = connectionId ? wmsConnections.find((c) => c.id === connectionId) : wmsConnections[0];
+  if (!selected) {
+    throw new RelayError("No ready WMS relay connection found. Open WMS and run Connect Temco first.", 409);
+  }
+  return selected;
+}
+
+export async function fetchWmsWarehouseRoutes(owner: RelayOwner, connectionId?: string): Promise<WmsWarehouseRoute[]> {
+  const conn = await resolveWmsConnection(owner, connectionId);
+  const res = (await requestViaRelay(owner, conn.id, "get_warehouse_routes", {})) as {
+    ok?: boolean;
+    status?: number;
+    body?: string;
+    error?: string;
+  };
+  if (!res?.ok) throw new RelayError(res?.error || "Failed to fetch WMS warehouse routes.", 502);
+  if (res.status && (res.status < 200 || res.status >= 300)) {
+    throw new RelayError(`WMS GetWarehouseRoutes returned HTTP ${res.status}.`, 502);
+  }
+  if (typeof res.body !== "string") throw new RelayError("WMS GetWarehouseRoutes returned an empty body.", 502);
+  return parseWmsWarehouseRoutesPayload(res.body);
+}
+
+export async function syncLocksFromWms(options: {
+  owner: RelayOwner;
+  connectionId?: string;
+  minRouteNumber?: number;
+  userId?: string;
+}) {
+  const minNum = options.minRouteNumber ?? 21;
+  const [state, wmsRoutes] = await Promise.all([
+    ensureStagingLaneState(),
+    fetchWmsWarehouseRoutes(options.owner, options.connectionId),
+  ]);
+
+  const byLane = new Map(state.lanes.map((l) => [l.lane, { ...l }]));
+  const lockedAdded: { routeNumber: string; lane: string }[] = [];
+  const skipped: { routeNumber: string; lane: string; reason: string }[] = [];
+
+  for (const r of wmsRoutes) {
+    const num = extractRouteNumber(r.routeNumber);
+    if (num === null || num < minNum) continue;
+    const lane = r.stagingLocation.trim().toUpperCase();
+    if (!lane) continue;
+    const target = byLane.get(lane);
+    if (!target) {
+      skipped.push({ routeNumber: r.routeNumber, lane, reason: "Lane not in configured staging locations" });
+      continue;
+    }
+    // Remove any previous lock for this route on another lane
+    for (const entry of byLane.values()) {
+      if (entry.lockedRoute === r.routeNumber && entry.lane !== lane) entry.lockedRoute = null;
+    }
+    target.lockedRoute = r.routeNumber;
+    target.blocked = false;
+    lockedAdded.push({ routeNumber: r.routeNumber, lane });
+  }
+
+  const saved = await saveStagingLaneState(
+    {
+      config: state.config,
+      lanes: [...byLane.values()].map((l) => ({
+        lane: l.lane,
+        blocked: l.blocked,
+        lockedRoute: l.lockedRoute,
+      })),
+    },
+    options.userId,
+  );
+
+  return {
+    ...saved,
+    wmsRouteCount: wmsRoutes.length,
+    lockedAdded,
+    skipped,
+  };
+}
+
+export async function getManifestRoutesForDate(rawDate: string) {
+  const manifestDate = normalizeManifestDate(rawDate);
+  const snapshot = await prisma.routeManifestSnapshot.findFirst({
+    where: { manifestDate },
+    orderBy: { revision: "desc" },
+    include: { createdByUser: { select: { displayName: true } } },
+  });
+  if (!snapshot) return null;
+  const routes = Array.isArray(snapshot.routesJson) ? (snapshot.routesJson as ManifestRouteSummary[]) : [];
+  return {
+    id: snapshot.id,
+    manifestDate: snapshot.manifestDate,
+    revision: snapshot.revision,
+    createdAt: snapshot.createdAt.toISOString(),
+    createdBy: snapshot.createdByUser?.displayName ?? null,
+    routes,
+  };
+}
+
+export async function getStagingLanesWorkspace(rawDate?: string) {
+  const [state, manifestDates] = await Promise.all([ensureStagingLaneState(), listManifestDates()]);
+  const selectedDate = rawDate ? normalizeManifestDate(rawDate) : manifestDates[0]?.manifestDate ?? "";
+  const manifest = selectedDate ? await getManifestRoutesForDate(selectedDate) : null;
+  const previewPlan = manifest
+    ? computeStagingPlan({
+        rules: state.lanes,
+        config: state.config,
+        manifestRoutes: manifest.routes,
+      })
+    : null;
+
+  return {
+    config: state.config,
+    lanes: state.lanes,
+    manifestDates: manifestDates.map((d) => ({
+      manifestDate: d.manifestDate,
+      latestRevision: d.latestRevision,
+      routeCount: d.routeCount,
+      latestCreatedAt: d.latestCreatedAt,
+    })),
+    selectedDate,
+    manifest: manifest
+      ? {
+          id: manifest.id,
+          manifestDate: manifest.manifestDate,
+          revision: manifest.revision,
+          createdAt: manifest.createdAt,
+          createdBy: manifest.createdBy,
+          routeCount: manifest.routes.length,
+        }
+      : null,
+    previewPlan,
+  };
+}
+
+export async function buildLiveStagingPlan(options: {
+  owner: RelayOwner;
+  dispatchDate: string;
+  connectionId?: string;
+}) {
+  const manifestDate = normalizeManifestDate(options.dispatchDate);
+  const [state, manifest, wmsRoutes] = await Promise.all([
+    ensureStagingLaneState(),
+    getManifestRoutesForDate(manifestDate),
+    fetchWmsWarehouseRoutes(options.owner, options.connectionId),
+  ]);
+
+  if (!manifest) {
+    throw new StagingLaneValidationError(
+      `No Route Manifest has been loaded for ${manifestDate}. Load it from Route Planner first.`,
+    );
+  }
+
+  const plan = computeStagingPlan({
+    rules: state.lanes,
+    config: state.config,
+    manifestRoutes: manifest.routes,
+    wmsRoutes,
+  });
+
+  return {
+    dispatchDate: manifestDate,
+    manifest: {
+      id: manifest.id,
+      manifestDate: manifest.manifestDate,
+      revision: manifest.revision,
+      createdAt: manifest.createdAt,
+      createdBy: manifest.createdBy,
+      routeCount: manifest.routes.length,
+    },
+    wmsRouteCount: wmsRoutes.length,
+    plan,
+  };
+}
+
+export async function applyStagingPlanToWms(options: {
+  owner: RelayOwner;
+  dispatchDate: string;
+  connectionId?: string;
+}) {
+  const conn = await resolveWmsConnection(options.owner, options.connectionId);
+  const built = await buildLiveStagingPlan({
+    owner: options.owner,
+    dispatchDate: options.dispatchDate,
+    connectionId: conn.id,
+  });
+
+  const results: {
+    phase: string;
+    routeNumber: string;
+    fromLane: string;
+    toLane: string;
+    ok: boolean;
+    error?: string;
+  }[] = [];
+
+  for (const op of built.plan.wmsOperations) {
+    try {
+      const res = (await requestViaRelay(options.owner, conn.id, "edit_warehouse_route", {
+        uid: op.uid,
+        routeNumber: op.routeNumber,
+        stagingLocation: op.stagingLocation,
+        deluxingLocation: op.deluxingLocation,
+        preDeluxeLocation: op.preDeluxeLocation,
+        loadingDockUid: op.loadingDockUid,
+        driverName: op.driverName,
+        monday: op.monday,
+        tuesday: op.tuesday,
+        wednesday: op.wednesday,
+        thursday: op.thursday,
+        friday: op.friday,
+        saturday: op.saturday,
+        sunday: op.sunday,
+        isEdit: "true",
+      })) as { ok?: boolean; status?: number; body?: string; error?: string };
+
+      if (!res?.ok) throw new Error(res?.error || "Relay request failed.");
+      if (res.status && (res.status < 200 || res.status >= 300)) throw new Error(`HTTP ${res.status}`);
+      if (typeof res.body === "string") {
+        try {
+          const parsed = JSON.parse(res.body) as { Success?: boolean; Message?: string };
+          if (parsed && parsed.Success === false) {
+            throw new Error(parsed.Message || "WMS rejected route edit.");
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message !== "Unexpected token" && !(parseErr instanceof SyntaxError)) {
+            throw parseErr;
+          }
+        }
+      }
+      results.push({
+        phase: op.phase,
+        routeNumber: op.routeNumber,
+        fromLane: op.fromLane,
+        toLane: op.stagingLocation,
+        ok: true,
+      });
+    } catch (err) {
+      results.push({
+        phase: op.phase,
+        routeNumber: op.routeNumber,
+        fromLane: op.fromLane,
+        toLane: op.stagingLocation,
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to update route.",
+      });
+    }
+  }
+
+  return {
+    dispatchDate: built.dispatchDate,
+    manifest: built.manifest,
+    appliedCount: results.filter((r) => r.ok).length,
+    failedCount: results.filter((r) => !r.ok).length,
+    totalOperations: results.length,
+    results,
+    plan: built.plan,
+  };
+}

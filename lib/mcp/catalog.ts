@@ -2,6 +2,7 @@ import { z } from "zod";
 import { relaySaveInput } from "@/lib/api-relay/model";
 import { saveSchema, templateSchema } from "@/lib/driver-paperwork/templates";
 import { manifestPayloadSchema } from "@/lib/manifests-core";
+import { stagingConfigUpdateSchema } from "@/lib/staging-lanes-core";
 export type ActionMode = "read" | "write" | "browser";
 export type AppAction = { name: string; description: string; mode: ActionMode; schema: z.ZodType; method?: string; path?: string; service?: string; href?: string; fixedParams?: Record<string, string> };
 const text = z.string().max(10000), id = z.string().min(1).max(200), str = z.string().max(1000), row = z.record(z.string(), z.unknown());
@@ -85,6 +86,11 @@ export const ACTIONS: readonly AppAction[] = [
   route("wms_inventory.list", "Search and filter the running WMS LPN inventory (LPN, Status, Order Number, Tracking Number, Vendor, Received Date, SKU, Description). Query supports search, status, vendor, hideDelivered, page, pageSize.", "read", "GET", "/api/wms-inventory"),
   route("wms_inventory.sync_wms", "Pull the latest Shakopee LPN report (.xlsx) directly from a connected WMS relay and sync all LPN statuses into Inventory Manager.", "write", "POST", "/api/wms-inventory/sync", z.object({ connectionId: id.optional(), reportUid: str.optional(), filterSysId: str.optional() }).strict()),
   route("wms_inventory.upload", "Upload a downloaded WMS LPN report (.xlsx) into Inventory Manager using file field file.", "write", "POST", "/api/wms-inventory/upload", undefined, true),
+  route("staging_lanes.get", "Read Staging Lanes configuration, blocked lanes, route-to-lane locks, and optional manifest preview (query.date=YYYY-MM-DD).", "read", "GET", "/api/staging-lanes"),
+  route("staging_lanes.save", "Save Staging Lanes fill strategy, door order, inactive clearing setting, blocked lanes, and route locks.", "write", "PUT", "/api/staging-lanes", stagingConfigUpdateSchema),
+  route("staging_lanes.sync_locks", "Pull live WMS Warehouse Routes and lock routes >= minRouteNumber (default 21) to their current WMS staging lanes.", "write", "POST", "/api/staging-lanes/sync-locks", z.object({ connectionId: id.optional(), minRouteNumber: z.number().int().min(0).max(999).optional() }).strict()),
+  route("staging_lanes.plan", "Compute the live Staging Lanes assignment plan (moves and clears) against WMS Warehouse Routes and the latest manifest for dispatchDate.", "read", "POST", "/api/staging-lanes/plan", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
+  route("staging_lanes.apply", "Apply the computed Staging Lanes plan directly to WMS via CreateOrEditWarehouseRoute.", "write", "POST", "/api/staging-lanes/apply", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
   route("labels.configuration", "Read the active printers and templates; query kind is mars_return or pick_wave.", "read", "GET", "/api/label-config"),
   route("labels.management", "Read shared printer/template configuration.", "read", "GET", "/api/management/label-config"),
   route("labels.create", "Create a shared printer or label template.", "write", "POST", "/api/management/label-config", z.discriminatedUnion("resource", [printer, labelTemplate])),

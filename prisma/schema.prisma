@@ -39,6 +39,7 @@ model User {
   paperworkRevisions     DriverPaperworkRevision[]
   routeManifestSnapshots RouteManifestSnapshot[]
   wmsInventorySyncs      WmsInventorySync[]
+  stagingLaneConfigs     StagingLaneConfig[]
   authSessions           AuthSession[]
   accountCodes           AccountCode[]
 }
@@ -685,4 +686,25 @@ model WmsInventorySync {
   pickWaves         PickWave[]
 
   @@index([createdAt])
+}
+
+model StagingLaneConfig {
+  id                  String   @id @default("default")
+  fillStrategy        String   @default("letter_first")
+  doorDirection       String   @default("asc")
+  clearInactiveRoutes Boolean  @default(true)
+  updatedByUserId     String?
+  updatedAt           DateTime @updatedAt
+  updatedByUser       User?    @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+}
+
+model StagingLaneRule {
+  lane        String   @id
+  door        Int
+  letter      String
+  blocked     Boolean  @default(false)
+  lockedRoute String?  @unique
+  updatedAt   DateTime @updatedAt
+
+  @@index([door, letter])
 }
