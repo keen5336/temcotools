@@ -3,6 +3,13 @@ import { relaySaveInput } from "@/lib/api-relay/model";
 import { saveSchema, templateSchema } from "@/lib/driver-paperwork/templates";
 import { manifestPayloadSchema } from "@/lib/manifests-core";
 import { stagingConfigUpdateSchema } from "@/lib/staging-lanes-core";
+import {
+  finalsAmendSchema,
+  finalsCreateSchema,
+  finalsItemToggleSchema,
+  finalsPatchSchema,
+  finalsScanSchema,
+} from "@/lib/finals-core";
 export type ActionMode = "read" | "write" | "browser";
 export type AppAction = { name: string; description: string; mode: ActionMode; schema: z.ZodType; method?: string; path?: string; service?: string; href?: string; fixedParams?: Record<string, string> };
 const text = z.string().max(10000), id = z.string().min(1).max(200), str = z.string().max(1000), row = z.record(z.string(), z.unknown());
@@ -91,6 +98,15 @@ export const ACTIONS: readonly AppAction[] = [
   route("staging_lanes.sync_locks", "Pull live WMS Warehouse Routes and lock routes >= minRouteNumber (default 21) to their current WMS staging lanes.", "write", "POST", "/api/staging-lanes/sync-locks", z.object({ connectionId: id.optional(), minRouteNumber: z.number().int().min(0).max(999).optional() }).strict()),
   route("staging_lanes.plan", "Compute the live Staging Lanes assignment plan (moves and clears) against WMS Warehouse Routes and the latest manifest for dispatchDate.", "read", "POST", "/api/staging-lanes/plan", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
   route("staging_lanes.apply", "Apply the computed Staging Lanes plan directly to WMS via CreateOrEditWarehouseRoute.", "write", "POST", "/api/staging-lanes/apply", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
+  route("finals.list", "List Finals reports with total/lane completion percentages and available manifest dates.", "read", "GET", "/api/finals"),
+  route("finals.create", "Create a new Finals report locking in the latest manifest for dispatchDate merged with WMS Inventory LPNs and lane assignments.", "write", "POST", "/api/finals", finalsCreateSchema),
+  route("finals.get", "Read one Finals report with overall/per-lane percentages, all items, timestamps, scan vs manual UI indicators, and amendments.", "read", "GET", "/api/finals/[id]"),
+  route("finals.update", "Archive/restore or rename a Finals report.", "write", "PATCH", "/api/finals/[id]", finalsPatchSchema),
+  route("finals.delete", "Delete a Finals report (admin/manager only).", "write", "DELETE", "/api/finals/[id]"),
+  route("finals.scan", "Record a barcode scan against a Finals report (lane-aware when lane is provided).", "write", "POST", "/api/finals/[id]/scan", finalsScanSchema),
+  route("finals.toggle_item", "Manually mark or unmark a Finals item via the UI (flagged as Manual UI on reports).", "write", "PATCH", "/api/finals/[id]/items/[itemId]", finalsItemToggleSchema),
+  route("finals.amend", "Amend a Finals report from the latest Route Manifest and WMS Inventory while preserving existing scans.", "write", "POST", "/api/finals/[id]/amend", finalsAmendSchema),
+  route("finals.export", "Export a Finals report to CSV including timestamps and scan vs Manual UI method.", "read", "GET", "/api/finals/[id]/export"),
   route("labels.configuration", "Read the active printers and templates; query kind is mars_return or pick_wave.", "read", "GET", "/api/label-config"),
   route("labels.management", "Read shared printer/template configuration.", "read", "GET", "/api/management/label-config"),
   route("labels.create", "Create a shared printer or label template.", "write", "POST", "/api/management/label-config", z.discriminatedUnion("resource", [printer, labelTemplate])),

@@ -40,6 +40,10 @@ model User {
   routeManifestSnapshots RouteManifestSnapshot[]
   wmsInventorySyncs      WmsInventorySync[]
   stagingLaneConfigs     StagingLaneConfig[]
+  finalsReportsCreated   FinalsReport[]     @relation("FinalsReportCreatedBy")
+  finalsItemsFinalized   FinalsItem[]       @relation("FinalsItemFinalizedBy")
+  finalsScans            FinalsScanLog[]
+  finalsAmendments       FinalsAmendment[]
   authSessions           AuthSession[]
   accountCodes           AccountCode[]
 }
@@ -607,6 +611,7 @@ model RouteManifestSnapshot {
   createdByUser   User?               @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
   items           RouteManifestItem[]
   pickWaves       PickWave[]
+  finalsReports   FinalsReport[]
 
   @@unique([manifestDate, revision])
   @@index([manifestDate, createdAt])
@@ -682,8 +687,9 @@ model WmsInventorySync {
   durationMs        Int
   syncedByUserId    String?
   createdAt         DateTime @default(now())
-  syncedByUser      User?      @relation(fields: [syncedByUserId], references: [id], onDelete: SetNull)
+  syncedByUser      User?          @relation(fields: [syncedByUserId], references: [id], onDelete: SetNull)
   pickWaves         PickWave[]
+  finalsReports     FinalsReport[]
 
   @@index([createdAt])
 }
@@ -707,4 +713,101 @@ model StagingLaneRule {
   updatedAt   DateTime @updatedAt
 
   @@index([door, letter])
+}
+
+model FinalsReport {
+  id                  String                @id @default(cuid())
+  dispatchDate        String
+  title               String
+  manifestSnapshotId  String
+  manifestRevision    Int
+  inventorySyncId     String?
+  laneSource          String                @default("staging_rules")
+  skippedServiceCount Int                   @default(0)
+  skippedNoLpnCount   Int                   @default(0)
+  amendmentCount      Int                   @default(0)
+  amendedAt           DateTime?
+  completedAt         DateTime?
+  archivedAt          DateTime?
+  createdByUserId     String?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  manifestSnapshot    RouteManifestSnapshot @relation(fields: [manifestSnapshotId], references: [id], onDelete: Restrict)
+  inventorySync       WmsInventorySync?     @relation(fields: [inventorySyncId], references: [id], onDelete: SetNull)
+  createdByUser       User?                 @relation("FinalsReportCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  items               FinalsItem[]
+  scans               FinalsScanLog[]
+  amendments          FinalsAmendment[]
+
+  @@index([dispatchDate, createdAt])
+  @@index([archivedAt, createdAt])
+}
+
+model FinalsItem {
+  id                  String        @id @default(cuid())
+  reportId            String
+  lane                String
+  routeCode           String
+  driverName          String?
+  stopNumber          Int
+  customerOrderNumber String
+  dwoNumber           String?
+  clientName          String
+  lpn                 String
+  sku                 String
+  description         String
+  trackingNumber      String?
+  vendor              String?
+  inventoryStatus     String?
+  finalizedAt         DateTime?
+  finalizedMethod     String?
+  finalizedByUserId   String?
+  manualNote          String?
+  addedInAmendment    Int           @default(0)
+  removedInAmendment  Int?
+  report              FinalsReport  @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  finalizedByUser     User?         @relation("FinalsItemFinalizedBy", fields: [finalizedByUserId], references: [id], onDelete: SetNull)
+  scans               FinalsScanLog[]
+
+  @@index([reportId, lane])
+  @@index([reportId, lpn])
+  @@index([reportId, finalizedAt])
+  @@index([reportId, removedInAmendment])
+}
+
+model FinalsScanLog {
+  id           String       @id @default(cuid())
+  reportId     String
+  itemId       String?
+  lane         String?
+  scannedValue String
+  method       String
+  outcome      String
+  message      String?
+  userId       String?
+  createdAt    DateTime     @default(now())
+  report       FinalsReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  item         FinalsItem?  @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([reportId, createdAt])
+}
+
+model FinalsAmendment {
+  id                   String       @id @default(cuid())
+  reportId             String
+  amendmentNumber      Int
+  fromManifestRevision Int
+  toManifestRevision   Int
+  addedCount           Int          @default(0)
+  removedCount         Int          @default(0)
+  movedLaneCount       Int          @default(0)
+  summaryJson          Json?
+  createdByUserId      String?
+  createdAt            DateTime     @default(now())
+  report               FinalsReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  createdByUser        User?        @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([reportId, amendmentNumber])
+  @@index([reportId, createdAt])
 }
