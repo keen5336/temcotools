@@ -14,6 +14,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "barcode-generator", name: "Barcode Generator", href: "/tools/barcode-generator", description: "Paste a list of values to generate and print a batch of barcodes." },
   { id: "scan-lists", name: "Scan Lists", href: "/tools/scan-lists", description: "Create named local scan sessions, save finished lists, and export them to CSV." },
   { id: "pick-waves", name: "Pick Waves", href: "/tools/pick-waves", description: "Upload pick lists, map route staging locations, scan items, and print staging labels." },
+  { id: "manifests", name: "Manifest Manager", href: "/tools/manifests", description: "Store Route Planner manifests by day, view revision history, and diff added, removed, or moved items." },
   { id: "route-recon", name: "Route Recon", href: "/tools/route-recon", description: "Organize pick lists by route and print readable item reports with scannable LPN barcodes." },
   { id: "files", name: "File Manager", href: "/admin/files", description: "Upload, download, organize, and clear shared swap-space files.", roles: ["admin"] },
   { id: "labels", name: "Configuration", href: "/configuration", description: "Connect external systems and configure label relay, printers and templates." },

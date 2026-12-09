@@ -36,9 +36,10 @@ model User {
   labelPrintersUpdated  LabelPrinter[]     @relation("LabelPrinterUpdatedBy")
   labelTemplatesCreated LabelTemplate[]    @relation("LabelTemplateCreatedBy")
   labelTemplatesUpdated LabelTemplate[]    @relation("LabelTemplateUpdatedBy")
-  paperworkRevisions    DriverPaperworkRevision[]
-  authSessions          AuthSession[]
-  accountCodes          AccountCode[]
+  paperworkRevisions     DriverPaperworkRevision[]
+  routeManifestSnapshots RouteManifestSnapshot[]
+  authSessions           AuthSession[]
+  accountCodes           AccountCode[]
 }
 
 model AuthSession {
@@ -575,4 +576,64 @@ model InventoryAuditScan {
 
   @@index([lpn, scannedAt])
   @@index([pickWaveId])
+}
+
+model RouteManifestSnapshot {
+  id              String              @id @default(cuid())
+  manifestDate    String
+  revision        Int
+  contentHash     String
+  sourceLabel     String              @default("Route Planner")
+  routeCount      Int
+  stopCount       Int
+  itemCount       Int
+  physicalCount   Int
+  serviceCount    Int
+  addedCount      Int                 @default(0)
+  removedCount    Int                 @default(0)
+  movedCount      Int                 @default(0)
+  changedCount    Int                 @default(0)
+  routesJson      Json
+  createdByUserId String?
+  createdAt       DateTime            @default(now())
+  createdByUser   User?               @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  items           RouteManifestItem[]
+
+  @@unique([manifestDate, revision])
+  @@index([manifestDate, createdAt])
+  @@index([contentHash])
+}
+
+model RouteManifestItem {
+  id                   String                @id @default(cuid())
+  snapshotId           String
+  rowIndex             Int
+  routeCode            String
+  routeId              String?
+  resourceKey          String?
+  driverName           String?
+  stopNumber           Int
+  stopType             String
+  serviceType          String
+  orderKey             String?
+  customerOrderNumber  String
+  dwoNumber            String?
+  msnNumber            String?
+  clientName           String
+  address              String
+  eta                  String?
+  etd                  String?
+  sku                  String
+  description          String
+  qty                  Int
+  isServiceOrAccessory Boolean               @default(false)
+  itemKey              String
+  lpn                  String?
+  snapshot             RouteManifestSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@unique([snapshotId, rowIndex])
+  @@index([snapshotId, routeCode])
+  @@index([snapshotId, customerOrderNumber])
+  @@index([snapshotId, itemKey])
+  @@index([snapshotId, isServiceOrAccessory])
 }

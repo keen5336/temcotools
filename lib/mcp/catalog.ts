@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { relaySaveInput } from "@/lib/api-relay/model";
 import { saveSchema, templateSchema } from "@/lib/driver-paperwork/templates";
+import { manifestPayloadSchema } from "@/lib/manifests-core";
 export type ActionMode = "read" | "write" | "browser";
 export type AppAction = { name: string; description: string; mode: ActionMode; schema: z.ZodType; method?: string; path?: string; service?: string; href?: string; fixedParams?: Record<string, string> };
 const text = z.string().max(10000), id = z.string().min(1).max(200), str = z.string().max(1000), row = z.record(z.string(), z.unknown());
@@ -74,6 +75,11 @@ export const ACTIONS: readonly AppAction[] = [
   route("route_recon.preview", "Preview a route reconciliation workbook.", "read", "POST", "/api/route-recons/preview", undefined, true),
   route("route_recon.create", "Create a route reconciliation from a workbook. form.name is required.", "write", "POST", "/api/route-recons", undefined, true),
   route("route_recon.archive", "Archive or restore a route reconciliation.", "write", "PATCH", "/api/route-recons/[id]", archive),
+  route("manifests.list", "List saved Route Manifest dates, or pass query.date=YYYY-MM-DD for all snapshots, latest detail, and latest diff for that day.", "read", "GET", "/api/manifests"),
+  route("manifests.save", "Save a scraped Route Manifest snapshot for its manifestDate. Returns unchanged=true without creating a duplicate when identical to the latest revision.", "write", "POST", "/api/manifests", manifestPayloadSchema),
+  route("manifests.get", "Read one saved Route Manifest snapshot with routes and items.", "read", "GET", "/api/manifests/[id]"),
+  route("manifests.delete", "Delete a saved Route Manifest snapshot (admin/manager only).", "write", "DELETE", "/api/manifests/[id]"),
+  route("manifests.diff", "Diff two saved Route Manifest snapshots. Query params: from and to snapshot IDs.", "read", "GET", "/api/manifests/diff"),
   route("labels.configuration", "Read the active printers and templates; query kind is mars_return or pick_wave.", "read", "GET", "/api/label-config"),
   route("labels.management", "Read shared printer/template configuration.", "read", "GET", "/api/management/label-config"),
   route("labels.create", "Create a shared printer or label template.", "write", "POST", "/api/management/label-config", z.discriminatedUnion("resource", [printer, labelTemplate])),
