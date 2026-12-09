@@ -407,19 +407,25 @@ model PickWaveStagingLocation {
 }
 
 model PickWave {
-  id              String                 @id @default(cuid())
-  name            String
-  sourceFilename  String
-  createdByUserId String?
-  createdAt       DateTime               @default(now())
-  updatedAt       DateTime               @updatedAt
-  archivedAt      DateTime?
-  createdByUser   User?                  @relation(fields: [createdByUserId], references: [id])
-  items           PickWaveItem[]
-  routeMappings   PickWaveRouteMapping[]
-  scans           PickWaveScan[]
+  id                 String                 @id @default(cuid())
+  name               String
+  sourceFilename     String
+  dispatchDate       String?
+  manifestSnapshotId String?
+  inventorySyncId    String?
+  createdByUserId    String?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  archivedAt         DateTime?
+  createdByUser      User?                  @relation(fields: [createdByUserId], references: [id])
+  manifestSnapshot   RouteManifestSnapshot? @relation(fields: [manifestSnapshotId], references: [id], onDelete: SetNull)
+  inventorySync      WmsInventorySync?      @relation(fields: [inventorySyncId], references: [id], onDelete: SetNull)
+  items              PickWaveItem[]
+  routeMappings      PickWaveRouteMapping[]
+  scans              PickWaveScan[]
 
   @@index([archivedAt, createdAt])
+  @@index([manifestSnapshotId, inventorySyncId])
 }
 
 model PickWaveItem {
@@ -599,6 +605,7 @@ model RouteManifestSnapshot {
   createdAt       DateTime            @default(now())
   createdByUser   User?               @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
   items           RouteManifestItem[]
+  pickWaves       PickWave[]
 
   @@unique([manifestDate, revision])
   @@index([manifestDate, createdAt])
@@ -674,7 +681,8 @@ model WmsInventorySync {
   durationMs        Int
   syncedByUserId    String?
   createdAt         DateTime @default(now())
-  syncedByUser      User?    @relation(fields: [syncedByUserId], references: [id], onDelete: SetNull)
+  syncedByUser      User?      @relation(fields: [syncedByUserId], references: [id], onDelete: SetNull)
+  pickWaves         PickWave[]
 
   @@index([createdAt])
 }

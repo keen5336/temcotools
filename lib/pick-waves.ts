@@ -124,6 +124,9 @@ export async function createPickWaveFromItems(options: {
   routeMappings: PickWaveRouteInput[];
   userId: string;
   missingColumns?: string[];
+  dispatchDate?: string | null;
+  manifestSnapshotId?: string | null;
+  inventorySyncId?: string | null;
 }) {
   const name = options.name.trim();
   if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
@@ -141,6 +144,9 @@ export async function createPickWaveFromItems(options: {
     data: {
       name,
       sourceFilename: options.sourceFilename.slice(0, 255),
+      dispatchDate: options.dispatchDate ?? null,
+      manifestSnapshotId: options.manifestSnapshotId ?? null,
+      inventorySyncId: options.inventorySyncId ?? null,
       createdByUserId: options.userId,
       items: { create: options.items },
       routeMappings: { create: routeMappings },
