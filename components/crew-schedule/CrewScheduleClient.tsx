@@ -122,6 +122,32 @@ export default function CrewScheduleClient({
   const pendingScrollAdjustRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
 
+  // Drag-to-pan & inertia physics state
+  const [isPanning, setIsPanning] = useState(false);
+  const inertiaRafRef = useRef<number | null>(null);
+  const inertiaVelocityRef = useRef<{ vx: number; vy: number }>({ vx: 0, vy: 0 });
+  const suppressClickRef = useRef<boolean>(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+
+  const armClickSuppression = useCallback((durationMs = 180) => {
+    suppressClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  const stopInertia = useCallback(() => {
+    if (inertiaRafRef.current !== null) {
+      window.cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+    inertiaVelocityRef.current = { vx: 0, vy: 0 };
+  }, []);
+
   const showToast = useCallback((message: string, kind: "info" | "error" = "info") => {
     setToast({ kind, message });
   }, []);
@@ -214,6 +240,7 @@ export default function CrewScheduleClient({
 
   const scrollToDate = useCallback(
     (isoDate: string, align: "start" | "recent" = "start", smooth = true) => {
+      stopInertia();
       const el = scrollRef.current;
       if (!el || weeks.length === 0) return;
       const monday = startOfWeekMondayIso(isoDate);
@@ -230,7 +257,7 @@ export default function CrewScheduleClient({
       const mk = getMonthKeyForWeekOffset(weeks, desiredLeft + timelineViewportWidth * 0.5);
       if (mk) setViewedMonthKey(mk);
     },
-    [timelineViewportWidth, weeks],
+    [stopInertia, timelineViewportWidth, weeks],
   );
 
   // Initial scroll to Today
@@ -268,8 +295,147 @@ export default function CrewScheduleClient({
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+      }
+      stopInertia();
     };
-  }, []);
+  }, [stopInertia]);
+
+  const startInertiaCoast = useCallback(
+    (initialVx: number, initialVy: number) => {
+      stopInertia();
+      const el = scrollRef.current;
+      if (!el) return;
+
+      let vx = initialVx;
+      let vy = initialVy;
+      let lastTs = performance.now();
+      const DECAY_TAU_MS = 320; // Smooth, weighted macOS/iOS-style momentum decay
+      const MIN_SPEED = 0.025;
+
+      inertiaVelocityRef.current = { vx, vy };
+
+      const step = (now: number) => {
+        const dt = Math.min(48, Math.max(1, now - lastTs));
+        lastTs = now;
+
+        const prevLeft = el.scrollLeft;
+        const prevTop = el.scrollTop;
+        el.scrollLeft = prevLeft + vx * dt;
+        el.scrollTop = prevTop + vy * dt;
+
+        // Zero velocity on any axis that hit its scroll boundary
+        if (Math.abs(el.scrollLeft - prevLeft) < 0.05) vx = 0;
+        if (Math.abs(el.scrollTop - prevTop) < 0.05) vy = 0;
+
+        const decay = Math.exp(-dt / DECAY_TAU_MS);
+        vx *= decay;
+        vy *= decay;
+        inertiaVelocityRef.current = { vx, vy };
+
+        if (Math.hypot(vx, vy) < MIN_SPEED) {
+          inertiaRafRef.current = null;
+          inertiaVelocityRef.current = { vx: 0, vy: 0 };
+          return;
+        }
+        inertiaRafRef.current = window.requestAnimationFrame(step);
+      };
+
+      inertiaRafRef.current = window.requestAnimationFrame(step);
+    },
+    [stopInertia],
+  );
+
+  const handleGridPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      // Only handle primary mouse/pen drags (touch uses native browser inertia)
+      if (e.button !== 0 || e.pointerType === "touch") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest('[data-no-pan="true"], [draggable="true"], input, textarea, select')
+      ) {
+        return;
+      }
+
+      const el = scrollRef.current;
+      if (!el) return;
+
+      // Catching a fast-coasting grid stops momentum without accidentally opening a cell
+      const coastSpeed = Math.hypot(
+        inertiaVelocityRef.current.vx,
+        inertiaVelocityRef.current.vy,
+      );
+      if (coastSpeed > 0.18) {
+        armClickSuppression(220);
+      }
+      stopInertia();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startScrollLeft = el.scrollLeft;
+      const startScrollTop = el.scrollTop;
+      let lastX = startX;
+      let lastY = startY;
+      let lastTime = performance.now();
+      let vx = 0;
+      let vy = 0;
+      let moved = false;
+      const DRAG_THRESHOLD_PX = 5;
+      const MAX_VELOCITY = 4.5;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+
+        if (!moved) {
+          if (Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+          moved = true;
+          setIsPanning(true);
+          setActivePopover(null);
+          lastX = ev.clientX;
+          lastY = ev.clientY;
+          lastTime = performance.now();
+        }
+
+        ev.preventDefault();
+        el.scrollLeft = startScrollLeft - dx;
+        el.scrollTop = startScrollTop - dy;
+
+        const now = performance.now();
+        const dt = now - lastTime;
+        if (dt > 0 && dt < 120) {
+          const instVx = Math.max(-MAX_VELOCITY, Math.min(MAX_VELOCITY, -(ev.clientX - lastX) / dt));
+          const instVy = Math.max(-MAX_VELOCITY, Math.min(MAX_VELOCITY, -(ev.clientY - lastY) / dt));
+          vx = vx * 0.42 + instVx * 0.58;
+          vy = vy * 0.42 + instVy * 0.58;
+        }
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        lastTime = now;
+      };
+
+      const finish = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        setIsPanning(false);
+
+        if (moved) {
+          armClickSuppression(180);
+          const staleMs = performance.now() - lastTime;
+          if (staleMs < 90 && Math.hypot(vx, vy) > 0.08) {
+            startInertiaCoast(vx, vy);
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+    },
+    [armClickSuppression, startInertiaCoast, stopInertia],
+  );
 
   // Visible week slice for smooth virtualization
   const totalTimelineW = weeks.length * WEEK_W;
@@ -642,6 +808,7 @@ export default function CrewScheduleClient({
     row: CrewScheduleRowItem,
     workDate: string,
   ) => {
+    if (suppressClickRef.current) return;
     if (paintMode) {
       const current = entriesByRow.get(row.id)?.get(workDate);
       const next = current?.code === paintCode ? null : paintCode;
@@ -680,7 +847,7 @@ export default function CrewScheduleClient({
             {loadingRange && <span className="loading loading-spinner loading-xs text-primary" />}
           </div>
           <p className="text-xs text-base-content/65 mt-0.5">
-            Continuous route &amp; attendance tracker · Click any square to pick a code · Drag{" "}
+            Continuous route &amp; attendance tracker · Click any square to pick a code · Drag grid to pan · Drag{" "}
             <span className="font-mono">⋮⋮</span> to reorder crew
           </p>
         </div>
@@ -840,6 +1007,7 @@ export default function CrewScheduleClient({
                   key={m.monthKey}
                   type="button"
                   onClick={() => {
+                    stopInertia();
                     const el = scrollRef.current;
                     if (!el) return;
                     const left = Math.max(0, m.firstDayOffsetPx - 12);
@@ -917,7 +1085,17 @@ export default function CrewScheduleClient({
           <div
             ref={scrollRef}
             onScroll={handleScroll}
-            className="flex-1 overflow-auto relative max-h-[calc(100vh-250px)] select-none"
+            onWheel={stopInertia}
+            onPointerDown={handleGridPointerDown}
+            onClickCapture={(e) => {
+              if (suppressClickRef.current) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
+            className={`flex-1 overflow-auto relative max-h-[calc(100vh-250px)] select-none ${
+              isPanning ? "cursor-grabbing" : "cursor-grab"
+            }`}
           >
             <div style={{ width: totalBoardW }} className="relative">
               {/* STICKY HEADER (Month Band + Day Band) */}
@@ -1106,6 +1284,7 @@ export default function CrewScheduleClient({
                         }`}
                       >
                         <div
+                          data-no-pan="true"
                           style={{
                             width: LEFT_COL_W,
                             borderLeft: row.accentColor
@@ -1188,6 +1367,7 @@ export default function CrewScheduleClient({
                     >
                       {/* Sticky Left Employee Cell */}
                       <div
+                        data-no-pan="true"
                         style={{
                           width: LEFT_COL_W,
                           borderLeft: row.accentColor
@@ -1304,7 +1484,9 @@ export default function CrewScheduleClient({
                                           }
                                         : undefined
                                     }
-                                    className={`relative w-full h-full rounded-lg flex items-center justify-center text-[11px] font-extrabold tracking-tight transition-all duration-100 cursor-pointer ${
+                                    className={`relative w-full h-full rounded-lg flex items-center justify-center text-[11px] font-extrabold tracking-tight transition-all duration-100 ${
+                                      isPanning ? "pointer-events-none cursor-grabbing" : "cursor-pointer"
+                                    } ${
                                       entry
                                         ? "shadow-xs hover:scale-[1.07] hover:shadow-md active:scale-95"
                                         : day.isSunday
