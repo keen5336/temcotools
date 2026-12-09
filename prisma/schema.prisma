@@ -811,3 +811,48 @@ model FinalsAmendment {
   @@unique([reportId, amendmentNumber])
   @@index([reportId, createdAt])
 }
+
+model CrewScheduleCode {
+  code           String   @id
+  label          String
+  color          String
+  textColor      String   @default("#FFFFFF")
+  countsAsWorked Boolean  @default(false)
+  sortOrder      Int      @default(0)
+  isArchived     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([isArchived, sortOrder])
+}
+
+model CrewScheduleRow {
+  id          String              @id @default(cuid())
+  kind        String              @default("employee")
+  name        String
+  accentColor String?
+  sortOrder   Int                 @default(0)
+  isArchived  Boolean             @default(false)
+  archivedAt  DateTime?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  entries     CrewScheduleEntry[]
+
+  @@index([isArchived, sortOrder])
+}
+
+model CrewScheduleEntry {
+  id              String          @id @default(cuid())
+  rowId           String
+  workDate        String
+  code            String
+  note            String?
+  updatedByUserId String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  row             CrewScheduleRow @relation(fields: [rowId], references: [id], onDelete: Cascade)
+
+  @@unique([rowId, workDate])
+  @@index([workDate])
+  @@index([rowId, workDate])
+}

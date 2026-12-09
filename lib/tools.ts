@@ -18,6 +18,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "wms-inventory", name: "Inventory Manager", href: "/tools/inventory", description: "Sync and search the running WMS LPN inventory list and statuses directly from WMS." },
   { id: "staging-lanes", name: "Staging Lanes", href: "/tools/staging-lanes", description: "Configure blocked lanes, route locks, and distance-based employee staging assignments for WMS." },
   { id: "finals", name: "Finals", href: "/tools/finals", description: "Lock daily manifests with LPN inventory into lane-by-lane finals, scan items in lane, handle amendments, and track completion reports." },
+  { id: "crew-schedule", name: "Crew Schedule", href: "/tools/crew-schedule", description: "Continuous scrolling crew route tracker with pop-out status codes, drag-and-drop roster, and weekly/rolling/monthly totals." },
   { id: "route-recon", name: "Route Recon", href: "/tools/route-recon", description: "Organize pick lists by route and print readable item reports with scannable LPN barcodes." },
   { id: "files", name: "File Manager", href: "/admin/files", description: "Upload, download, organize, and clear shared swap-space files.", roles: ["admin"] },
   { id: "labels", name: "Configuration", href: "/configuration", description: "Connect external systems and configure label relay, printers and templates." },
