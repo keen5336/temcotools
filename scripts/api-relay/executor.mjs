@@ -126,14 +126,46 @@ export function startDmpRelay(config) {
     socket = undefined;
     connectButton.disabled = false;
   }
+  const toBase64 = (bytes) => {
+    const parts = [];
+    const step = 24576; // Multiple of 3 so base64 chunks concatenate cleanly.
+    for (let i = 0; i < bytes.length; i += step) {
+      const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
+      let bin = "";
+      for (let j = 0; j < slice.length; j++) bin += String.fromCharCode(slice[j]);
+      parts.push(btoa(bin));
+    }
+    return parts.join("");
+  };
   async function perform(request, controller) {
     actualPage();
     const descriptor = validateRequest(request);
     const url = new URL(descriptor.path, location.origin);
     if (url.origin !== location.origin) throw new Error("External site requests must stay on this site.");
+    const limit = descriptor.maxResponseBytes || config.maxResponseBytes;
     const response = await fetch(url.href, { method: descriptor.method, headers: descriptor.headers, body: descriptor.body, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", signal: controller.signal });
-    if (Number(response.headers.get("content-length")) > config.maxResponseBytes) { await response.body?.cancel(); throw new Error("External site response is too large."); }
+    if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw new Error("External site response is too large."); }
     const reader = response.body?.getReader();
+    const contentType = response.headers.get("content-type") || "";
+    if (descriptor.responseType === "base64") {
+      const chunks = [];
+      let bytes = 0;
+      if (reader) {
+        try {
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            bytes += part.value.byteLength;
+            if (bytes > limit) { await reader.cancel(); throw new Error("External site response is too large."); }
+            chunks.push(part.value);
+          }
+        } finally { reader.releaseLock(); }
+      }
+      const merged = new Uint8Array(bytes);
+      let offset = 0;
+      for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
+      return { status: response.status, contentType, body: toBase64(merged), bodyEncoding: "base64" };
+    }
     const decoder = new TextDecoder();
     let body = "", bytes = 0;
     if (reader) {
@@ -142,13 +174,13 @@ export function startDmpRelay(config) {
           const part = await reader.read();
           if (part.done) break;
           bytes += part.value.byteLength;
-          if (bytes > config.maxResponseBytes) { await reader.cancel(); throw new Error("External site response is too large."); }
+          if (bytes > limit) { await reader.cancel(); throw new Error("External site response is too large."); }
           body += decoder.decode(part.value, { stream: true });
         }
         body += decoder.decode();
       } finally { reader.releaseLock(); }
     }
-    return { status: response.status, contentType: response.headers.get("content-type") || "", body };
+    return { status: response.status, contentType, body };
   }
   function actualPage() {
     if (!config.allowedOrigins.includes(location.origin) || (config.pathPrefix && !relayPathMatches(location.pathname, config.pathPrefix))) throw new Error("This tab moved outside its configured relay site/path. Reconnect on an approved page.");

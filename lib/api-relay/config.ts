@@ -1,6 +1,16 @@
 import { validateRequest } from "../../scripts/api-relay/protocol.mjs";
 
-export type Operation = { label: string; method?: string; path: string; headers?: Record<string, string>; body?: unknown; timeoutMs?: number; defaults?: Record<string, string | number | boolean> };
+export type Operation = {
+  label: string;
+  method?: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  timeoutMs?: number;
+  responseType?: "text" | "base64";
+  maxResponseBytes?: number;
+  defaults?: Record<string, string | number | boolean>;
+};
 export function dmpConfig() {
   const origins = (process.env.DMP_ORIGINS ?? "https://dmp.extapps.homedepot.com").split(",").map((s) => s.trim()).filter(Boolean);
   for (const origin of origins) {
@@ -82,5 +92,13 @@ export function buildRelayRequest(operations: Record<string, Operation>, name: s
     }
     return value;
   };
-  return validateRequest({ method: op.method || "GET", path, headers: op.headers || {}, ...(op.body === undefined ? {} : { body: encodeRelayBody(bodyValue(op.body), op.headers) }), timeoutMs: op.timeoutMs || 30000 });
+  return validateRequest({
+    method: op.method || "GET",
+    path,
+    headers: op.headers || {},
+    ...(op.body === undefined ? {} : { body: encodeRelayBody(bodyValue(op.body), op.headers) }),
+    timeoutMs: op.timeoutMs || 30000,
+    ...(op.responseType ? { responseType: op.responseType } : {}),
+    ...(op.maxResponseBytes !== undefined ? { maxResponseBytes: op.maxResponseBytes } : {}),
+  });
 }

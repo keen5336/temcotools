@@ -59,7 +59,15 @@ export function validateRelayFields(input: unknown): RelayFields {
         if (entry !== null && !["string", "number", "boolean"].includes(typeof entry) && !isParam) throw new RelayError("Form-encoded body fields must be scalar values or {$param} references.");
       }
     }
-    validateRequest({ method: op.method || "GET", path: op.path, headers: op.headers || {}, ...(op.body === undefined ? {} : { body: JSON.stringify(op.body) }), timeoutMs: op.timeoutMs ?? 30000 });
+    validateRequest({
+      method: op.method || "GET",
+      path: op.path,
+      headers: op.headers || {},
+      ...(op.body === undefined ? {} : { body: JSON.stringify(op.body) }),
+      timeoutMs: op.timeoutMs ?? 30000,
+      ...(op.responseType ? { responseType: op.responseType } : {}),
+      ...(op.maxResponseBytes !== undefined ? { maxResponseBytes: op.maxResponseBytes } : {}),
+    });
     if (op.defaults && (typeof op.defaults !== "object" || Array.isArray(op.defaults) || Object.values(op.defaults).some(value => !["string", "number", "boolean"].includes(typeof value)))) throw new RelayError("Operation defaults must contain scalar parameters.");
   }
   try {

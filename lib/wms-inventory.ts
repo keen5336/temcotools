@@ -1,0 +1,330 @@
+import { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/db";
+import type { RelayOwner } from "@/lib/api-relay/control";
+import { RelayError } from "@/lib/api-relay/model";
+import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
+import {
+  inventoryRecordsEqual,
+  parseWmsInventoryWorkbook,
+  WmsInventoryValidationError,
+  type WmsInventoryRecord,
+} from "@/lib/wms-inventory-core";
+
+export { WmsInventoryValidationError, parseWmsInventoryWorkbook };
+export type { WmsInventoryRecord };
+
+const INSERT_CHUNK = 2500;
+const UPDATE_CHUNK = 1000;
+
+export type WmsInventorySyncSummary = {
+  id: string;
+  source: string;
+  filename: string;
+  totalRows: number;
+  uniqueLpns: number;
+  insertedCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+  duplicateCount: number;
+  skippedBlankCount: number;
+  durationMs: number;
+  syncedBy: string | null;
+  createdAt: string;
+};
+
+export type WmsInventoryBoard = {
+  items: (WmsInventoryRecord & { firstSeenAt: string; lastSeenAt: string; updatedAt: string })[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
+  totalAll: number;
+  activeCount: number;
+  deliveredCount: number;
+  statusCounts: { status: string; count: number }[];
+  vendors: string[];
+  latestSync: WmsInventorySyncSummary | null;
+  recentSyncs: WmsInventorySyncSummary[];
+};
+
+export async function syncWmsInventoryFromWorkbook(options: {
+  buffer: Buffer;
+  source: "wms_relay" | "xlsx_upload";
+  filename: string;
+  syncedByUserId?: string;
+}): Promise<WmsInventorySyncSummary> {
+  const started = Date.now();
+  const parsed = parseWmsInventoryWorkbook(options.buffer);
+  const now = new Date();
+
+  const existingRows = await prisma.wmsInventoryItem.findMany({
+    select: {
+      lpn: true,
+      status: true,
+      orderNumber: true,
+      trackingNumber: true,
+      vendor: true,
+      receivedDate: true,
+      sku: true,
+      description: true,
+    },
+  });
+
+  const existingByLpn = new Map<string, WmsInventoryRecord>();
+  for (const row of existingRows) existingByLpn.set(row.lpn, row);
+
+  const toInsert: WmsInventoryRecord[] = [];
+  const toUpdate: WmsInventoryRecord[] = [];
+  let unchangedCount = 0;
+
+  for (const item of parsed.items) {
+    const prev = existingByLpn.get(item.lpn);
+    if (!prev) {
+      toInsert.push(item);
+    } else if (!inventoryRecordsEqual(prev, item)) {
+      toUpdate.push(item);
+    } else {
+      unchangedCount++;
+    }
+  }
+
+  for (let i = 0; i < toInsert.length; i += INSERT_CHUNK) {
+    const chunk = toInsert.slice(i, i + INSERT_CHUNK);
+    await prisma.wmsInventoryItem.createMany({
+      data: chunk.map((item) => ({
+        lpn: item.lpn,
+        status: item.status,
+        orderNumber: item.orderNumber,
+        trackingNumber: item.trackingNumber,
+        vendor: item.vendor,
+        receivedDate: item.receivedDate,
+        sku: item.sku,
+        description: item.description,
+        firstSeenAt: now,
+        lastSeenAt: now,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  for (let i = 0; i < toUpdate.length; i += UPDATE_CHUNK) {
+    const chunk = toUpdate.slice(i, i + UPDATE_CHUNK);
+    const values = chunk.map(
+      (item) =>
+        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${now}, ${now})`,
+    );
+    await prisma.$executeRaw(
+      Prisma.sql`
+        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "lastSeenAt", "updatedAt")
+        VALUES ${Prisma.join(values)}
+        ON CONFLICT ("lpn") DO UPDATE SET
+          "status" = EXCLUDED."status",
+          "orderNumber" = EXCLUDED."orderNumber",
+          "trackingNumber" = EXCLUDED."trackingNumber",
+          "vendor" = EXCLUDED."vendor",
+          "receivedDate" = EXCLUDED."receivedDate",
+          "sku" = EXCLUDED."sku",
+          "description" = EXCLUDED."description",
+          "lastSeenAt" = EXCLUDED."lastSeenAt",
+          "updatedAt" = EXCLUDED."updatedAt"
+      `,
+    );
+  }
+
+  const durationMs = Date.now() - started;
+  const sync = await prisma.wmsInventorySync.create({
+    data: {
+      source: options.source,
+      filename: options.filename.slice(0, 255),
+      totalRows: parsed.totalRows,
+      uniqueLpns: parsed.items.length,
+      insertedCount: toInsert.length,
+      updatedCount: toUpdate.length,
+      unchangedCount,
+      duplicateCount: parsed.duplicateCount,
+      skippedBlankCount: parsed.skippedBlankCount,
+      durationMs,
+      syncedByUserId: options.syncedByUserId ?? null,
+    },
+    include: { syncedByUser: { select: { displayName: true } } },
+  });
+
+  return {
+    id: sync.id,
+    source: sync.source,
+    filename: sync.filename,
+    totalRows: sync.totalRows,
+    uniqueLpns: sync.uniqueLpns,
+    insertedCount: sync.insertedCount,
+    updatedCount: sync.updatedCount,
+    unchangedCount: sync.unchangedCount,
+    duplicateCount: sync.duplicateCount,
+    skippedBlankCount: sync.skippedBlankCount,
+    durationMs: sync.durationMs,
+    syncedBy: sync.syncedByUser?.displayName ?? null,
+    createdAt: sync.createdAt.toISOString(),
+  };
+}
+
+export async function syncWmsInventoryViaRelay(options: {
+  owner: RelayOwner;
+  connectionId?: string;
+  reportUid?: string;
+  filterSysId?: string;
+}) {
+  const status = await getRelayStatus(options.owner);
+  const wmsConnections = status.connections.filter((c) => c.relayId === "wms" && c.ready);
+  const selected = options.connectionId
+    ? wmsConnections.find((c) => c.id === options.connectionId)
+    : wmsConnections[0];
+
+  if (!selected) {
+    throw new RelayError("No ready WMS relay connection found. Open WMS and run Connect Temco first.", 409);
+  }
+
+  const input: Record<string, string> = {};
+  if (options.reportUid) input.reportUid = options.reportUid;
+  if (options.filterSysId) input.filterSysId = options.filterSysId;
+
+  const response = (await requestViaRelay(options.owner, selected.id, "custom_report_lpn", input)) as {
+    ok?: boolean;
+    status?: number;
+    contentType?: string;
+    body?: string;
+    bodyEncoding?: string;
+    error?: string;
+  };
+
+  if (!response?.ok) {
+    throw new RelayError(response?.error || "WMS LPN report request failed.", 502);
+  }
+  if (response.status && (response.status < 200 || response.status >= 300)) {
+    throw new RelayError(`WMS returned HTTP ${response.status} when generating the LPN report.`, 502);
+  }
+  if (response.bodyEncoding !== "base64" || typeof response.body !== "string" || !response.body) {
+    throw new RelayError("WMS LPN report did not return binary Excel data. Make sure the WMS relay is updated and reconnected.", 502);
+  }
+
+  const buffer = Buffer.from(response.body, "base64");
+  // XLSX files are ZIP archives starting with "PK" (0x50 0x4B).
+  if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+    const preview = buffer.subarray(0, 180).toString("utf8").replace(/\s+/g, " ").trim();
+    throw new RelayError(`WMS did not return an .xlsx file (content-type: ${response.contentType || "unknown"}): ${preview}`, 502);
+  }
+
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  return syncWmsInventoryFromWorkbook({
+    buffer,
+    source: "wms_relay",
+    filename: `WMS_LPN_Report_${stamp}.xlsx`,
+    syncedByUserId: options.owner.userId,
+  });
+}
+
+export async function queryWmsInventory(params: {
+  search?: string;
+  status?: string;
+  vendor?: string;
+  hideDelivered?: boolean;
+  page?: number;
+  pageSize?: number;
+}): Promise<WmsInventoryBoard> {
+  const pageSize = Math.min(200, Math.max(10, params.pageSize ?? 100));
+  const requestedPage = Math.max(1, params.page ?? 1);
+  const search = (params.search ?? "").trim();
+  const statusFilter = (params.status ?? "").trim();
+  const vendorFilter = (params.vendor ?? "").trim();
+  const hideDelivered = params.hideDelivered ?? true;
+
+  const where: Prisma.WmsInventoryItemWhereInput = {};
+  if (statusFilter && statusFilter !== "ALL") {
+    where.status = statusFilter;
+  } else if (hideDelivered) {
+    where.NOT = { status: { equals: "Delivered", mode: "insensitive" } };
+  }
+  if (vendorFilter && vendorFilter !== "ALL") {
+    where.vendor = vendorFilter;
+  }
+  if (search) {
+    where.OR = [
+      { lpn: { contains: search, mode: "insensitive" } },
+      { orderNumber: { contains: search, mode: "insensitive" } },
+      { trackingNumber: { contains: search, mode: "insensitive" } },
+      { sku: { contains: search, mode: "insensitive" } },
+      { vendor: { contains: search, mode: "insensitive" } },
+      { description: { contains: search, mode: "insensitive" } },
+    ];
+  }
+
+  const [total, statusGroups, vendorGroups, recentSyncRows] = await Promise.all([
+    prisma.wmsInventoryItem.count({ where }),
+    prisma.wmsInventoryItem.groupBy({ by: ["status"], _count: { _all: true }, orderBy: { _count: { lpn: "desc" } } }),
+    prisma.wmsInventoryItem.groupBy({ by: ["vendor"], orderBy: { vendor: "asc" } }),
+    prisma.wmsInventorySync.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 10,
+      include: { syncedByUser: { select: { displayName: true } } },
+    }),
+  ]);
+
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, pageCount);
+
+  const items = await prisma.wmsInventoryItem.findMany({
+    where,
+    orderBy: [{ receivedDate: "desc" }, { lpn: "asc" }],
+    skip: (page - 1) * pageSize,
+    take: pageSize,
+  });
+
+  const statusCounts = statusGroups.map((g) => ({ status: g.status || "(Blank)", count: g._count._all }));
+  let totalAll = 0;
+  let deliveredCount = 0;
+  for (const g of statusGroups) {
+    totalAll += g._count._all;
+    if (g.status.toLowerCase() === "delivered") deliveredCount += g._count._all;
+  }
+
+  const recentSyncs: WmsInventorySyncSummary[] = recentSyncRows.map((s) => ({
+    id: s.id,
+    source: s.source,
+    filename: s.filename,
+    totalRows: s.totalRows,
+    uniqueLpns: s.uniqueLpns,
+    insertedCount: s.insertedCount,
+    updatedCount: s.updatedCount,
+    unchangedCount: s.unchangedCount,
+    duplicateCount: s.duplicateCount,
+    skippedBlankCount: s.skippedBlankCount,
+    durationMs: s.durationMs,
+    syncedBy: s.syncedByUser?.displayName ?? null,
+    createdAt: s.createdAt.toISOString(),
+  }));
+
+  return {
+    items: items.map((row) => ({
+      lpn: row.lpn,
+      status: row.status,
+      orderNumber: row.orderNumber,
+      trackingNumber: row.trackingNumber,
+      vendor: row.vendor,
+      receivedDate: row.receivedDate,
+      sku: row.sku,
+      description: row.description,
+      firstSeenAt: row.firstSeenAt.toISOString(),
+      lastSeenAt: row.lastSeenAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    })),
+    total,
+    page,
+    pageSize,
+    pageCount,
+    totalAll,
+    activeCount: totalAll - deliveredCount,
+    deliveredCount,
+    statusCounts,
+    vendors: vendorGroups.map((v) => v.vendor).filter(Boolean),
+    latestSync: recentSyncs[0] ?? null,
+    recentSyncs,
+  };
+}

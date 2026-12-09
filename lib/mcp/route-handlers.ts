@@ -28,6 +28,7 @@ export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
   "GET /api/pick-waves/locations": async () => (await import("@/app/api/pick-waves/locations/route")).GET as unknown as ApiHandler,
   "GET /api/scan-lists/[id]/export": async () => (await import("@/app/api/scan-lists/[id]/export/route")).GET as unknown as ApiHandler,
   "GET /api/tool-favorites": async () => (await import("@/app/api/tool-favorites/route")).GET as unknown as ApiHandler,
+  "GET /api/wms-inventory": async () => (await import("@/app/api/wms-inventory/route")).GET as unknown as ApiHandler,
   "PATCH /api/admin/users/[id]": async () => (await import("@/app/api/admin/users/[id]/route")).PATCH as unknown as ApiHandler,
   "PATCH /api/inventory-audit": async () => (await import("@/app/api/inventory-audit/route")).PATCH as unknown as ApiHandler,
   "PATCH /api/management/label-config": async () => (await import("@/app/api/management/label-config/route")).PATCH as unknown as ApiHandler,
@@ -63,6 +64,8 @@ export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
   "POST /api/route-recons": async () => (await import("@/app/api/route-recons/route")).POST as unknown as ApiHandler,
   "POST /api/route-recons/preview": async () => (await import("@/app/api/route-recons/preview/route")).POST as unknown as ApiHandler,
   "POST /api/scan-lists": async () => (await import("@/app/api/scan-lists/route")).POST as unknown as ApiHandler,
+  "POST /api/wms-inventory/sync": async () => (await import("@/app/api/wms-inventory/sync/route")).POST as unknown as ApiHandler,
+  "POST /api/wms-inventory/upload": async () => (await import("@/app/api/wms-inventory/upload/route")).POST as unknown as ApiHandler,
   "PUT /api/admin/files": async () => (await import("@/app/api/admin/files/route")).PUT as unknown as ApiHandler,
   "PUT /api/pick-waves/[id]/routes": async () => (await import("@/app/api/pick-waves/[id]/routes/route")).PUT as unknown as ApiHandler,
 };

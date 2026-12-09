@@ -6,7 +6,7 @@ import { RelayError, resolveRelayDefinition } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 
 export const runtime = "nodejs";
-export const maxDuration = 150;
+export const maxDuration = 260;
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ action: string }> }) {
   try {

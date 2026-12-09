@@ -38,6 +38,7 @@ model User {
   labelTemplatesUpdated LabelTemplate[]    @relation("LabelTemplateUpdatedBy")
   paperworkRevisions     DriverPaperworkRevision[]
   routeManifestSnapshots RouteManifestSnapshot[]
+  wmsInventorySyncs      WmsInventorySync[]
   authSessions           AuthSession[]
   accountCodes           AccountCode[]
 }
@@ -636,4 +637,44 @@ model RouteManifestItem {
   @@index([snapshotId, customerOrderNumber])
   @@index([snapshotId, itemKey])
   @@index([snapshotId, isServiceOrAccessory])
+}
+
+model WmsInventoryItem {
+  lpn            String   @id
+  status         String
+  orderNumber    String
+  trackingNumber String
+  vendor         String
+  receivedDate   String
+  sku            String
+  description    String
+  firstSeenAt    DateTime @default(now())
+  lastSeenAt     DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([status])
+  @@index([orderNumber])
+  @@index([sku])
+  @@index([orderNumber, sku])
+  @@index([vendor])
+  @@index([receivedDate])
+}
+
+model WmsInventorySync {
+  id                String   @id @default(cuid())
+  source            String
+  filename          String
+  totalRows         Int
+  uniqueLpns        Int
+  insertedCount     Int
+  updatedCount      Int
+  unchangedCount    Int
+  duplicateCount    Int
+  skippedBlankCount Int
+  durationMs        Int
+  syncedByUserId    String?
+  createdAt         DateTime @default(now())
+  syncedByUser      User?    @relation(fields: [syncedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
 }

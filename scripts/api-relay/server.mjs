@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { LEASE_MS, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
+import { LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
 
 export function controlKey(secret) {
   if (!secret || secret.length < 32) throw new Error("API relay requires a SESSION_SECRET of at least 32 characters.");
@@ -26,8 +26,8 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     pendingChallenges.delete(challenge);
     if (p.ws && p.ws.readyState < WebSocket.CLOSING) p.ws.close(1008, reason);
   };
-  // JSON can encode one text byte as six bytes (\u0000, for example).
-  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_RESPONSE_BYTES * 6 + 65536, perMessageDeflate: false });
+  // Support both escaped text responses and explicit base64 binary downloads (up to MAX_BINARY_RESPONSE_BYTES).
+  const wss = new WebSocketServer({ noServer: true, maxPayload: Math.max(MAX_RESPONSE_BYTES * 6, Math.ceil((MAX_BINARY_RESPONSE_BYTES * 4) / 3)) + 262144, perMessageDeflate: false });
   const leaseKey = ({ userId, sessionId }) => JSON.stringify([userId, sessionId]);
   const live = (owner) => (leases.get(leaseKey(owner)) || 0) > Date.now();
   const authorized = async (binding) => {
@@ -262,10 +262,13 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           const job = c.pending.get(m.requestId);
           if (!job?.started) return; // Late or foreign request IDs never settle a job.
           if (m.ok === false) { complete(c, m.requestId, { ok: false, error: String(m.error || "API request failed.").slice(0, 500) }); return; }
-          if (m.ok !== true || !Number.isInteger(m.status) || m.status < 100 || m.status > 599 || typeof m.body !== "string" || Buffer.byteLength(m.body) > MAX_RESPONSE_BYTES || m.subject !== c.subject) throw fault("Invalid API response.");
+          const baseLimit = job.request.maxResponseBytes || MAX_RESPONSE_BYTES;
+          const bodyEncoding = m.bodyEncoding === "base64" ? "base64" : m.bodyEncoding === undefined ? undefined : null;
+          const bodyLimit = bodyEncoding === "base64" ? Math.ceil((baseLimit * 4) / 3) + 64 : baseLimit;
+          if (m.ok !== true || !Number.isInteger(m.status) || m.status < 100 || m.status > 599 || typeof m.body !== "string" || bodyEncoding === null || (bodyEncoding === "base64" && job.request.responseType !== "base64") || Buffer.byteLength(m.body) > bodyLimit || m.subject !== c.subject) throw fault("Invalid API response.");
           // Identity responses are checked by the broker as well as the browser.
           if (job.request.path === c.identity.path && subjectFromBody(m.body, c.subjectPath) !== c.subject) { disconnect(c, "API identity changed. Pair again."); return; }
-          complete(c, m.requestId, { ok: true, status: m.status, contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body });
+          complete(c, m.requestId, { ok: true, status: m.status, contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body, ...(bodyEncoding ? { bodyEncoding } : {}) });
         } catch { if (c) disconnect(c, "Invalid API relay message."); else ws.close(1008, "Invalid pairing"); }
       });
       ws.on("close", () => { clearTimeout(timer); clearWait(); if (c) { clearTimeout(c.identityTimer); disconnect(c); } });

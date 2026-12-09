@@ -1,5 +1,7 @@
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_BINARY_RESPONSE_BYTES = 32 * 1024 * 1024;
 export const MAX_REQUEST_BYTES = 128 * 1024;
+export const MAX_TIMEOUT_MS = 240_000;
 export const MAX_CONCURRENT = 4;
 export const MAX_QUEUE = 32;
 // Allow for background browser timer throttling and active MCP usage while retaining bounded expiry.
@@ -13,7 +15,7 @@ export function relayPathMatches(pathname, prefix) {
 // never JavaScript, crosses the request protocol.
 export function validateRequest(value) {
   if (!value || typeof value !== "object") throw new Error("Invalid API request.");
-  const { method = "GET", path, headers = {}, body, timeoutMs = 30000 } = value;
+  const { method = "GET", path, headers = {}, body, timeoutMs = 30000, responseType, maxResponseBytes } = value;
   if (!["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].includes(method)) throw new Error("Unsupported HTTP method.");
   if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\\\s#]/.test(path) || path.length > 8192) throw new Error("Use a site-relative API path.");
   if (!headers || typeof headers !== "object" || Array.isArray(headers) || Object.keys(headers).length > 32) throw new Error("Invalid API headers.");
@@ -22,8 +24,18 @@ export function validateRequest(value) {
   }
   if (body !== undefined && (typeof body !== "string" || ["GET", "HEAD"].includes(method))) throw new Error("Invalid request body.");
   if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_REQUEST_BYTES) throw new Error("API request is too large.");
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000) throw new Error("Invalid API timeout.");
-  return { method, path, headers, ...(body === undefined ? {} : { body }), timeoutMs };
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > MAX_TIMEOUT_MS) throw new Error("Invalid API timeout.");
+  if (responseType !== undefined && responseType !== "text" && responseType !== "base64") throw new Error("Invalid API response type.");
+  if (maxResponseBytes !== undefined && (!Number.isInteger(maxResponseBytes) || maxResponseBytes < 1 || maxResponseBytes > MAX_BINARY_RESPONSE_BYTES)) throw new Error("Invalid API response size limit.");
+  return {
+    method,
+    path,
+    headers,
+    ...(body === undefined ? {} : { body }),
+    timeoutMs,
+    ...(responseType && responseType !== "text" ? { responseType } : {}),
+    ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+  };
 }
 
 export function subjectFromBody(body, subjectPath) {

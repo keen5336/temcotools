@@ -1,0 +1,22 @@
+import NavBar from "@/components/NavBar";
+import WmsInventoryClient from "@/components/inventory/WmsInventoryClient";
+import { requireAuth } from "@/lib/auth";
+import { queryWmsInventory } from "@/lib/wms-inventory";
+
+export default async function InventoryManagerPage() {
+  const session = await requireAuth();
+  const initialBoard = await queryWmsInventory({ hideDelivered: true, page: 1, pageSize: 100 });
+
+  return (
+    <div className="min-h-screen bg-base-200">
+      <NavBar session={session} />
+      <main className="max-w-[1500px] mx-auto px-4 py-8">
+        <h1 className="text-2xl font-semibold mb-1">Inventory Manager</h1>
+        <p className="text-base-content/70 mb-6">
+          Running WMS LPN inventory list and status pulled directly from WMS Custom Reports.
+        </p>
+        <WmsInventoryClient initialBoard={initialBoard} />
+      </main>
+    </div>
+  );
+}
