@@ -2,6 +2,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import type { SessionData } from "@/lib/session";
 import { AuthError } from "./policy";
+import { hashPassword, validatePassword } from "./passwords";
 import { assertActor, legacyEnabled, lockAuthWrites } from "./sessions";
 import { authAudit, ensureAnotherAdmin } from "./identity";
 
@@ -14,18 +15,63 @@ export async function listManagedUsers(actor: SessionData, search = "") {
   });
 }
 export async function createManagedUser(actor: SessionData, input: unknown) {
-  const parsed = z.object({ username: z.string().trim().min(1).max(80), displayName: z.string().trim().min(1).max(100), role: z.enum(["user","manager","admin"]).default("user") }).strict().safeParse(input);
-  if (!parsed.success) throw new AuthError("Provide a username, display name and valid role. New accounts use setup codes, not PINs.");
+  const parsed = z.object({
+    username: z.string().trim().min(1).max(80),
+    displayName: z.string().trim().min(1).max(100),
+    role: z.enum(["user", "manager", "admin"]).default("user"),
+    password: z.string().max(2048).optional(),
+  }).strict().safeParse(input);
+  if (!parsed.success) throw new AuthError("Provide a username, display name, and valid role.");
+  const rawPassword = parsed.data.password?.trim() ? parsed.data.password : undefined;
+  let passwordHash: string | undefined;
+  if (rawPassword !== undefined) {
+    validatePassword(rawPassword, parsed.data.username);
+    passwordHash = await hashPassword(rawPassword);
+  }
   return prisma.$transaction(async tx => {
     await lockAuthWrites(tx); await assertActor(tx, actor, true);
     if (await tx.user.findUnique({ where: { username: parsed.data.username } })) throw new AuthError("Username already exists.", 409);
-    const user = await tx.user.create({ data: { ...parsed.data, pinHash: "disabled:enrollment", legacyDisabledAt: new Date() }, select: selectUser });
+    const at = new Date();
+    const user = await tx.user.create({
+      data: {
+        username: parsed.data.username,
+        displayName: parsed.data.displayName,
+        role: parsed.data.role,
+        ...(passwordHash
+          ? {
+              passwordHash,
+              passwordEnrolledAt: at,
+              passwordChangedAt: at,
+              pinHash: "disabled:password",
+              legacyDisabledAt: at,
+            }
+          : {
+              pinHash: "disabled:enrollment",
+              legacyDisabledAt: at,
+            }),
+      },
+      select: selectUser,
+    });
     await authAudit(tx, "user_created", actor.userId, user.id, actor.sessionId); return user;
   });
 }
 export async function updateManagedUser(actor: SessionData, id: string, input: unknown) {
-  const parsed = z.object({ expectedAuthVersion: z.number().int().positive(), username: z.string().trim().min(1).max(80).optional(), displayName: z.string().trim().min(1).max(100).optional(), role: z.enum(["user","manager","admin"]).optional(), isActive: z.boolean().optional(), revokeSessions: z.boolean().optional() }).strict().safeParse(input);
-  if (!parsed.success) throw new AuthError("Provide current account version and valid fields. PIN sign-in cannot be restored; use setup or recovery codes.");
+  const parsed = z.object({
+    expectedAuthVersion: z.number().int().positive(),
+    username: z.string().trim().min(1).max(80).optional(),
+    displayName: z.string().trim().min(1).max(100).optional(),
+    role: z.enum(["user", "manager", "admin"]).optional(),
+    isActive: z.boolean().optional(),
+    revokeSessions: z.boolean().optional(),
+    password: z.string().max(2048).optional(),
+  }).strict().safeParse(input);
+  if (!parsed.success) throw new AuthError("Provide current account version and valid fields.");
+  const rawPassword = parsed.data.password?.trim() ? parsed.data.password : undefined;
+  let nextPasswordHash: string | undefined;
+  if (rawPassword !== undefined) {
+    validatePassword(rawPassword, parsed.data.username || "");
+    nextPasswordHash = await hashPassword(rawPassword);
+  }
   return prisma.$transaction(async tx => {
     await lockAuthWrites(tx); await assertActor(tx, actor, true);
     const target = await tx.user.findUnique({ where: { id } });
@@ -34,14 +80,33 @@ export async function updateManagedUser(actor: SessionData, id: string, input: u
     const data = parsed.data;
     if (target.role === "admin" && target.isActive && target.passwordHash && (data.isActive === false || (data.role && data.role !== "admin"))) await ensureAnotherAdmin(tx, id);
     if (data.username && await tx.user.findFirst({ where: { username: data.username, id: { not: id } } })) throw new AuthError("Username already exists.", 409);
-    const invalidate = data.revokeSessions || (data.role !== undefined && data.role !== target.role) || (data.isActive !== undefined && data.isActive !== target.isActive) || (data.username !== undefined && data.username !== target.username);
-    const user = await tx.user.update({ where: { id }, data: { ...(data.username ? { username: data.username } : {}), ...(data.displayName ? { displayName: data.displayName } : {}), ...(data.role ? { role: data.role } : {}), ...(data.isActive === undefined ? {} : { isActive: data.isActive }), ...(invalidate ? { authVersion: { increment: 1 } } : {}) }, select: selectUser });
+    const invalidate = Boolean(nextPasswordHash) || data.revokeSessions || (data.role !== undefined && data.role !== target.role) || (data.isActive !== undefined && data.isActive !== target.isActive) || (data.username !== undefined && data.username !== target.username);
+    const at = new Date();
+    const user = await tx.user.update({
+      where: { id },
+      data: {
+        ...(data.username ? { username: data.username } : {}),
+        ...(data.displayName ? { displayName: data.displayName } : {}),
+        ...(data.role ? { role: data.role } : {}),
+        ...(data.isActive === undefined ? {} : { isActive: data.isActive }),
+        ...(nextPasswordHash
+          ? {
+              passwordHash: nextPasswordHash,
+              passwordEnrolledAt: target.passwordEnrolledAt || at,
+              passwordChangedAt: at,
+              legacyDisabledAt: target.legacyDisabledAt || at,
+              pinHash: "disabled:password",
+            }
+          : {}),
+        ...(invalidate ? { authVersion: { increment: 1 } } : {}),
+      },
+      select: selectUser,
+    });
     if (invalidate) {
-      const at = new Date();
       await tx.authSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: at } });
       await tx.accountCode.updateMany({ where: { userId: id, consumedAt: null }, data: { consumedAt: at } });
     }
-    await authAudit(tx, "user_updated", actor.userId, id, actor.sessionId); return user;
+    await authAudit(tx, nextPasswordHash ? "password_reset_by_admin" : "user_updated", actor.userId, id, actor.sessionId); return user;
   });
 }
 export async function setLegacyLoginPolicy(actor: SessionData, enabled: boolean) {

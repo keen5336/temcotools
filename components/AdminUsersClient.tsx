@@ -4,54 +4,550 @@ import Link from "next/link";
 import UserDevices from "@/components/admin-UserDevices";
 import { useCallback, useEffect, useState } from "react";
 
-type User = { id: string; username: string; displayName: string; role: "admin" | "manager" | "user"; isActive: boolean; authVersion: number; passwordEnrolledAt: string | null; legacyDisabledAt: string | null; lastLoginAt: string | null; _count: { authSessions: number } };
+type User = {
+  id: string;
+  username: string;
+  displayName: string;
+  role: "admin" | "manager" | "user";
+  isActive: boolean;
+  authVersion: number;
+  passwordEnrolledAt: string | null;
+  legacyDisabledAt: string | null;
+  lastLoginAt: string | null;
+  _count: { authSessions: number };
+};
 type Data = { users: User[]; legacyLoginEnabled: boolean };
+
 export default function AdminUsersClient() {
-  const [data, setData] = useState<Data | null>(null), [search, setSearch] = useState("");
-  const [message, setMessage] = useState(""), [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
-  const [create, setCreate] = useState({ username: "", displayName: "", role: "user" });
+  const [data, setData] = useState<Data | null>(null);
+  const [search, setSearch] = useState("");
+  const [message, setMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const [create, setCreate] = useState({
+    username: "",
+    displayName: "",
+    password: "",
+    role: "user" as User["role"],
+  });
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
+
   const [edit, setEdit] = useState<User | null>(null);
-  const [reason, setReason] = useState("");
-  const [issued, setIssued] = useState<{ username: string; code: string; expiresAt: string } | null>(null);
+  const [editPassword, setEditPassword] = useState("");
+  const [showEditPassword, setShowEditPassword] = useState(false);
+
+  const [inviteLink, setInviteLink] = useState<{
+    username: string;
+    url: string;
+    expiresAt: string;
+  } | null>(null);
+
   const load = useCallback(async () => {
-    const response = await fetch(`/api/admin/users?search=${encodeURIComponent(search)}`, { cache: "no-store" });
-    const result = await response.json(); if (!response.ok) throw new Error(result.error || "Unable to load users.");
-    setData(result); setUncertain(false);
+    const response = await fetch(`/api/admin/users?search=${encodeURIComponent(search)}`, {
+      cache: "no-store",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Unable to load users.");
+    setData(result);
   }, [search]);
-  useEffect(() => { const timer = setTimeout(() => { void load().catch(error => setMessage(error.message)); }, 250); return () => clearTimeout(timer); }, [load]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void load().catch((error: unknown) =>
+        setErrorMessage(error instanceof Error ? error.message : "Unable to load users."),
+      );
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [load]);
+
   async function send(url: string, body: unknown, method = "POST") {
-    setBusy(true); setMessage(""); let response: Response | undefined;
+    setBusy(true);
+    setMessage("");
+    setErrorMessage("");
     try {
-      response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const result = await response.json(); if (!response.ok) throw new Error(result.error || "The change could not be confirmed.");
-      // A confirmed write (especially self-recovery) can end this admin's
-      // session. Keep its one-time code even when the follow-up read fails.
-      try { await load(); }
-      catch { setUncertain(true); setMessage("Change confirmed. Reload the user list or sign in again before another change. Preserve any displayed code."); }
+      const response = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Request failed.");
+      }
+      await load().catch(() => undefined);
       return result;
     } catch (error) {
-      if (!response || response.ok || response.status >= 500) { setUncertain(true); setMessage("The result could not be confirmed. Reload current users before another change. A lost code must be explicitly replaced."); }
-      else setMessage(error instanceof Error ? error.message : "Change failed.");
+      setErrorMessage(error instanceof Error ? error.message : "Change failed.");
       return null;
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
-  async function issue(user: User) {
-    if (reason.trim().length < 5) { setMessage("Enter a reason before issuing a setup or recovery code."); return; }
-    setIssued(null);
-    const result = await send("/api/admin/account-codes", { userId: user.id, purpose: user.passwordEnrolledAt ? "reset" : "enroll", operationId: crypto.randomUUID(), reason });
-    if (result?.code) { setIssued({ username: user.username, code: result.code, expiresAt: result.expiresAt }); setMessage("Deliver the code privately to the verified person. Issuing another code replaces this one."); }
-    else if (result) setMessage("That code was already issued and cannot be displayed again. Explicitly issue a replacement if it was lost.");
+
+  async function handleCreateUser(event: React.FormEvent) {
+    event.preventDefault();
+    const payload = {
+      username: create.username.trim(),
+      displayName: create.displayName.trim(),
+      role: create.role,
+      ...(create.password.trim() ? { password: create.password } : {}),
+    };
+    const result = await send("/api/admin/users", payload);
+    if (result) {
+      const hasPass = Boolean(create.password.trim());
+      setMessage(
+        hasPass
+          ? `Created "${result.username}" — ready to sign in right away with the password you set.`
+          : `Created "${result.username}" without a password. Set a password via Edit or copy a 7-day invite link.`,
+      );
+      setCreate({ username: "", displayName: "", password: "", role: "user" });
+      setShowCreatePassword(false);
+    }
   }
-  const disabled = busy || uncertain;
-  return <div className="space-y-6">
-    <div className="flex flex-wrap gap-3"><Link href="/account/security" className="btn btn-sm btn-outline">Account security & devices</Link><button className="btn btn-sm" disabled={busy} onClick={() => { setIssued(null); void load().then(() => setMessage("Current accounts loaded.")).catch(error => setMessage(error.message)); }}>Reload current users</button></div>
-    {message && <p role="status" className="alert alert-info">{message}</p>}
-    <section className="card bg-base-100 border border-base-300"><div className="card-body gap-3"><h2 className="card-title">Account migration</h2><p className="text-sm">Old PINs can open only the update flow. After a person updates their account, their old PIN remains disabled even if this switch is turned back on.</p><label className="flex items-center gap-3"><input className="toggle toggle-primary" type="checkbox" checked={data?.legacyLoginEnabled || false} disabled={!data || disabled} onChange={event => void send("/api/admin/auth-policy", { legacyLoginEnabled: event.target.checked })} /><span>Allow legacy PIN entry for accounts awaiting migration</span></label><p className="text-sm">Showing {data?.users.filter(user => !!user.passwordEnrolledAt).length || 0} upgraded and {data?.users.filter(user => !user.passwordEnrolledAt).length || 0} awaiting setup/recovery in this view. Clearing the search shows all accounts.</p></div></section>
-    <section className="card bg-base-100 border border-base-300"><div className="card-body gap-3"><h2 className="card-title">Create account</h2><form className="grid sm:grid-cols-4 gap-3" onSubmit={event => { event.preventDefault(); void send("/api/admin/users", create).then(result => { if (result) { setCreate({ username: "", displayName: "", role: "user" }); setMessage("Account created. Issue a setup code separately when the person is ready."); } }); }}><input aria-label="New username" className="input input-bordered w-full" placeholder="Username" autoCapitalize="none" required maxLength={80} value={create.username} onChange={event => setCreate({ ...create, username: event.target.value })} /><input aria-label="New display name" className="input input-bordered w-full" placeholder="Display name" required maxLength={100} value={create.displayName} onChange={event => setCreate({ ...create, displayName: event.target.value })} /><select aria-label="New account role" className="select select-bordered w-full" value={create.role} onChange={event => setCreate({ ...create, role: event.target.value })}>{["user","manager","admin"].map(role => <option key={role}>{role}</option>)}</select><button className="btn btn-primary" disabled={disabled}>Create account</button></form></div></section>
-    <section className="card bg-base-100 border border-base-300"><div className="card-body gap-4"><h2 className="card-title">Users and setup codes</h2><label className="block">Search<input className="input input-bordered w-full mt-1" value={search} onChange={event => setSearch(event.target.value)} maxLength={80} /></label><label className="block">Reason for setup/recovery code<input className="input input-bordered w-full mt-1" value={reason} onChange={event => setReason(event.target.value)} placeholder="Example: verified staff member during login migration" maxLength={300} /></label><p className="text-sm text-base-content/65">Setup codes expire after 30 minutes and work once. Starting password recovery signs the person out and disables their current password until they finish recovery.</p>
-      <div className="overflow-x-auto"><table className="table"><thead><tr><th>Person</th><th>Access</th><th>Login status</th><th>Devices</th><th>Actions</th></tr></thead><tbody>{data?.users.map(user => <tr key={user.id}><td><strong>{user.displayName}</strong><div>{user.username}</div></td><td>{user.role} · {user.isActive ? "active" : "inactive"}</td><td>{user.passwordEnrolledAt ? "Upgraded · old PIN disabled" : user.legacyDisabledAt ? "Setup/recovery code required" : "Awaiting PIN migration"}</td><td>{user._count.authSessions}</td><td><div className="flex flex-wrap gap-2"><button className="btn btn-sm btn-outline" disabled={disabled} onClick={() => setEdit(user)}>Edit</button><button className="btn btn-sm btn-outline" disabled={disabled || !user.isActive} onClick={() => void issue(user)}>{user.passwordEnrolledAt ? "Start password recovery" : "Issue / replace setup code"}</button><button className="btn btn-sm btn-ghost" disabled={disabled} onClick={() => void send(`/api/admin/users/${user.id}`, { expectedAuthVersion: user.authVersion, revokeSessions: true }, "PATCH")}>Sign out devices</button></div></td></tr>)}</tbody></table></div>
-    </div></section>
-    {issued && <section className="card bg-base-100 border border-info"><div className="card-body gap-3"><h2 className="card-title">Private code for {issued.username}</h2><p className="break-all font-mono select-all">{issued.code}</p><p>Expires {new Date(issued.expiresAt).toLocaleString()}. Verify the person before handing it over.</p><div className="flex flex-wrap gap-3"><button className="btn btn-primary" onClick={async () => { const fragment = new URLSearchParams({ username: issued.username, code: issued.code }); try { await navigator.clipboard.writeText(`${location.origin}/account/update#${fragment}`); setMessage("Private setup link copied. The code is in the fragment, not a server query string."); } catch { setMessage("Clipboard unavailable. Select and privately deliver the code above."); } }}>Copy private setup link</button><button className="btn btn-outline" onClick={() => setIssued(null)}>Clear displayed code</button></div></div></section>}
-    {edit && <section className="card bg-base-100 border border-base-300"><form className="card-body gap-3" onSubmit={event => { event.preventDefault(); void send(`/api/admin/users/${edit.id}`, { expectedAuthVersion: edit.authVersion, username: edit.username, displayName: edit.displayName, role: edit.role, isActive: edit.isActive }, "PATCH").then(result => { if (result) setEdit(null); }); }}><h2 className="card-title">Edit account</h2><UserDevices key={edit.id} userId={edit.id} onChange={() => { void load().catch(error => setMessage(error.message)); }} /><label>Username<input className="input input-bordered w-full mt-1" value={edit.username} onChange={event => setEdit({ ...edit, username: event.target.value })} maxLength={80} required /></label><label>Display name<input className="input input-bordered w-full mt-1" value={edit.displayName} onChange={event => setEdit({ ...edit, displayName: event.target.value })} maxLength={100} required /></label><label>Role<select className="select select-bordered w-full mt-1" value={edit.role} onChange={event => setEdit({ ...edit, role: event.target.value as User["role"] })}>{["user","manager","admin"].map(role => <option key={role}>{role}</option>)}</select></label><label className="flex items-center gap-3"><input className="checkbox" type="checkbox" checked={edit.isActive} onChange={event => setEdit({ ...edit, isActive: event.target.checked })} />Active account</label><p className="text-sm">Changes to username, role or active status sign out existing sessions. Passwords are set by the person using a code.</p><div className="flex gap-3"><button className="btn btn-primary" disabled={disabled}>Save account</button><button type="button" className="btn btn-outline" onClick={() => setEdit(null)}>Cancel</button></div></form></section>}
-  </div>;
+
+  async function handleSaveEdit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!edit) return;
+    const payload: Record<string, unknown> = {
+      expectedAuthVersion: edit.authVersion,
+      username: edit.username.trim(),
+      displayName: edit.displayName.trim(),
+      role: edit.role,
+      isActive: edit.isActive,
+    };
+    if (editPassword.trim()) {
+      payload.password = editPassword;
+    }
+    const result = await send(`/api/admin/users/${edit.id}`, payload, "PATCH");
+    if (result) {
+      setMessage(
+        editPassword.trim()
+          ? `Updated "${result.username}" and set new password.`
+          : `Saved changes to "${result.username}".`,
+      );
+      setEdit(null);
+      setEditPassword("");
+      setShowEditPassword(false);
+    }
+  }
+
+  async function copyInviteLink(user: User) {
+    setInviteLink(null);
+    const result = await send("/api/admin/account-codes", {
+      userId: user.id,
+      purpose: user.passwordEnrolledAt ? "reset" : "enroll",
+      operationId: crypto.randomUUID(),
+      reason: "Admin invite link",
+    });
+    if (result?.code) {
+      const fragment = new URLSearchParams({ username: user.username, code: result.code });
+      const url = `${location.origin}/account/update#${fragment}`;
+      setInviteLink({ username: user.username, url, expiresAt: result.expiresAt });
+      try {
+        await navigator.clipboard.writeText(url);
+        setMessage(`Copied 7-day invite link for "${user.username}" to clipboard.`);
+      } catch {
+        setMessage(`Generated 7-day invite link for "${user.username}" below.`);
+      }
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <Link href="/account/security" className="btn btn-sm btn-outline">
+            My password &amp; devices
+          </Link>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost border border-base-300"
+            disabled={busy}
+            onClick={() => {
+              setInviteLink(null);
+              void load()
+                .then(() => setMessage("User list refreshed."))
+                .catch((err: unknown) =>
+                  setErrorMessage(err instanceof Error ? err.message : "Refresh failed."),
+                );
+            }}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {message && (
+        <div role="status" className="alert alert-success text-sm py-2.5">
+          <span>{message}</span>
+        </div>
+      )}
+      {errorMessage && (
+        <div role="alert" className="alert alert-error text-sm py-2.5">
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {/* Create Account directly with a password */}
+      <section className="card bg-base-100 border border-base-300 shadow-xs">
+        <div className="card-body gap-3">
+          <div>
+            <h2 className="card-title text-lg">Create account</h2>
+            <p className="text-xs text-base-content/65">
+              Set a password right here (6+ characters) so they can sign in immediately — no invite codes required.
+            </p>
+          </div>
+          <form className="grid sm:grid-cols-12 gap-2.5 items-end" onSubmit={handleCreateUser}>
+            <label className="sm:col-span-3">
+              <span className="label-text text-xs font-medium">Username</span>
+              <input
+                aria-label="New username"
+                className="input input-bordered input-sm w-full mt-1"
+                placeholder="e.g. ron"
+                autoCapitalize="none"
+                required
+                maxLength={80}
+                value={create.username}
+                onChange={(e) => setCreate({ ...create, username: e.target.value })}
+              />
+            </label>
+            <label className="sm:col-span-3">
+              <span className="label-text text-xs font-medium">Display name</span>
+              <input
+                aria-label="New display name"
+                className="input input-bordered input-sm w-full mt-1"
+                placeholder="e.g. Ron"
+                required
+                maxLength={100}
+                value={create.displayName}
+                onChange={(e) => setCreate({ ...create, displayName: e.target.value })}
+              />
+            </label>
+            <label className="sm:col-span-3">
+              <span className="label-text text-xs font-medium">Password (6+ chars)</span>
+              <div className="join w-full mt-1">
+                <input
+                  aria-label="New password"
+                  type={showCreatePassword ? "text" : "password"}
+                  className="input input-bordered input-sm join-item w-full"
+                  placeholder="Initial password"
+                  autoComplete="new-password"
+                  minLength={6}
+                  maxLength={256}
+                  required
+                  value={create.password}
+                  onChange={(e) => setCreate({ ...create, password: e.target.value })}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCreatePassword((v) => !v)}
+                  className="btn btn-sm btn-ghost border border-base-300 join-item px-2 text-xs"
+                  title={showCreatePassword ? "Hide password" : "Show password"}
+                >
+                  {showCreatePassword ? "Hide" : "Show"}
+                </button>
+              </div>
+            </label>
+            <label className="sm:col-span-1">
+              <span className="label-text text-xs font-medium">Role</span>
+              <select
+                aria-label="New account role"
+                className="select select-bordered select-sm w-full mt-1"
+                value={create.role}
+                onChange={(e) =>
+                  setCreate({ ...create, role: e.target.value as User["role"] })
+                }
+              >
+                <option value="user">user</option>
+                <option value="manager">manager</option>
+                <option value="admin">admin</option>
+              </select>
+            </label>
+            <div className="sm:col-span-2">
+              <button className="btn btn-primary btn-sm w-full" disabled={busy}>
+                Create account
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      {/* Edit / Reset Password Panel */}
+      {edit && (
+        <section className="card bg-base-100 border-2 border-primary/40 shadow-sm">
+          <form className="card-body gap-3" onSubmit={handleSaveEdit}>
+            <div className="flex items-center justify-between">
+              <h2 className="card-title text-lg">Edit account · {edit.displayName}</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setEdit(null);
+                  setEditPassword("");
+                }}
+                className="btn btn-xs btn-circle btn-ghost"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <label>
+                <span className="label-text text-xs font-medium">Username</span>
+                <input
+                  className="input input-bordered input-sm w-full mt-1"
+                  value={edit.username}
+                  onChange={(e) => setEdit({ ...edit, username: e.target.value })}
+                  maxLength={80}
+                  required
+                />
+              </label>
+              <label>
+                <span className="label-text text-xs font-medium">Display name</span>
+                <input
+                  className="input input-bordered input-sm w-full mt-1"
+                  value={edit.displayName}
+                  onChange={(e) => setEdit({ ...edit, displayName: e.target.value })}
+                  maxLength={100}
+                  required
+                />
+              </label>
+              <label>
+                <span className="label-text text-xs font-medium">Role</span>
+                <select
+                  className="select select-bordered select-sm w-full mt-1"
+                  value={edit.role}
+                  onChange={(e) => setEdit({ ...edit, role: e.target.value as User["role"] })}
+                >
+                  <option value="user">user</option>
+                  <option value="manager">manager</option>
+                  <option value="admin">admin</option>
+                </select>
+              </label>
+              <label>
+                <span className="label-text text-xs font-medium">
+                  Set / Reset Password (leave blank to keep current)
+                </span>
+                <div className="join w-full mt-1">
+                  <input
+                    type={showEditPassword ? "text" : "password"}
+                    className="input input-bordered input-sm join-item w-full"
+                    placeholder="New password (6+ chars)"
+                    autoComplete="new-password"
+                    minLength={editPassword.trim() ? 6 : undefined}
+                    maxLength={256}
+                    value={editPassword}
+                    onChange={(e) => setEditPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowEditPassword((v) => !v)}
+                    className="btn btn-sm btn-ghost border border-base-300 join-item px-2 text-xs"
+                  >
+                    {showEditPassword ? "Hide" : "Show"}
+                  </button>
+                </div>
+              </label>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+              <input
+                className="checkbox checkbox-sm"
+                type="checkbox"
+                checked={edit.isActive}
+                onChange={(e) => setEdit({ ...edit, isActive: e.target.checked })}
+              />
+              <span>Active account</span>
+            </label>
+
+            <UserDevices
+              key={edit.id}
+              userId={edit.id}
+              onChange={() => {
+                void load().catch((err: unknown) =>
+                  setErrorMessage(err instanceof Error ? err.message : "Refresh failed."),
+                );
+              }}
+            />
+
+            <div className="flex flex-wrap gap-2 pt-2">
+              <button className="btn btn-primary btn-sm" disabled={busy}>
+                {editPassword.trim() ? "Save & Set Password" : "Save changes"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setEdit(null);
+                  setEditPassword("");
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* Optional 7-day Invite Link Display */}
+      {inviteLink && (
+        <section className="card bg-base-100 border border-info shadow-xs">
+          <div className="card-body gap-2.5 py-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-bold text-sm">
+                7-Day Invite Link for {inviteLink.username}
+              </h2>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => setInviteLink(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs break-all font-mono bg-base-200 p-2 rounded-lg select-all">
+              {inviteLink.url}
+            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-base-content/65">
+                Valid until {new Date(inviteLink.expiresAt).toLocaleString()}.
+              </span>
+              <button
+                type="button"
+                className="btn btn-xs btn-primary"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(inviteLink.url);
+                    setMessage("Invite link copied to clipboard.");
+                  } catch {
+                    setErrorMessage("Clipboard unavailable — select and copy the link above.");
+                  }
+                }}
+              >
+                Copy link
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Users Table */}
+      <section className="card bg-base-100 border border-base-300 shadow-xs">
+        <div className="card-body gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="card-title text-lg">Users ({data?.users.length ?? 0})</h2>
+            <input
+              className="input input-bordered input-sm w-full sm:w-64"
+              placeholder="Search username or name..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              maxLength={80}
+            />
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="table table-sm">
+              <thead>
+                <tr>
+                  <th>Person</th>
+                  <th>Access</th>
+                  <th>Status</th>
+                  <th>Devices</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data?.users.map((user) => (
+                  <tr key={user.id}>
+                    <td>
+                      <div className="font-semibold">{user.displayName}</div>
+                      <div className="text-xs text-base-content/60 font-mono">{user.username}</div>
+                    </td>
+                    <td>
+                      <span className="badge badge-sm badge-ghost">{user.role}</span>{" "}
+                      {!user.isActive && (
+                        <span className="badge badge-sm badge-error badge-outline">inactive</span>
+                      )}
+                    </td>
+                    <td className="text-xs">
+                      {user.passwordEnrolledAt ? (
+                        <span className="text-success font-medium">Password set</span>
+                      ) : (
+                        <span className="text-warning font-medium">Needs password</span>
+                      )}
+                    </td>
+                    <td className="text-xs tabular-nums">{user._count.authSessions}</td>
+                    <td>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-primary btn-outline"
+                          disabled={busy}
+                          onClick={() => {
+                            setEdit(user);
+                            setEditPassword("");
+                            setShowEditPassword(false);
+                          }}
+                        >
+                          Edit / Set Password
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost border border-base-300"
+                          disabled={busy || !user.isActive}
+                          onClick={() => void copyInviteLink(user)}
+                          title="Generate & copy a 7-day link so they can pick their own password"
+                        >
+                          Copy 7d Invite
+                        </button>
+                        {user._count.authSessions > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost text-base-content/70"
+                            disabled={busy}
+                            onClick={() =>
+                              void send(
+                                `/api/admin/users/${user.id}`,
+                                { expectedAuthVersion: user.authVersion, revokeSessions: true },
+                                "PATCH",
+                              ).then((res) => {
+                                if (res) setMessage(`Signed out devices for "${user.username}".`);
+                              })
+                            }
+                          >
+                            Sign out
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {/* Legacy PIN Migration Switch tucked away cleanly */}
+      <details className="collapse collapse-arrow bg-base-100 border border-base-300">
+        <summary className="collapse-title text-sm font-medium text-base-content/75">
+          Legacy PIN migration settings
+        </summary>
+        <div className="collapse-content space-y-2 text-sm">
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              className="toggle toggle-sm toggle-primary"
+              type="checkbox"
+              checked={data?.legacyLoginEnabled || false}
+              disabled={!data || busy}
+              onChange={(e) =>
+                void send("/api/admin/auth-policy", { legacyLoginEnabled: e.target.checked })
+              }
+            />
+            <span>Allow old PIN accounts to open the password update screen</span>
+          </label>
+        </div>
+      </details>
+    </div>
+  );
 }

@@ -147,13 +147,14 @@ export async function issueCodeInTransaction(tx: Prisma.TransactionClient, userI
   return { ...saved, code: token, alreadyIssued: false };
 }
 export async function issueAccountCode(actor: SessionData, input: unknown) {
-  const result = z.object({ userId: z.string().min(1).max(200), purpose: z.enum(["enroll", "reset"]), operationId: z.uuid(), reason: z.string().trim().min(5).max(300) }).strict().safeParse(input);
-  if (!result.success) throw new AuthError("Select an account, code purpose and reason.");
+  const result = z.object({ userId: z.string().min(1).max(200), purpose: z.enum(["enroll", "reset"]), operationId: z.uuid(), reason: z.string().trim().max(300).optional() }).strict().safeParse(input);
+  if (!result.success) throw new AuthError("Select an account and code purpose.");
+  const reason = result.data.reason && result.data.reason.length > 0 ? result.data.reason : "Admin invite link";
   return prisma.$transaction(async tx => {
     await lockAuthWrites(tx); await assertActor(tx, actor, true);
     const target = await tx.user.findUnique({ where: { id: result.data.userId } });
     if (target?.role === "admin" && target.isActive && target.passwordHash && result.data.purpose === "reset") await ensureAnotherAdmin(tx, target.id);
-    return issueCodeInTransaction(tx, result.data.userId, result.data.purpose, result.data.operationId, actor.userId, result.data.reason);
+    return issueCodeInTransaction(tx, result.data.userId, result.data.purpose, result.data.operationId, actor.userId, reason);
   });
 }
 // This entry point is used only by the offline operator CLI, never an HTTP API.
