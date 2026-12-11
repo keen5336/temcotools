@@ -1,9 +1,11 @@
 import { requireAuth } from "@/lib/auth";
 import NavBar from "@/components/NavBar";
+import { getLpnPutAwayFromInventory } from "@/lib/wms-inventory";
 import LpnPutAwayClient from "./LpnPutAwayClient";
 
 export default async function LpnPutAwayPage() {
   const session = await requireAuth();
+  const initialInventory = await getLpnPutAwayFromInventory();
 
   return (
     <div className="min-h-screen bg-base-200">
@@ -13,10 +15,9 @@ export default async function LpnPutAwayPage() {
           LPN Put Away
         </h1>
         <p className="text-base-content/70 mb-6">
-          Upload the LPN report, choose a received date, and pull the Placing
-          list for put away.
+          Pull Placing LPNs by received date directly from Inventory Manager (with live WMS sync) or upload an LPN report spreadsheet.
         </p>
-        <LpnPutAwayClient />
+        <LpnPutAwayClient initialInventory={initialInventory} />
       </main>
     </div>
   );

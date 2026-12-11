@@ -3,7 +3,7 @@ import test from "node:test";
 import * as XLSX from "xlsx";
 import { inventoryRecordsEqual, parseWmsInventoryRows, parseWmsInventoryWorkbook } from "./wms-inventory-core";
 
-test("parseWmsInventoryRows extracts only the 8 tracked columns and trims padded statuses", () => {
+test("parseWmsInventoryRows extracts the tracked columns including Deliver to and trims padded statuses", () => {
   const parsed = parseWmsInventoryRows([
     {
       LPN: " dtr018371428 ",
@@ -15,7 +15,7 @@ test("parseWmsInventoryRows extracts only the 8 tracked columns and trims padded
       "Received Date": 46365,
       SKU: "1010577588",
       Description: "Sope Creek Oak Flooring",
-      "Deliver to:": "Ignored Customer",
+      "Deliver to:": "Jane Doe",
       Address: "Ignored Address",
     },
     {
@@ -38,6 +38,7 @@ test("parseWmsInventoryRows extracts only the 8 tracked columns and trims padded
     receivedDate: "2026-12-09",
     sku: "1010577588",
     description: "Sope Creek Oak Flooring",
+    customerName: "Jane Doe",
   });
 });
 

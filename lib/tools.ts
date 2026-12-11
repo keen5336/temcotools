@@ -7,7 +7,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "driver-paperwork", name: "Driver Paperwork", href: "/tools/driver-paperwork", description: "Install the bookmarklet to prepare and print driver paperwork from a route manifest." },
   { id: "mars", name: "MARS Tracking", href: "/tools/mars", description: "Import MARS spreadsheets, browse current units, run audits, and reconcile discrepancies." },
   { id: "rtv-label", name: "MARS Label Tool", href: "/tools/rtv-label", description: "Generate and print MARS return shipping labels." },
-  { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Upload an LPN report and list Placing LPNs by received date." },
+  { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Pull Placing LPNs by received date directly from Inventory Manager (with live WMS sync) or upload an LPN report." },
   { id: "inventory-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Track every reported LPN, compare Pick Wave scans, and archive completed inventory." },
   { id: "barcode-generator", name: "Barcode Generator", href: "/tools/barcode-generator", description: "Paste a list of values to generate and print a batch of barcodes." },
   { id: "scan-lists", name: "Scan Lists", href: "/tools/scan-lists", description: "Create named local scan sessions, save finished lists, and export them to CSV." },

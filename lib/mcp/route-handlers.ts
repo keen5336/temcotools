@@ -23,6 +23,7 @@ export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
   "GET /api/inventory-audit": async () => (await import("@/app/api/inventory-audit/route")).GET as unknown as ApiHandler,
   "GET /api/inventory-audit/export": async () => (await import("@/app/api/inventory-audit/export/route")).GET as unknown as ApiHandler,
   "GET /api/label-config": async () => (await import("@/app/api/label-config/route")).GET as unknown as ApiHandler,
+  "GET /api/lpn-put-away": async () => (await import("@/app/api/lpn-put-away/route")).GET as unknown as ApiHandler,
   "GET /api/management/label-config": async () => (await import("@/app/api/management/label-config/route")).GET as unknown as ApiHandler,
   "GET /api/manifests": async () => (await import("@/app/api/manifests/route")).GET as unknown as ApiHandler,
   "GET /api/manifests/[id]": async () => (await import("@/app/api/manifests/[id]/route")).GET as unknown as ApiHandler,

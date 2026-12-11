@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
+import { isSameWarehouseDay, warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import {
   inventoryRecordsEqual,
   parseWmsInventoryWorkbook,
@@ -67,6 +68,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
       receivedDate: true,
       sku: true,
       description: true,
+      customerName: true,
     },
   });
 
@@ -100,6 +102,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
         receivedDate: item.receivedDate,
         sku: item.sku,
         description: item.description,
+        customerName: item.customerName ?? "",
         firstSeenAt: now,
         lastSeenAt: now,
       })),
@@ -111,11 +114,11 @@ export async function syncWmsInventoryFromWorkbook(options: {
     const chunk = toUpdate.slice(i, i + UPDATE_CHUNK);
     const values = chunk.map(
       (item) =>
-        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${now}, ${now})`,
+        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now})`,
     );
     await prisma.$executeRaw(
       Prisma.sql`
-        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "lastSeenAt", "updatedAt")
+        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "customerName", "lastSeenAt", "updatedAt")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("lpn") DO UPDATE SET
           "status" = EXCLUDED."status",
@@ -125,6 +128,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
           "receivedDate" = EXCLUDED."receivedDate",
           "sku" = EXCLUDED."sku",
           "description" = EXCLUDED."description",
+          "customerName" = EXCLUDED."customerName",
           "lastSeenAt" = EXCLUDED."lastSeenAt",
           "updatedAt" = EXCLUDED."updatedAt"
       `,
@@ -253,6 +257,7 @@ export async function queryWmsInventory(params: {
       { sku: { contains: search, mode: "insensitive" } },
       { vendor: { contains: search, mode: "insensitive" } },
       { description: { contains: search, mode: "insensitive" } },
+      { customerName: { contains: search, mode: "insensitive" } },
     ];
   }
 
@@ -311,6 +316,7 @@ export async function queryWmsInventory(params: {
       receivedDate: row.receivedDate,
       sku: row.sku,
       description: row.description,
+      customerName: row.customerName,
       firstSeenAt: row.firstSeenAt.toISOString(),
       lastSeenAt: row.lastSeenAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -326,5 +332,99 @@ export async function queryWmsInventory(params: {
     vendors: vendorGroups.map((v) => v.vendor).filter(Boolean),
     latestSync: recentSyncs[0] ?? null,
     recentSyncs,
+  };
+}
+
+export type LpnPutAwayInventoryRow = {
+  lpn: string;
+  vendor: string;
+  customerName: string;
+  orderNumber: string;
+  description: string;
+  receivedDate: string;
+  sku: string;
+};
+
+export type LpnPutAwayInventoryData = {
+  selectedDate: string;
+  todayWarehouseDate: string;
+  rows: LpnPutAwayInventoryRow[];
+  totalPlacingCount: number;
+  availableDates: { date: string; count: number }[];
+  latestSync: (WmsInventorySyncSummary & { isFreshToday: boolean }) | null;
+};
+
+export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnPutAwayInventoryData> {
+  const now = new Date();
+  const todayWarehouseDate = warehouseCalendarDay(now);
+  const cleaned = (rawDate ?? "").trim();
+  const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(cleaned) ? cleaned : todayWarehouseDate;
+
+  const placingWhere: Prisma.WmsInventoryItemWhereInput = {
+    status: { equals: "Placing", mode: "insensitive" },
+  };
+
+  const [rows, dateGroups, latestSyncRow] = await Promise.all([
+    prisma.wmsInventoryItem.findMany({
+      where: {
+        ...placingWhere,
+        receivedDate: selectedDate,
+      },
+      orderBy: [{ vendor: "asc" }, { lpn: "asc" }],
+      select: {
+        lpn: true,
+        vendor: true,
+        customerName: true,
+        orderNumber: true,
+        description: true,
+        receivedDate: true,
+        sku: true,
+      },
+    }),
+    prisma.wmsInventoryItem.groupBy({
+      by: ["receivedDate"],
+      where: placingWhere,
+      _count: { _all: true },
+      orderBy: { receivedDate: "desc" },
+    }),
+    prisma.wmsInventorySync.findFirst({
+      orderBy: { createdAt: "desc" },
+      include: { syncedByUser: { select: { displayName: true } } },
+    }),
+  ]);
+
+  let totalPlacingCount = 0;
+  const availableDates: { date: string; count: number }[] = [];
+  for (const g of dateGroups) {
+    totalPlacingCount += g._count._all;
+    if (g.receivedDate) {
+      availableDates.push({ date: g.receivedDate, count: g._count._all });
+    }
+  }
+
+  return {
+    selectedDate,
+    todayWarehouseDate,
+    rows,
+    totalPlacingCount,
+    availableDates,
+    latestSync: latestSyncRow
+      ? {
+          id: latestSyncRow.id,
+          source: latestSyncRow.source,
+          filename: latestSyncRow.filename,
+          totalRows: latestSyncRow.totalRows,
+          uniqueLpns: latestSyncRow.uniqueLpns,
+          insertedCount: latestSyncRow.insertedCount,
+          updatedCount: latestSyncRow.updatedCount,
+          unchangedCount: latestSyncRow.unchangedCount,
+          duplicateCount: latestSyncRow.duplicateCount,
+          skippedBlankCount: latestSyncRow.skippedBlankCount,
+          durationMs: latestSyncRow.durationMs,
+          syncedBy: latestSyncRow.syncedByUser?.displayName ?? null,
+          createdAt: latestSyncRow.createdAt.toISOString(),
+          isFreshToday: isSameWarehouseDay(latestSyncRow.createdAt, now),
+        }
+      : null,
   };
 }

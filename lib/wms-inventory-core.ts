@@ -17,6 +17,7 @@ export type WmsInventoryRecord = {
   receivedDate: string;
   sku: string;
   description: string;
+  customerName?: string;
 };
 
 export type ParsedWmsInventoryReport = {
@@ -48,6 +49,7 @@ const COLUMN_ALIASES = {
   receivedDate: ["receiveddate", "recvdate", "received"],
   sku: ["sku", "partnumber", "partno"],
   description: ["description", "partdescription", "desc"],
+  customerName: ["deliverto", "customername", "customer", "consignee"],
 } as const;
 
 function resolveColumns(sampleRow: Record<string, unknown>) {
@@ -72,6 +74,7 @@ function resolveColumns(sampleRow: Record<string, unknown>) {
     receivedDate: pick(COLUMN_ALIASES.receivedDate),
     sku: pick(COLUMN_ALIASES.sku),
     description: pick(COLUMN_ALIASES.description),
+    customerName: pick(COLUMN_ALIASES.customerName),
   };
   if (!cols.lpn || !cols.status) {
     throw new WmsInventoryValidationError(
@@ -105,6 +108,7 @@ export function parseWmsInventoryRows(rows: Record<string, unknown>[]): ParsedWm
       receivedDate: cols.receivedDate ? lpnInputDate(row[cols.receivedDate]) : "",
       sku: cols.sku ? cleanCell(row[cols.sku]) : "",
       description: cols.description ? cleanCell(row[cols.description]) : "",
+      customerName: cols.customerName ? cleanCell(row[cols.customerName]) : "",
     };
 
     const existing = byLpn.get(lpn);
@@ -121,6 +125,7 @@ export function parseWmsInventoryRows(rows: Record<string, unknown>[]): ParsedWm
         receivedDate: next.receivedDate || existing.receivedDate,
         sku: next.sku || existing.sku,
         description: next.description || existing.description,
+        customerName: next.customerName || existing.customerName || "",
       });
     } else {
       byLpn.set(lpn, next);
@@ -166,6 +171,7 @@ export function inventoryRecordsEqual(a: WmsInventoryRecord, b: WmsInventoryReco
     a.vendor === b.vendor &&
     a.receivedDate === b.receivedDate &&
     a.sku === b.sku &&
-    a.description === b.description
+    a.description === b.description &&
+    (a.customerName ?? "") === (b.customerName ?? "")
   );
 }
