@@ -31,6 +31,7 @@ export default function StagingLanesApplyClient({
   const [date, setDate] = useState(initialDate);
   const [step, setStep] = useState(0);
   const [manifest, setManifest] = useState<Manifest | undefined>();
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -45,6 +46,7 @@ export default function StagingLanesApplyClient({
 
   function changeDate() {
     setStep(0);
+    setTutorialOpen(false);
     setManifest(undefined);
     setPlan(null);
     setError("");
@@ -176,15 +178,29 @@ export default function StagingLanesApplyClient({
               </form>
             ) : (
               <>
-                {manifest?.fresh && <p className="tf-notice tf-good">✓ Manifest loaded today · Revision {plan?.manifest.revision ?? manifest.revision} · {plan?.manifest.routeCount ?? manifest.routeCount} routes</p>}
+                {manifest?.fresh && (
+                  <div className="tf-notice tf-good tf-row sl-between">
+                    <span>✓ Manifest loaded today · Revision {plan?.manifest.revision ?? manifest.revision} · {plan?.manifest.routeCount ?? manifest.routeCount} routes</span>
+                    <button
+                      type="button"
+                      aria-expanded={tutorialOpen}
+                      aria-controls={tutorialOpen ? "manifest-tutorial" : undefined}
+                      onClick={() => setTutorialOpen(open => !open)}
+                    >
+                      {tutorialOpen ? "Hide tutorial" : "View tutorial"}
+                    </button>
+                  </div>
+                )}
                 {busy && <p className="tf-notice" role="status">{busy}</p>}
                 {error && <p role="alert" className="tf-notice tf-error">{error}</p>}
-                {step === 1 && manifest !== undefined && !manifest?.fresh && <>
+                {step === 1 && manifest !== undefined && !manifest?.fresh && (
                   <p className="tf-notice" role="status">{manifest
                     ? "This manifest was last loaded on " + new Date(manifest.loadedAt).toLocaleDateString("en-US", {timeZone:"America/Chicago"}) + ". Load it again today."
                     : "No manifest has been loaded for this dispatch date."}</p>
-                  <ManifestGuide date={date}/>
-                </>}
+                )}
+                {manifest !== undefined && (!manifest?.fresh || tutorialOpen) && (
+                  <div id="manifest-tutorial"><ManifestGuide date={date}/></div>
+                )}
                 {!busy && !plan && <div><button className="tf-primary" onClick={check}>Check again</button></div>}
                 {plan && <>
                   {plan.plan.warnings.length > 0 && <div className="tf-notice" role="alert"><strong>Resolve these issues before approval</strong>
