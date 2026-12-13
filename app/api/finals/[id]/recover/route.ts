@@ -4,7 +4,7 @@ import { getSession } from "@/lib/auth";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { FinalsError } from "@/lib/finals";
-import { approveMissingLabels, recoveryRequest, reviewMissingLabels } from "@/lib/finals-recovery";
+import { approveMissingLabels, recoveryRequest, reviewMissingOrder } from "@/lib/finals-recovery";
 import { lookupOrderLabels } from "@/lib/wms-order-inquiry";
 
 export const runtime = "nodejs";
@@ -19,24 +19,26 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
   if (!parsed.success) return fail("Choose a missing line and valid labels.", 400);
   const input = parsed.data;
   try {
-    if (input.action === "approve") {
-      const result = await approveMissingLabels(id, session.userId, input);
+    if (input.action === "approve" || input.action === "approveBatch") {
+      const result = await approveMissingLabels(id, session.userId, input.action === "approve" ? input : input.selections);
       return NextResponse.json({ ok: true, result });
     }
     if (!session.apiRelaySessionId) return fail("Connect WMS to look up this order.", 409);
     const owner = { userId: session.userId, sessionId: session.apiRelaySessionId };
     const status = await getRelayStatus(owner);
     const connection = status.connections.find(c => c.id === input.connectionId && c.ready && c.relayId === "wms");
-    if (!connection) return fail("Reconnect the WMS tab and try again.", 409);
-    const review = await reviewMissingLabels(id, input.manifestItemId, session.userId, (order, sku) =>
-      lookupOrderLabels((op, params) => requestViaRelay(owner, connection.id, op, params), order, sku));
-    return NextResponse.json({ ok: true, review });
+    if (!connection) return fail("Reconnect the WMS tab and try again.", 503);
+    const reviews = await reviewMissingOrder(id, input.manifestItemId, session.userId, (order, skus) =>
+      lookupOrderLabels((op, params) => requestViaRelay(owner, connection.id, op, params), order, skus),
+      input.action === "lookupOrder" ? input.amendments : undefined);
+    return NextResponse.json(input.action === "lookupOrder" ? { ok: true, reviews } : { ok: true, review: reviews[0] });
   } catch (error) {
+    if (error instanceof FinalsError && input.action === "lookupOrder") return fail(error.message, 412);
     if (error instanceof FinalsError || error instanceof RelayError) return fail(error.message, error.status);
     if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2025", "P2034"].includes(error.code)) {
       return fail("Inventory or the Final changed. Refresh the board and check the line again.", 409);
     }
-    return fail(input.action === "lookup" ? "Order Inquiry failed. Check WMS and try again." :
+    return fail(input.action === "lookup" || input.action === "lookupOrder" ? "Order Inquiry failed. Check WMS and try again." :
       "Could not confirm the amendment. Refresh the board before trying again.", 500);
   }
 }

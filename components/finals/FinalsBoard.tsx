@@ -8,6 +8,7 @@ import type { FinalsBoardData } from "@/lib/finals-board-data";
 import { computePercent, UNASSIGNED_LANE } from "@/lib/finals-core";
 import { centralTime, UpdateInventory, useFinalsInventory } from "./FinalsInventory";
 import { RecoverLabels } from "./RecoverLabels";
+import { BulkRecoverLabels } from "./BulkRecoverLabels";
 import "./finals-board.css";
 
 type Route = FinalsBoardData["routes"][number];
@@ -184,7 +185,11 @@ export default function FinalsBoard({ initial }: { initial: FinalsBoardData }) {
     </section>
     {missing > 0 && <div className="tf-notice tf-row sl-between">
       <span><strong>{missing} manifest {missing === 1 ? "line needs" : "lines need"} LPNs.</strong> Scan totals include matched labels only.</span>
-      <button className="tf-small" onClick={() => { setFilter("Missing LPNs"); setSearch(""); }}>Show missing lines</button>
+      <div className="tf-row">
+        <button className="tf-small" onClick={() => { setFilter("Missing LPNs"); setSearch(""); }}>Show missing lines</button>
+        {!board.archived && <BulkRecoverLabels board={board} connectionId={stock.connection?.id}
+          disabled={stock.syncing} saved={message => { setRecovered(message); void refresh(); }}/>}
+      </div>
     </div>}
     <section className="fb-panel">
       <div className="tf-row sl-between fb-tools">

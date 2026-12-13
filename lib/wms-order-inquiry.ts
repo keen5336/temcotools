@@ -32,10 +32,10 @@ type Inquiry = (operation: string, params: Record<string, string>) => Promise<un
 
 // One search and at most one detail request. GetOrders can omit OrderNumber,
 // so the detail must independently identify the exact order, CDN and SKU.
-export async function lookupOrderLabels(call: Inquiry, order: string, sku: string) {
+export async function lookupOrderLabels(call: Inquiry, order: string, sku: string | string[]) {
   const searchByValue = order.trim().toUpperCase();
-  const part = sku.trim().toUpperCase();
-  if (!searchByValue || !part) throw new RelayError("The manifest line needs an order number and SKU.");
+  const parts = new Set((Array.isArray(sku) ? sku : [sku]).map(s => s.trim().toUpperCase()).filter(Boolean));
+  if (!searchByValue || !parts.size) throw new RelayError("The manifest line needs an order number and SKU.");
   // The locked manifest determines what belongs in this Final. Include closed
   // dispatches too. Order/line status and holds are never eligibility tests.
   const search = orders.safeParse(await readData(call("order_inquiry_get_orders", { searchByValue, showClosedCdns: "true" })));
@@ -54,8 +54,11 @@ export async function lookupOrderLabels(call: Inquiry, order: string, sku: strin
   const candidates = new Map<string, InquiryCandidate>();
   for (const row of result.data) {
     const label = labelSchema.safeParse(row.LPN);
-    if (!label.success || row.OrderNumber.toUpperCase() !== searchByValue || row.SKU.toUpperCase() !== part ||
+    const part = row.SKU.toUpperCase();
+    if (!label.success || row.OrderNumber.toUpperCase() !== searchByValue || !parts.has(part) ||
         row.Pocds_Uid !== match.Pocds_Uid || row.CDN !== match.CDN || row.Location !== match.Location) continue;
+    const previous = candidates.get(label.data);
+    if (previous && previous.sku !== part) throw new RelayError("WMS lists one LPN under multiple SKUs. Check this order individually.", 409);
     candidates.set(label.data, {
       lpn: label.data, orderNumber: searchByValue, sku: part, status: row.Status || "Status unavailable",
       description: row.PartDescription, vendor: "", trackingNumber: row.TrackingNumber,

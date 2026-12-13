@@ -141,3 +141,77 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     await prisma.$disconnect();
   }
 });
+
+test("bulk lookup shares WMS calls per order and applies reviewed lines as one atomic amendment", { skip: !database }, async () => {
+  const target = new URL(database!);
+  assert.deepEqual([target.hostname, target.port, target.pathname], ["127.0.0.1", "55476", "/finals_qa"]);
+  process.env.DATABASE_URL = database;
+  const { prisma } = await import("./db");
+  const { saveManifestSnapshot } = await import("./manifests");
+  const { createFinalsReport, getFinalsReportDetail, scanFinalsReport } = await import("./finals");
+  const { getFinalsBoard } = await import("./finals-board-data");
+  const { approveMissingLabels, reviewMissingOrder, recoveryRequest } = await import("./finals-recovery");
+  const userId = "fixture-bulk", dispatchDate = "2026-12-23";
+  const orderA = "BULK-WK1", orderB = "BULK-WK2";
+  const label = (sku: string) => "BULK-LPN-" + sku;
+  const recover = (id: string, line: string, calls: string[], amendments = 0) =>
+    reviewMissingOrder(id, line, userId, (number, skus) => lookupOrderLabels((op, params) => {
+      calls.push(op);
+      assert.equal(params.searchByValue, number);
+      if (op.endsWith("_orders")) return reply({ Orders: [dispatch] });
+      return reply(["A", "B", "C", "UNRELATED"].map(SKU => ({
+        ...detail, OrderNumber: number, SKU, LPN: label(SKU), IsOpen: false, OrderLineStatus: "Cancelled",
+      })));
+    }, number, skus), amendments);
+  try {
+    await prisma.user.create({ data: { id: userId, username: userId, displayName: "Bulk", pinHash: "synthetic-unused" } });
+    await saveManifestSnapshot({ manifestDate: dispatchDate, routes: [orderA, orderB].map((customerOrderNumber, i) => ({
+      routeCode: "SH0" + (i + 1), stops: [{ stopNumber: 1, customerOrderNumber, stopType: "Delivery",
+        items: (i ? ["BASE2", "C"] : ["BASE1", "A", "B", "MISSING"]).map(sku => ({ sku })) }],
+    })) }, userId);
+    await prisma.wmsInventorySync.create({ data: { source: "fixture", filename: "bulk.xlsx", syncedByUserId: userId,
+      totalRows: 2, uniqueLpns: 2, insertedCount: 2, updatedCount: 0, unchangedCount: 0, duplicateCount: 0, skippedBlankCount: 0, durationMs: 1 } });
+    await prisma.wmsInventoryItem.createMany({ data: [orderA, orderB].map((orderNumber, i) => ({
+      lpn: label("BASE" + (i + 1)), sku: "BASE" + (i + 1), orderNumber, description: "", vendor: "",
+      trackingNumber: "", status: "Staged", receivedDate: "",
+    })) });
+    const { report } = await createFinalsReport({ userId, dispatchDate });
+    const id = report.id;
+    await scanFinalsReport({ id, userId, scannedValue: label("BASE1") });
+    const lines = (await getFinalsBoard(id))!.routes.flatMap(r => r.lines.filter(l => !l.item));
+    const calls: string[] = [];
+    const a = await recover(id, lines.find(l => l.order === orderA)!.manifestItemId!, calls);
+    assert.deepEqual(calls, ["order_inquiry_get_orders", "order_inquiry_get_order_details"]);
+    assert.deepEqual(a.map(r => r.candidates.map(c => c.lpn)), [[label("A")], [label("B")], []]);
+    const b = await recover(id, lines.find(l => l.order === orderB)!.manifestItemId!, calls);
+    assert.equal(calls.length, 4);
+    const selections = [...a, ...b].filter(r => r.reviewId).map(r => ({
+      reviewId: r.reviewId!, lane: r.lanes[0], lpns: r.candidates.map(c => c.lpn),
+    }));
+    assert.equal(selections.length, 3);
+    assert.ok(recoveryRequest.safeParse({ action: "approveBatch", selections }).success);
+    await assert.rejects(approveMissingLabels(id, userId, [selections[0], selections[0]]), /review/);
+    await assert.rejects(approveMissingLabels(id, userId, [selections[0], { ...selections[1], lpns: [label("A")] }]), /review/);
+    assert.equal((await getFinalsReportDetail(id))!.amendmentCount, 0);
+    assert.equal(await prisma.wmsInventoryItem.count({ where: { lpn: label("A") } }), 0);
+    const saved = await approveMissingLabels(id, userId, selections);
+    assert.equal(saved.added, 3);
+    const after = (await getFinalsReportDetail(id))!;
+    assert.equal(after.amendmentCount, 1);
+    assert.equal(after.amendments[0].addedCount, 3);
+    assert.equal(after.skippedNoLpnCount, 1);
+    assert.equal(after.summary.scannedCount, 1);
+    assert.equal(await prisma.wmsInventoryItem.count({ where: { reportPending: true, orderNumber: { in: [orderA, orderB] } } }), 3);
+    await assert.rejects(approveMissingLabels(id, userId, selections), /review/);
+    await assert.rejects(recover(id, lines.find(l => l.manifestSku === "MISSING")!.manifestItemId!, calls), /review/);
+    assert.equal(calls.length, 4);
+  } finally {
+    await prisma.finalsLpnReview.deleteMany({ where: { userId } });
+    await prisma.finalsReport.deleteMany({ where: { createdByUserId: userId } });
+    await prisma.routeManifestSnapshot.deleteMany({ where: { createdByUserId: userId } });
+    await prisma.wmsInventorySync.deleteMany({ where: { syncedByUserId: userId } });
+    await prisma.wmsInventoryItem.deleteMany({ where: { orderNumber: { in: [orderA, orderB] } } });
+    await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.$disconnect();
+  }
+});
