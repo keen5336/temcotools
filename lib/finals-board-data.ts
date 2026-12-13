@@ -10,7 +10,7 @@ export async function getFinalsBoard(id: string) {
       id: true, dispatchDate: true, title: true, archivedAt: true, manifestRevision: true, amendmentCount: true,
       manifestSnapshot: { select: { items: {
         where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" },
-        select: { routeCode: true, driverName: true, stopNumber: true, customerOrderNumber: true, dwoNumber: true,
+        select: { id: true, routeCode: true, driverName: true, stopNumber: true, customerOrderNumber: true, dwoNumber: true,
           clientName: true, sku: true, description: true, qty: true, isServiceOrAccessory: true },
       } } },
       items: { where: { removedInAmendment: null }, orderBy: { lpn: "asc" }, select: {
@@ -25,7 +25,7 @@ export async function getFinalsBoard(id: string) {
     prisma.wmsInventoryItem.findMany({
       where: { orderNumber: { in: orders, mode: "insensitive" } },
       orderBy: [{ receivedDate: "desc" }, { lpn: "asc" }],
-      select: { lpn: true, orderNumber: true, sku: true, status: true },
+      select: { lpn: true, orderNumber: true, sku: true, status: true, reportPending: true },
     }),
     prisma.wmsInventorySync.findFirst({ orderBy: { createdAt: "desc" }, select: { createdAt: true } }),
     prisma.routeManifestSnapshot.findFirst({ where: { manifestDate: report.dispatchDate }, orderBy: { revision: "desc" }, select: { revision: true } }),

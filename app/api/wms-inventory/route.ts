@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
       status: sp.get("status") || "",
       vendor: sp.get("vendor") || "",
       hideDelivered,
+      pendingOnly: sp.get("pendingOnly") === "true",
       page: Number.isFinite(page) ? page : 1,
       pageSize: Number.isFinite(pageSize) ? pageSize : 100,
     });

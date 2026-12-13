@@ -647,6 +647,9 @@ model RouteManifestItem {
 
 model WmsInventoryItem {
   lpn            String   @id
+  // Preserve the original addition even after the report supplies the current values.
+  supplement     Json?
+  reportPending  Boolean  @default(false)
   status         String
   orderNumber    String
   trackingNumber String
@@ -665,6 +668,19 @@ model WmsInventoryItem {
   @@index([orderNumber, sku])
   @@index([vendor])
   @@index([receivedDate])
+}
+
+// Short-lived server-side choices. An approval only supplies LPNs from this review.
+model FinalsLpnReview {
+  id              String   @id @default(cuid())
+  reportId        String
+  manifestItemId  String
+  amendmentCount  Int
+  userId          String
+  candidates      Json
+  expiresAt       DateTime
+
+  @@index([expiresAt])
 }
 
 model WmsInventorySync {

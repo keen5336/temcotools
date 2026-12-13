@@ -29,6 +29,7 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [vendorFilter, setVendorFilter] = useState("ALL");
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [hideDelivered, setHideDelivered] = useState(true);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -93,6 +94,7 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
           search,
           status: statusFilter,
           vendor: vendorFilter,
+          pendingOnly: String(pendingOnly),
           hideDelivered: hideDelivered ? "true" : "false",
           page: String(targetPage),
           pageSize: "100",
@@ -107,7 +109,7 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
         setLoading(false);
       }
     },
-    [hideDelivered, page, search, statusFilter, vendorFilter],
+    [hideDelivered, pendingOnly, page, search, statusFilter, vendorFilter],
   );
 
   useEffect(() => {
@@ -338,6 +340,11 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
               />
               <span className="label-text text-sm">Hide Delivered</span>
             </label>
+            <label className="label cursor-pointer gap-2 py-1">
+              <input type="checkbox" className="checkbox checkbox-sm checkbox-primary" checked={pendingOnly}
+                onChange={e => { setPendingOnly(e.target.checked); setPage(1); }}/>
+              <span className="label-text text-sm">Awaiting LPN report</span>
+            </label>
 
             <button
               type="button"
@@ -366,7 +373,13 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
               <tbody>
                 {board.items.map((row) => (
                   <tr key={row.lpn}>
-                    <td className="font-mono font-semibold whitespace-nowrap">{row.lpn}</td>
+                    <td className="whitespace-nowrap">
+                      <strong className="font-mono">{row.lpn}</strong>
+                      {row.supplement && <div className={row.supplement.conflict ? "text-error" : "text-base-content/70"}>
+                        {row.supplement.source} · {row.supplement.pending ? "Awaiting report" : row.supplement.conflict
+                          ? "Report differs from " + row.supplement.order + " / " + row.supplement.sku : "In report"}
+                      </div>}
+                    </td>
                     <td className="whitespace-nowrap">
                       <span
                         className={`badge badge-xs ${

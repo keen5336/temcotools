@@ -150,16 +150,7 @@ export function compareLanes(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true });
 }
 
-function statusPriority(status: string): number {
-  const s = status.trim().toLowerCase();
-  if (s === "delivered") return 2;
-  if (s === "p retrning" || s === "returning") return 1;
-  return 0;
-}
-
 function compareInventoryCandidates(a: WmsInventoryRecord, b: WmsInventoryRecord): number {
-  const p = statusPriority(a.status) - statusPriority(b.status);
-  if (p !== 0) return p;
   if (a.receivedDate !== b.receivedDate) return b.receivedDate.localeCompare(a.receivedDate);
   return a.lpn.localeCompare(b.lpn);
 }
@@ -175,7 +166,6 @@ export function matchFinalsLines<T extends { orderNumber: string; sku: string; l
   lines: readonly FinalsManifestSourceItem[],
   candidates: readonly T[],
   eligible: (line: FinalsManifestSourceItem, row: T) => boolean,
-  select: (matches: T[]) => T[],
 ) {
   const byOrder = new Map<string, T[]>();
   const used = new Set<string>();
@@ -199,7 +189,7 @@ export function matchFinalsLines<T extends { orderNumber: string; sku: string; l
         if (pass === "model") return sku === description.split(/\s+/)[0];
         return sku.length >= 4 && description.includes(sku);
       });
-      for (const row of select(matches)) {
+      for (const row of matches) {
         const key = row.lpn.trim().toUpperCase();
         if (used.has(key)) continue;
         used.add(key);
@@ -218,10 +208,8 @@ export function buildFinalsItemsFromManifest(options: {
 }): BuiltFinalsResult {
   const { manifestItems, inventoryRows, laneByRoute } = options;
 
-  const links = matchFinalsLines(manifestItems, [...inventoryRows].sort(compareInventoryCandidates), () => true, matches => {
-    const active = matches.filter(row => statusPriority(row.status) === 0);
-    return active.length ? active : matches;
-  });
+  // WMS status is informational. Match all physical lines in the manifest.
+  const links = matchFinalsLines(manifestItems, [...inventoryRows].sort(compareInventoryCandidates), () => true);
 
   let skippedServiceCount = 0;
   let skippedNoLpnCount = 0;
@@ -235,7 +223,7 @@ export function buildFinalsItemsFromManifest(options: {
     }
 
     const chosen = links[index];
-    if (chosen.length === 0) {
+    if (chosen.length < m.qty) {
       skippedNoLpnCount++;
       if (unmatchedSamples.length < 30) {
         unmatchedSamples.push({
@@ -245,7 +233,6 @@ export function buildFinalsItemsFromManifest(options: {
           description: m.description,
         });
       }
-      continue;
     }
 
     const routeUp = m.routeCode.trim().toUpperCase();

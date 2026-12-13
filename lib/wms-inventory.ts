@@ -14,7 +14,6 @@ import {
 export { WmsInventoryValidationError, parseWmsInventoryWorkbook };
 export type { WmsInventoryRecord };
 
-const INSERT_CHUNK = 2500;
 const UPDATE_CHUNK = 1000;
 
 export type WmsInventorySyncSummary = {
@@ -33,8 +32,25 @@ export type WmsInventorySyncSummary = {
   createdAt: string;
 };
 
+export function inventorySupplement(row: {
+  supplement: Prisma.JsonValue; reportPending: boolean; orderNumber: string; sku: string;
+}) {
+  const original = row.supplement;
+  if (!original || typeof original !== "object" || Array.isArray(original) || original.source !== "order_inquiry") return null;
+  const conflict = !row.reportPending && (row.orderNumber.trim().toUpperCase() !== original.orderNumber ||
+    row.sku.trim().toUpperCase() !== original.sku);
+  return {
+    source: "Order Inquiry",
+    pending: row.reportPending, conflict,
+    order: String(original.orderNumber), sku: String(original.sku),
+  };
+}
+
 export type WmsInventoryBoard = {
-  items: (WmsInventoryRecord & { firstSeenAt: string; lastSeenAt: string; updatedAt: string })[];
+  items: (WmsInventoryRecord & {
+    supplement: ReturnType<typeof inventorySupplement>;
+    firstSeenAt: string; lastSeenAt: string; updatedAt: string;
+  })[];
   total: number;
   page: number;
   pageSize: number;
@@ -61,6 +77,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
   const existingRows = await prisma.wmsInventoryItem.findMany({
     select: {
       lpn: true,
+      reportPending: true,
       status: true,
       orderNumber: true,
       trackingNumber: true,
@@ -72,7 +89,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
     },
   });
 
-  const existingByLpn = new Map<string, WmsInventoryRecord>();
+  const existingByLpn = new Map<string, (typeof existingRows)[number]>();
   for (const row of existingRows) existingByLpn.set(row.lpn, row);
 
   const toInsert: WmsInventoryRecord[] = [];
@@ -83,44 +100,28 @@ export async function syncWmsInventoryFromWorkbook(options: {
     const prev = existingByLpn.get(item.lpn);
     if (!prev) {
       toInsert.push(item);
-    } else if (!inventoryRecordsEqual(prev, item)) {
+    } else if (prev.reportPending || !inventoryRecordsEqual(prev, item)) {
       toUpdate.push(item);
     } else {
       unchangedCount++;
     }
   }
 
-  for (let i = 0; i < toInsert.length; i += INSERT_CHUNK) {
-    const chunk = toInsert.slice(i, i + INSERT_CHUNK);
-    await prisma.wmsInventoryItem.createMany({
-      data: chunk.map((item) => ({
-        lpn: item.lpn,
-        status: item.status,
-        orderNumber: item.orderNumber,
-        trackingNumber: item.trackingNumber,
-        vendor: item.vendor,
-        receivedDate: item.receivedDate,
-        sku: item.sku,
-        description: item.description,
-        customerName: item.customerName ?? "",
-        firstSeenAt: now,
-        lastSeenAt: now,
-      })),
-      skipDuplicates: true,
-    });
-  }
-
-  for (let i = 0; i < toUpdate.length; i += UPDATE_CHUNK) {
-    const chunk = toUpdate.slice(i, i + UPDATE_CHUNK);
+  // A label can be added while a report is importing. Upsert new rows too so
+  // the report wins that race without discarding the original supplement.
+  const changes = [...toInsert, ...toUpdate];
+  for (let i = 0; i < changes.length; i += UPDATE_CHUNK) {
+    const chunk = changes.slice(i, i + UPDATE_CHUNK);
     const values = chunk.map(
       (item) =>
-        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now})`,
+        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now}, ${now})`,
     );
     await prisma.$executeRaw(
       Prisma.sql`
-        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "customerName", "lastSeenAt", "updatedAt")
+        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "customerName", "firstSeenAt", "lastSeenAt", "updatedAt")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("lpn") DO UPDATE SET
+          "reportPending" = false,
           "status" = EXCLUDED."status",
           "orderNumber" = EXCLUDED."orderNumber",
           "trackingNumber" = EXCLUDED."trackingNumber",
@@ -230,6 +231,7 @@ export async function queryWmsInventory(params: {
   status?: string;
   vendor?: string;
   hideDelivered?: boolean;
+  pendingOnly?: boolean;
   page?: number;
   pageSize?: number;
 }): Promise<WmsInventoryBoard> {
@@ -241,6 +243,7 @@ export async function queryWmsInventory(params: {
   const hideDelivered = params.hideDelivered ?? true;
 
   const where: Prisma.WmsInventoryItemWhereInput = {};
+  if (params.pendingOnly) where.reportPending = true;
   if (statusFilter && statusFilter !== "ALL") {
     where.status = statusFilter;
   } else if (hideDelivered) {
@@ -317,6 +320,7 @@ export async function queryWmsInventory(params: {
       sku: row.sku,
       description: row.description,
       customerName: row.customerName,
+      supplement: inventorySupplement(row),
       firstSeenAt: row.firstSeenAt.toISOString(),
       lastSeenAt: row.lastSeenAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),

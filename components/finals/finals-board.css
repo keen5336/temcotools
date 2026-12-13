@@ -59,3 +59,13 @@
   .temco-flow .fb-inventory {width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between}
   .temco-flow .fb-inventory .tf-muted {max-width:54%;font-size:12px}
 }
+.temco-flow .fb-detail td .fb-warning {padding:2px 6px;border-radius:4px;width:fit-content;margin:3px 0}
+.temco-flow .fb-recover {width:min(520px,94vw);max-height:90dvh;overflow:auto;margin:auto;border:0;padding:0;border-radius:16px;color:var(--ink);background:white;box-shadow:0 18px 60px #09182f55;white-space:normal;text-align:left;font-size:15px;font-weight:400}
+.temco-flow .fb-recover::backdrop {background:#09182f99}
+.temco-flow .fb-review {padding:clamp(16px,4vw,26px);display:grid;gap:16px;overflow-wrap:anywhere}
+.temco-flow .fb-choices {display:grid;gap:8px}
+.temco-flow .fb-choices label {display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:8px;padding:12px;cursor:pointer}
+.temco-flow .fb-choices label:has(:checked) {border-color:var(--sea);background:#eefbf6}
+.temco-flow .fb-choices input {accent-color:var(--sea);width:18px;height:18px;flex:none}
+.temco-flow .fb-choices .tf-muted {display:block;font-size:13px}
+.temco-flow .fb-review select {background:white;border:1px solid #bccbd9;border-radius:8px;padding:8px}

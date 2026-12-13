@@ -136,7 +136,7 @@ export default function CreateFinal({ dates, today, tomorrow }: { dates: string[
       <p><strong>{counts.lpns} {counts.lpns === 1 ? "LPN" : "LPNs"} across {counts.routes} {counts.routes === 1 ? "route" : "routes"}</strong> matched by order and SKU or model number. Service and accessory lines skipped · {counts.services}</p>
       {(!manifest.fresh || !inventory.fresh) && <p className="tf-notice">Check these saved sources before continuing. Manifest loaded {centralTime(manifest.loadedAt)} · Inventory updated {centralTime(inventory.createdAt)}.</p>}
       {counts.missing > 0 && <>
-        <div className="tf-notice">Physical lines without an LPN · {counts.missing}. These appear on the board for review and stay out of scan totals.</div>
+        <div className="tf-notice">Lines missing LPNs · {counts.missing}. Use Look up in WMS on the Finals Board to recover labels. Only matched LPNs count toward progress.</div>
         <details>
           <summary className="cursor-pointer">Review unmatched items ({preview.unmatched.length} of {counts.missing})</summary>
           <div className="sl-scroll"><table className="sl-table">
