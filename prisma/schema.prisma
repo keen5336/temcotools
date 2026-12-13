@@ -600,6 +600,7 @@ model RouteManifestSnapshot {
   routesJson      Json
   createdByUserId String?
   createdAt       DateTime            @default(now())
+  lastLoadedAt    DateTime?
   createdByUser   User?               @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
   items           RouteManifestItem[]
   pickWaves       PickWave[]

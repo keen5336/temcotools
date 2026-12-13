@@ -241,6 +241,11 @@ export async function saveManifestSnapshot(input: unknown, createdByUserId?: str
     });
 
     if (latest && latest.contentHash === normalized.contentHash) {
+      // Confirming the same report today must not change its revision or break existing references.
+      await tx.routeManifestSnapshot.update({
+        where: { id: latest.id },
+        data: { lastLoadedAt: new Date() },
+      });
       return {
         unchanged: true,
         snapshot: toSummary(latest),

@@ -20,9 +20,13 @@ export async function POST(req: NextRequest) {
     if (!body || typeof body.dispatchDate !== "string") {
       return NextResponse.json({ ok: false, error: "dispatchDate (YYYY-MM-DD) is required." }, { status: 400 });
     }
+    if (typeof body.reviewId !== "string" || !body.reviewId) {
+      return NextResponse.json({ ok: false, error: "Preview the staging plan before approving." }, { status: 400 });
+    }
     const result = await applyStagingPlanToWms({
       owner: { userId: session.userId, sessionId: session.apiRelaySessionId },
       dispatchDate: body.dispatchDate,
+      reviewId: body.reviewId,
       connectionId: typeof body.connectionId === "string" ? body.connectionId : undefined,
     });
     return NextResponse.json({ ok: true, ...result });

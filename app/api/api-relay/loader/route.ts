@@ -25,10 +25,14 @@ export async function GET(request: NextRequest) {
     const config = { name: definition.name, relayId: definition.id, relayRevision: definition.revision, pathPrefix: definition.pathPrefix, ...(legacy ? {} : { pathname }), temcoOrigin: base.origin, wsUrl: ws.href, allowedOrigins: legacy ? definition.origins : [origin], maxConcurrent: MAX_CONCURRENT, maxResponseBytes: MAX_RESPONSE_BYTES };
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
+    const workflow = ["wms", "routeplanner"].includes(definition.id)
+      ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
+        "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
+      : "";
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;
-    return new Response(`(()=>{${protocol}\n${guard}\n${executor}\n${definition.program}\nstartTemcoSiteRelay(config);})();`, { headers });
+    return new Response(`(()=>{${protocol}\n${guard}\n${executor}\n${workflow}\n${definition.program}\nstartTemcoSiteRelay(config);})();`, { headers });
   } catch {
     // A classic script must explain a refused selection to its invoking tab.
     // No fallback payload or connection is created for an unsupported site.

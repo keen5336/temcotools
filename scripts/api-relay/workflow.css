@@ -1,0 +1,62 @@
+/* Shared by the bookmarklet shadow root and the signed-in Temco window. */
+dialog.temco-flow {
+  width: 96vw; height: 94dvh; max-width: none; max-height: none; margin: auto;
+  padding: 0; border: 0; border-radius: 16px; box-shadow: 0 26px 100px #05122355;
+}
+dialog.temco-flow::backdrop { background: #09182fc2; }
+.temco-flow {
+  --ink:#142941; --sub:#53667b; --line:#d8e1e9; --sea:#006956; --paper:#f4f7fa;
+  background:var(--paper); color:var(--ink); color-scheme:light;
+  font: 15px/1.5 system-ui, sans-serif; text-align:left;
+}
+.temco-flow *, .temco-flow *::before, .temco-flow *::after { box-sizing:border-box }
+.temco-flow [hidden] {display:none !important}
+.temco-flow :is(h1,h2,h3,p) {margin:0}
+.temco-flow h1 {font-size:clamp(21px,2.5vw,30px);font-weight:730;letter-spacing:-.03em;line-height:1.2}
+.temco-flow h2 {font-size:19px;line-height:1.35;font-weight:700}
+.temco-flow button, .temco-flow input, .temco-flow .tf-link {
+  cursor:pointer; border:1px solid #bccbd9; padding:9px 15px; font:inherit; font-weight:620;
+  background:#fff; color:var(--ink); border-radius:8px; text-decoration:none; text-align:center;
+}
+.temco-flow button:disabled {opacity:.55; cursor:wait}
+.temco-flow :is(button,a,input):focus-visible {outline:3px solid #27a7f2;outline-offset:2px}
+.temco-flow :is(button,a):hover {filter:brightness(.95)}
+.temco-flow button.tf-primary {color:white;background:var(--sea);border-color:var(--sea)}
+.temco-flow .tf-shell {height:100%;display:grid;grid-template-columns:224px minmax(0,1fr)}
+.temco-flow .tf-sidebar {display:flex;flex-direction:column;gap:6px;background:#112840;padding:25px 14px;color:white;overflow:auto}
+.temco-flow .tf-logo {display:flex;align-items:center;gap:10px;font-size:17px;font-weight:700;padding:0 10px 22px}
+.temco-flow .tf-logo::before {content:"";width:24px;height:24px;background:repeating-linear-gradient(90deg,#61e2be 0 5px,transparent 5px 9px);transform:skew(-14deg)}
+.temco-flow .tf-caption {font-size:11px;font-weight:760;letter-spacing:.12em;text-transform:uppercase;color:var(--sub)}
+.temco-flow .tf-sidebar .tf-caption {color:#a1b7ce;padding:4px 10px}
+.temco-flow .tf-sidebar button {color:#deebf7;font-size:14px;font-weight:570;background:none;border:0;text-align:left;padding:13px 11px}
+.temco-flow .tf-sidebar button:hover {background:#203c56}
+.temco-flow .tf-sidebar button[aria-current] {color:white;background:#20546a;box-shadow:inset 3px 0 #61e2be}
+.temco-flow .tf-foot {margin-top:auto;padding:16px 10px 0;border-top:1px solid #35516a;font-size:13px;color:#bacddd}
+.temco-flow .tf-body {overflow:auto;overscroll-behavior:contain}
+.temco-flow .tf-top {display:flex;align-items:center;justify-content:space-between;gap:16px;background:white;padding:14px clamp(16px,3vw,44px);border-bottom:1px solid var(--line)}
+.temco-flow .tf-top button {font-size:13px;padding:6px 12px}
+.temco-flow .tf-inner {padding:clamp(16px,3vw,44px);max-width:1580px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
+.temco-flow .tf-steps {display:flex;list-style:none;padding:0;margin:0;gap:8px;flex-wrap:wrap}
+.temco-flow .tf-step {flex:1 1 auto;display:flex;align-items:center;gap:9px;font-size:13px;font-weight:650;color:var(--sub);padding:8px 4px 13px;border-bottom:3px solid var(--line)}
+.temco-flow .tf-step b {display:grid;place-items:center;color:inherit;border:1px solid #b0c1cf;border-radius:50%;width:25px;height:25px;font-size:12px}
+.temco-flow .tf-step[data-state=current] {color:#135ab0;border-color:#266cbb}
+.temco-flow .tf-step[data-state=current] b {background:#155eb2;border-color:transparent;color:white}
+.temco-flow .tf-step[data-state=done] {color:var(--sea);border-color:#18916e}
+.temco-flow .tf-step[data-state=done] b {background:#d2f4e7;border-color:transparent}
+.temco-flow .tf-card {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start;background:white;padding:clamp(16px,2vw,30px);border:1px solid var(--line);border-radius:14px;box-shadow:0 3px 7px #15335106}
+.temco-flow .tf-row {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.temco-flow .tf-muted {color:var(--sub);font-size:14px}
+.temco-flow .tf-notice {background:#fff4da;color:#7c4904;padding:14px 18px;border-radius:9px;font-size:14px}
+.temco-flow .tf-good {background:#dcf6ea;color:#005943}
+.temco-flow .tf-error {background:#feebea;color:#982c27}
+.temco-flow .tf-output {font-size:15px;line-height:1.6;overflow-wrap:anywhere}
+.temco-flow .tf-output :is(button,div,span,a) {font-size:14px !important}
+.temco-flow .tf-output button {padding:10px 14px !important}
+@media(max-width:850px) {
+  .temco-flow .tf-shell {grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr)}
+  .temco-flow .tf-sidebar {flex-direction:row;padding:8px;gap:4px;align-items:stretch}
+  .temco-flow .tf-sidebar :is(.tf-logo,.tf-caption,.tf-foot) {display:none}
+  .temco-flow .tf-sidebar button {font-size:12px;padding:9px;flex:1;text-align:center;line-height:1.3}
+  .temco-flow .tf-steps {display:grid;grid-template-columns:1fr 1fr}
+  .temco-flow .tf-step {font-size:12px;padding:4px 0 8px}
+}

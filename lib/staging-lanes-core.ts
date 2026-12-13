@@ -369,6 +369,19 @@ export function computeStagingPlan(options: {
     }
   }
 
+  if (hasWmsContext && !config.clearInactiveRoutes) {
+    // Keep occupied lanes visible even when inactive routes are left alone.
+    const targets = new Set(targetLaneByRoute.values());
+    for (const r of wmsRoutes) {
+      if (!r.stagingLocation || manifestByRoute.has(r.routeNumber) || lockedLaneByRoute.has(r.routeNumber)) continue;
+      if (targets.has(r.stagingLocation)) warnings.push(`${r.routeNumber} still holds ${r.stagingLocation}. Move it or enable inactive route clearing.`);
+      assignments.push({
+        routeCode: r.routeNumber, driverName: r.driverName || null, distanceKm: null, onManifest: false,
+        locked: false, currentLane: r.stagingLocation, targetLane: r.stagingLocation, wmsUid: r.uid, status: "unchanged",
+      });
+    }
+  }
+
   // 4. Build collision-safe WMS edit operations (clear inactive -> clear swap collisions -> assign targets)
   const wmsOperations: WmsRouteEditOp[] = [];
   if (hasWmsContext) {

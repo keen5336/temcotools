@@ -35,6 +35,7 @@ type WorkspaceData = {
 };
 
 type LivePlanResponse = {
+  reviewId: string;
   dispatchDate: string;
   manifest: WorkspaceData["manifest"];
   wmsRouteCount: number;
@@ -243,8 +244,9 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
         body: JSON.stringify({ dispatchDate: selectedDate, connectionId: wmsConnection.id }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string } & Partial<LivePlanResponse>;
-      if (!res.ok || !json.ok || !json.plan) throw new Error(json.error || "Failed to build staging plan.");
+      if (!res.ok || !json.ok || !json.plan || !json.reviewId) throw new Error(json.error || "Failed to build staging plan.");
       setLivePlan({
+        reviewId: json.reviewId,
         dispatchDate: json.dispatchDate || selectedDate,
         manifest: json.manifest ?? null,
         wmsRouteCount: json.wmsRouteCount ?? 0,
@@ -258,7 +260,9 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
   }
 
   async function handleApplyPlan() {
-    if (!wmsConnection || !selectedDate || busy) return;
+    if (!wmsConnection || !selectedDate || busy || !livePlan || livePlan.dispatchDate !== selectedDate) return;
+    setConfirmApply(false);
+    setLivePlan(null);
     setBusy(true);
     setError("");
     setMessage("");
@@ -266,10 +270,11 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       const res = await fetch("/api/staging-lanes/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dispatchDate: selectedDate, connectionId: wmsConnection.id }),
+        body: JSON.stringify({ reviewId: livePlan.reviewId, dispatchDate: selectedDate, connectionId: wmsConnection.id }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
+        verificationError?: string;
         appliedCount?: number;
         failedCount?: number;
         totalOperations?: number;
@@ -280,6 +285,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       const failed = (json.results || []).filter((r) => !r.ok);
       if (failed.length > 0) {
         setError(`Applied ${json.appliedCount}/${json.totalOperations}. Failures: ${failed.map((f) => `${f.routeNumber}: ${f.error}`).join("; ")}`);
+      } else if (json.verificationError) {
+        setError(json.verificationError);
       } else {
         setMessage(`Applied ${json.appliedCount} staging lane update(s) to WMS for ${selectedDate}.`);
       }
@@ -291,8 +298,9 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
         body: JSON.stringify({ dispatchDate: selectedDate, connectionId: wmsConnection.id }),
       });
       const refreshJson = (await refreshRes.json()) as { ok?: boolean } & Partial<LivePlanResponse>;
-      if (refreshRes.ok && refreshJson.ok && refreshJson.plan) {
+      if (refreshRes.ok && refreshJson.ok && refreshJson.plan && refreshJson.reviewId) {
         setLivePlan({
+          reviewId: refreshJson.reviewId,
           dispatchDate: refreshJson.dispatchDate || selectedDate,
           manifest: refreshJson.manifest ?? null,
           wmsRouteCount: refreshJson.wmsRouteCount ?? 0,
@@ -668,7 +676,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
                 Preview Against WMS
               </button>
 
-              {livePlan && livePlan.plan.wmsOperations.length > 0 && (
+              {livePlan && !livePlan.plan.warnings.length && livePlan.plan.wmsOperations.length > 0 && (
                 confirmApply ? (
                   <div className="flex items-center gap-1.5">
                     <button

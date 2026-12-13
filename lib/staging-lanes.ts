@@ -1,3 +1,5 @@
+import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
+import { requireReviewedPlan, reviewId, unverifiedRoutes } from "@/lib/staging-review";
 import { prisma } from "@/lib/db";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { RelayError } from "@/lib/api-relay/model";
@@ -159,7 +161,11 @@ async function resolveWmsConnection(owner: RelayOwner, connectionId?: string) {
 
 export async function fetchWmsWarehouseRoutes(owner: RelayOwner, connectionId?: string): Promise<WmsWarehouseRoute[]> {
   const conn = await resolveWmsConnection(owner, connectionId);
-  const res = (await requestViaRelay(owner, conn.id, "get_warehouse_routes", {})) as {
+  return readWarehouseRoutes(owner, conn.id);
+}
+
+async function readWarehouseRoutes(owner: RelayOwner, connectionId: string): Promise<WmsWarehouseRoute[]> {
+  const res = (await requestViaRelay(owner, connectionId, "get_warehouse_routes", {})) as {
     ok?: boolean;
     status?: number;
     body?: string;
@@ -242,6 +248,7 @@ export async function getManifestRoutesForDate(rawDate: string) {
     manifestDate: snapshot.manifestDate,
     revision: snapshot.revision,
     createdAt: snapshot.createdAt.toISOString(),
+    loadedAt: (snapshot.lastLoadedAt ?? snapshot.createdAt).toISOString(),
     createdBy: snapshot.createdByUser?.displayName ?? null,
     routes,
   };
@@ -289,16 +296,21 @@ export async function buildLiveStagingPlan(options: {
   connectionId?: string;
 }) {
   const manifestDate = normalizeManifestDate(options.dispatchDate);
-  const [state, manifest, wmsRoutes] = await Promise.all([
+  const manifest = await getManifestRoutesForDate(manifestDate);
+  if (!manifest || !isSameWarehouseDay(manifest.loadedAt)) {
+    throw new StagingLaneValidationError(`Load the Route Manifest for ${manifestDate} today in Route Planner, then check again.`);
+  }
+  if (!manifest.routes.some(route => route.routeCode.trim())) {
+    throw new StagingLaneValidationError("This manifest has no active routes. Check the selection in Route Planner.");
+  }
+  const conn = await resolveWmsConnection(options.owner, options.connectionId);
+  const [state, wmsRoutes] = await Promise.all([
     ensureStagingLaneState(),
-    getManifestRoutesForDate(manifestDate),
-    fetchWmsWarehouseRoutes(options.owner, options.connectionId),
+    readWarehouseRoutes(options.owner, conn.id),
   ]);
-
-  if (!manifest) {
-    throw new StagingLaneValidationError(
-      `No Route Manifest has been loaded for ${manifestDate}. Load it from Route Planner first.`,
-    );
+  if (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
+      new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length) {
+    throw new StagingLaneValidationError("WMS returned empty or duplicate routes. Check Warehouse Routes and refresh.");
   }
 
   const plan = computeStagingPlan({
@@ -319,6 +331,9 @@ export async function buildLiveStagingPlan(options: {
       routeCount: manifest.routes.length,
     },
     wmsRouteCount: wmsRoutes.length,
+    lanes: state.lanes,
+    connectionId: conn.id,
+    reviewId: reviewId(conn.id, manifest.id, state.lanes, plan),
     plan,
   };
 }
@@ -327,13 +342,15 @@ export async function applyStagingPlanToWms(options: {
   owner: RelayOwner;
   dispatchDate: string;
   connectionId?: string;
+  reviewId: string;
 }) {
-  const conn = await resolveWmsConnection(options.owner, options.connectionId);
-  const built = await buildLiveStagingPlan({
-    owner: options.owner,
-    dispatchDate: options.dispatchDate,
-    connectionId: conn.id,
-  });
+  const built = await buildLiveStagingPlan(options);
+  requireReviewedPlan(options.reviewId, built.reviewId, built.plan);
+  // The remote read can take long enough to cross midnight or receive a new revision.
+  const latest = await getManifestRoutesForDate(built.dispatchDate);
+  if (!latest || latest.id !== built.manifest.id || !isSameWarehouseDay(latest.loadedAt)) {
+    throw new StagingLaneValidationError("The manifest changed or expired. Check the date and review again.");
+  }
 
   const results: {
     phase: string;
@@ -346,7 +363,7 @@ export async function applyStagingPlanToWms(options: {
 
   for (const op of built.plan.wmsOperations) {
     try {
-      const res = (await requestViaRelay(options.owner, conn.id, "edit_warehouse_route", {
+      const res = (await requestViaRelay(options.owner, built.connectionId, "edit_warehouse_route", {
         uid: op.uid,
         routeNumber: op.routeNumber,
         stagingLocation: op.stagingLocation,
@@ -394,15 +411,26 @@ export async function applyStagingPlanToWms(options: {
         ok: false,
         error: err instanceof Error ? err.message : "Failed to update route.",
       });
+      // Later assignments may depend on this clear. Never continue or replay a failed edit.
+      break;
     }
   }
 
+  let verificationError = "";
+  try {
+    const current = await fetchWmsWarehouseRoutes(options.owner, built.connectionId);
+    const mismatches = unverifiedRoutes(built.plan, current);
+    if (mismatches.length) verificationError = "WMS does not match the plan for " + mismatches.join(", ") + ".";
+  } catch {
+    verificationError = "Could not verify the saved lanes. Read WMS again before making more changes.";
+  }
   return {
     dispatchDate: built.dispatchDate,
+    verificationError,
     manifest: built.manifest,
     appliedCount: results.filter((r) => r.ok).length,
     failedCount: results.filter((r) => !r.ok).length,
-    totalOperations: results.length,
+    totalOperations: built.plan.wmsOperations.length,
     results,
     plan: built.plan,
   };

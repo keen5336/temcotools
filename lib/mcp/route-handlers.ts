@@ -33,6 +33,7 @@ export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
   "GET /api/pick-waves/locations": async () => (await import("@/app/api/pick-waves/locations/route")).GET as unknown as ApiHandler,
   "GET /api/pick-waves/manifest": async () => (await import("@/app/api/pick-waves/manifest/route")).GET as unknown as ApiHandler,
   "GET /api/scan-lists/[id]/export": async () => (await import("@/app/api/scan-lists/[id]/export/route")).GET as unknown as ApiHandler,
+  "GET /api/staging-lanes/readiness": async () => (await import("@/app/api/staging-lanes/readiness/route")).GET as unknown as ApiHandler,
   "GET /api/staging-lanes": async () => (await import("@/app/api/staging-lanes/route")).GET as unknown as ApiHandler,
   "GET /api/tool-favorites": async () => (await import("@/app/api/tool-favorites/route")).GET as unknown as ApiHandler,
   "GET /api/wms-inventory": async () => (await import("@/app/api/wms-inventory/route")).GET as unknown as ApiHandler,

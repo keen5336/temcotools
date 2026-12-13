@@ -82,7 +82,7 @@ export function startDmpRelay(config) {
   const active = new Map();
   const controllers = new Set();
   let stopped = false, socket, waitSocket, waitTimer, waitDeadline = 0, pairSecret = null, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
-  let generation = 0;
+  let generation = 0, connectionId, readyConnection, cleanupWorkflow;
   const refreshPairSecret = () => {
     pairSecret = null;
     void makePairSecret().then((secret) => { if (!stopped) pairSecret = secret; }).catch(() => {});
@@ -101,6 +101,7 @@ export function startDmpRelay(config) {
   function stop() {
     if (stopped) return;
     stopped = true;
+    cleanupWorkflow?.();
     generation++;
     clearPairWait();
     clearInterval(checkTimer);
@@ -118,6 +119,7 @@ export function startDmpRelay(config) {
     if (window.__temcoApiRelay?.stop === stop) delete window.__temcoApiRelay;
   }
   function fail(message) {
+    readyConnection = undefined;
     say(message);
     clearPairWait();
     for (const controller of controllers) controller.abort();
@@ -231,6 +233,7 @@ export function startDmpRelay(config) {
   async function handleSocketMessage(current, message) {
     if (socket !== current || stopped) return;
     if (message.type === "paired") {
+      connectionId = message.connectionId;
       identity = message.identity; subjectPath = message.subjectPath; subject = undefined;
       const version = generation;
       const user = await identify();
@@ -238,6 +241,7 @@ export function startDmpRelay(config) {
       subject = user;
       reply({ type: "identity", subject });
     } else if (message.type === "ready") {
+      readyConnection = connectionId;
       say(`Connected as external account ${subject}. Keep this tab open.`);
       checkTimer = setInterval(() => { void identify().catch(() => {}); }, 15000);
     } else if (message.type === "request") { void onRequest(message); }
@@ -337,5 +341,10 @@ export function startDmpRelay(config) {
   window.addEventListener("message", onPair);
   window.addEventListener("pagehide", stop);
   window.__temcoApiRelay = { stop, busy: () => active.size > 0 };
-  return { host, panel, box, header, status, controls, actions, say, stop };
+  const ui = { host, panel, box, header, status, controls, actions, say, stop };
+  // Site programs populate the drawer synchronously after startDmpRelay returns.
+  if (typeof mountTemcoWorkflow === "function") queueMicrotask(() => {
+    if (!stopped) cleanupWorkflow = mountTemcoWorkflow(ui, config, temcoWorkflowCss, () => readyConnection);
+  });
+  return ui;
 }
