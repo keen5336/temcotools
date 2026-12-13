@@ -1,3 +1,4 @@
+import { getFinalsBoard } from "@/lib/finals-board-data";
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { finalsPatchSchema } from "@/lib/finals-core";
@@ -5,13 +6,18 @@ import { deleteFinalsReport, FinalsError, getFinalsReportDetail, updateFinalsRep
 
 export const runtime = "nodejs";
 
-export async function GET(_req: NextRequest, context: { params: Promise<{ id: string }> }) {
+export async function GET(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   const session = await getSession();
   if (!session.userId) return NextResponse.json({ ok: false, error: "Authentication is required." }, { status: 401 });
   if (!session.isActive) return NextResponse.json({ ok: false, error: "User account is inactive." }, { status: 403 });
 
   try {
     const { id } = await context.params;
+    if (req.nextUrl.searchParams.get("view") === "board") {
+      const board = await getFinalsBoard(id);
+      if (!board) return NextResponse.json({ ok: false, error: "Finals report not found." }, { status: 404 });
+      return NextResponse.json({ ok: true, board }, { headers: { "Cache-Control": "no-store" } });
+    }
     const report = await getFinalsReportDetail(id);
     if (!report) return NextResponse.json({ ok: false, error: "Finals report not found." }, { status: 404 });
     return NextResponse.json({ ok: true, report });

@@ -12,6 +12,10 @@ const actions = {
   checkout: "Check Out Ready Drivers",
   blockers: "Scan Blockers",
   rules: "Lane rules & locks",
+  board: "Finals Board",
+  report: "Full report",
+  final: "Create Final",
+  finals: "All Finals",
 };
 export type WorkflowAction = keyof typeof actions;
 export type RelayWindow = { openerOrigin: string; nonce: string; connectionId: string };
@@ -33,7 +37,8 @@ export function WorkflowFrame({ action, relay, navigation, busy, scroll, childre
   canClose?: () => boolean;
 }) {
   const linked = relay?.openerOrigin && relay.nonce;
-  const caption = relay ? "WMS actions" : action === "staging" || action === "rules" ? "Staging lanes" : "Pick waves";
+  const inFinals = ["final", "finals", "board", "report"].includes(action);
+  const caption = relay ? "WMS actions" : inFinals ? "Finals" : action === "staging" || action === "rules" ? "Staging lanes" : "Pick waves";
   return (
     <main className={relay ? "temco-flow sl-window" : "temco-flow tf-app"}>
       <div className="tf-shell">
@@ -41,7 +46,7 @@ export function WorkflowFrame({ action, relay, navigation, busy, scroll, childre
           <div className="tf-logo">TemcoTools</div>
           <div className="tf-caption">{caption}</div>
           {(Object.keys(actions) as WorkflowAction[]).map(key => {
-            if (!navigation[key] && !(linked && key !== "rules")) return null;
+            if (!navigation[key] && !(linked && ["staging", "inventory", "wave", "checkout", "blockers"].includes(key))) return null;
             return <button key={key} aria-current={action === key ? "page" : undefined} disabled={busy} onClick={() => {
               const select = navigation[key];
               if (select) return select();

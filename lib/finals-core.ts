@@ -8,6 +8,7 @@ export const finalsCreateSchema = z
   .object({
     dispatchDate: z.string().min(8).max(20),
     title: z.string().trim().max(120).optional(),
+    reviewId: z.string().length(64).optional(),
     connectionId: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
@@ -168,6 +169,48 @@ function cleanOptional(value: string | null | undefined): string | null {
   return v ? v : null;
 }
 
+// Reserve exact order/SKU matches across the entire manifest before matching
+// model numbers. An earlier description must never consume a later exact SKU.
+export function matchFinalsLines<T extends { orderNumber: string; sku: string; lpn: string }>(
+  lines: readonly FinalsManifestSourceItem[],
+  candidates: readonly T[],
+  eligible: (line: FinalsManifestSourceItem, row: T) => boolean,
+  select: (matches: T[]) => T[],
+) {
+  const byOrder = new Map<string, T[]>();
+  const used = new Set<string>();
+  for (const row of candidates) {
+    const order = row.orderNumber.trim().toUpperCase();
+    if (!order || !row.lpn.trim() || !row.sku.trim()) continue;
+    const bucket = byOrder.get(order) ?? [];
+    bucket.push(row);
+    byOrder.set(order, bucket);
+  }
+  const links = lines.map((): T[] => []);
+  for (const pass of ["exact", "model", "description"]) {
+    lines.forEach((line, index) => {
+      if (line.isServiceOrAccessory || links[index].length) return;
+      const order = line.customerOrderNumber.trim().toUpperCase();
+      const description = line.description.trim().toUpperCase();
+      const matches = (byOrder.get(order) ?? []).filter(row => {
+        if (!eligible(line, row) || used.has(row.lpn.trim().toUpperCase())) return false;
+        const sku = row.sku.trim().toUpperCase();
+        if (pass === "exact") return sku === line.sku.trim().toUpperCase();
+        if (pass === "model") return sku === description.split(/\s+/)[0];
+        return sku.length >= 4 && description.includes(sku);
+      });
+      for (const row of select(matches)) {
+        const key = row.lpn.trim().toUpperCase();
+        if (used.has(key)) continue;
+        used.add(key);
+        links[index].push(row);
+        if (links[index].length >= Math.max(1, line.qty || 1)) break;
+      }
+    });
+  }
+  return links;
+}
+
 export function buildFinalsItemsFromManifest(options: {
   manifestItems: readonly FinalsManifestSourceItem[];
   inventoryRows: readonly WmsInventoryRecord[];
@@ -175,55 +218,23 @@ export function buildFinalsItemsFromManifest(options: {
 }): BuiltFinalsResult {
   const { manifestItems, inventoryRows, laneByRoute } = options;
 
-  const byOrder = new Map<string, WmsInventoryRecord[]>();
-  for (const row of inventoryRows) {
-    const key = row.orderNumber.trim().toUpperCase();
-    if (!key) continue;
-    const list = byOrder.get(key);
-    if (list) list.push(row);
-    else byOrder.set(key, [row]);
-  }
-  for (const list of byOrder.values()) {
-    list.sort(compareInventoryCandidates);
-  }
+  const links = matchFinalsLines(manifestItems, [...inventoryRows].sort(compareInventoryCandidates), () => true, matches => {
+    const active = matches.filter(row => statusPriority(row.status) === 0);
+    return active.length ? active : matches;
+  });
 
   let skippedServiceCount = 0;
   let skippedNoLpnCount = 0;
-  const usedLpns = new Set<string>();
   const items: BuiltFinalsItem[] = [];
   const unmatchedSamples: BuiltFinalsResult["unmatchedSamples"] = [];
 
-  for (const m of manifestItems) {
+  for (const [index, m] of manifestItems.entries()) {
     if (m.isServiceOrAccessory) {
       skippedServiceCount++;
       continue;
     }
 
-    const orderKey = m.customerOrderNumber.trim().toUpperCase();
-    const candidates = (byOrder.get(orderKey) || []).filter((r) => !usedLpns.has(r.lpn.toUpperCase()));
-    const skuUp = m.sku.trim().toUpperCase();
-    const descUp = m.description.trim().toUpperCase();
-    const firstToken = descUp.split(/\s+/)[0] || "";
-
-    // Pass 1: exact SKU match (STH orders)
-    let matches = candidates.filter((r) => r.sku.trim().toUpperCase() === skuUp);
-    // Pass 2: model number at start of manifest description (THD / Home Delivery)
-    if (matches.length === 0 && firstToken) {
-      matches = candidates.filter((r) => r.sku.trim().toUpperCase() === firstToken);
-    }
-    // Pass 3: inventory SKU appears in manifest description
-    if (matches.length === 0 && descUp) {
-      matches = candidates.filter((r) => {
-        const invSku = r.sku.trim().toUpperCase();
-        return invSku.length >= 4 && descUp.includes(invSku);
-      });
-    }
-
-    const qty = Math.max(1, m.qty || 1);
-    const activeMatches = matches.filter((r) => statusPriority(r.status) === 0);
-    const pool = activeMatches.length > 0 ? activeMatches : matches;
-    const chosen = pool.slice(0, qty);
-
+    const chosen = links[index];
     if (chosen.length === 0) {
       skippedNoLpnCount++;
       if (unmatchedSamples.length < 30) {
@@ -242,11 +253,6 @@ export function buildFinalsItemsFromManifest(options: {
 
     for (const inv of chosen) {
       const lpn = inv.lpn.trim();
-      if (!lpn) {
-        skippedNoLpnCount++;
-        continue;
-      }
-      usedLpns.add(lpn.toUpperCase());
       items.push({
         lane,
         routeCode: routeUp,
@@ -445,7 +451,9 @@ export function computeFinalsAmendmentDiff<
     lane: string;
     routeCode: string;
     stopNumber: number;
-    inventoryStatus: string | null;
+    customerOrderNumber?: string;
+    sku?: string;
+    driverName?: string | null;
     removedInAmendment: number | null;
   },
 >(existingItems: readonly TExisting[], nextItems: readonly BuiltFinalsItem[]) {
@@ -474,7 +482,9 @@ export function computeFinalsAmendmentDiff<
         laneChanged ||
         existing.routeCode !== next.routeCode ||
         existing.stopNumber !== next.stopNumber ||
-        existing.inventoryStatus !== next.inventoryStatus
+        (existing.customerOrderNumber !== undefined && existing.customerOrderNumber !== next.customerOrderNumber) ||
+        (existing.sku !== undefined && existing.sku !== next.sku) ||
+        (existing.driverName !== undefined && existing.driverName !== next.driverName)
       ) {
         toUpdate.push({ existing, next, laneChanged });
       }

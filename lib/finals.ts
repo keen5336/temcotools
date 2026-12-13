@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import type { RelayOwner } from "@/lib/api-relay/control";
@@ -13,6 +15,8 @@ import {
   computeFinalsAmendmentDiff,
   matchFinalsScan,
   summarizeFinalsItems,
+  UNASSIGNED_LANE,
+  type FinalsManifestSourceItem,
   type FinalsItemLike,
   type FinalsMethod,
   type FinalsOverallSummary,
@@ -392,29 +396,85 @@ export async function getFinalsReportDetail(id: string): Promise<FinalsReportDet
   };
 }
 
+async function matchInventory(items: FinalsManifestSourceItem[]) {
+  const orderNumbers = [
+    ...new Set(
+      items
+        .filter((i) => !i.isServiceOrAccessory)
+        .map((i) => i.customerOrderNumber)
+        .filter(Boolean),
+    ),
+  ];
+
+  const inventoryRows = orderNumbers.length
+    ? await prisma.wmsInventoryItem.findMany({
+        where: { orderNumber: { in: orderNumbers, mode: "insensitive" } },
+      })
+    : [];
+
+  return buildFinalsItemsFromManifest({
+    manifestItems: items,
+    inventoryRows,
+    laneByRoute: new Map(),
+  });
+}
+
+async function loadFinalsSources(dispatchDate: string) {
+  const [latestManifest, latestSync, existing] = await Promise.all([
+    prisma.routeManifestSnapshot.findFirst({
+      where: { manifestDate: dispatchDate }, orderBy: { revision: "desc" },
+      include: { items: { orderBy: { rowIndex: "asc" } } },
+    }),
+    prisma.wmsInventorySync.findFirst({ orderBy: { createdAt: "desc" } }),
+    prisma.finalsReport.findMany({
+      where: { dispatchDate }, orderBy: { createdAt: "desc" }, select: { id: true, title: true, archivedAt: true },
+    }),
+  ]);
+  const built = latestManifest && latestSync ? await matchInventory(latestManifest.items) : null;
+  const reviewId = createHash("sha256").update(JSON.stringify([
+    latestManifest?.id, latestSync?.id, built?.items, existing.map(r => r.id),
+  ])).digest("hex");
+  return { latestManifest, latestSync, built, existing, reviewId };
+}
+
+export type FinalsPreview = Awaited<ReturnType<typeof previewFinalsReport>>;
+
+export async function previewFinalsReport(rawDate: string) {
+  const dispatchDate = normalizeManifestDate(rawDate);
+  const { latestManifest: manifest, latestSync: sync, built, existing, reviewId } = await loadFinalsSources(dispatchDate);
+  const recent = existing.find(row => !row.archivedAt);
+  const loaded = manifest?.lastLoadedAt ?? manifest?.createdAt;
+  return {
+    dispatchDate, reviewId,
+    existing: recent ? { id: recent.id, title: recent.title } : null,
+    manifest: manifest && loaded ? {
+      revision: manifest.revision, routeCount: manifest.routeCount, physicalCount: manifest.physicalCount,
+      loadedAt: loaded.toISOString(), fresh: isSameWarehouseDay(loaded),
+    } : null,
+    inventory: sync ? { uniqueLpns: sync.uniqueLpns, createdAt: sync.createdAt.toISOString(), fresh: isSameWarehouseDay(sync.createdAt) } : null,
+    counts: built ? {
+      lpns: built.items.length, services: built.skippedServiceCount, missing: built.skippedNoLpnCount,
+      routes: new Set(built.items.map(item => item.routeCode)).size,
+    } : null,
+    unmatched: built?.unmatchedSamples ?? [],
+  };
+}
+
 export async function createFinalsReport(options: {
   dispatchDate: string;
   title?: string;
+  reviewId?: string;
   userId: string;
   owner?: RelayOwner;
   connectionId?: string;
 }) {
   const dispatchDate = normalizeManifestDate(options.dispatchDate);
 
-  const [latestManifest, latestSync, existingCount] = await Promise.all([
-    prisma.routeManifestSnapshot.findFirst({
-      where: { manifestDate: dispatchDate },
-      orderBy: { revision: "desc" },
-      include: { items: { orderBy: { rowIndex: "asc" } } },
-    }),
-    prisma.wmsInventorySync.findFirst({
-      orderBy: { createdAt: "desc" },
-    }),
-    prisma.finalsReport.count({
-      where: { dispatchDate },
-    }),
-  ]);
-
+  const { latestManifest, latestSync, existing, built, reviewId } = await loadFinalsSources(dispatchDate);
+  const existingCount = existing.length;
+  if (options.reviewId && reviewId !== options.reviewId) {
+    throw new FinalsError("The manifest, inventory or Finals list changed. Review the latest counts before creating this Final.", 409);
+  }
   if (!latestManifest) {
     throw new FinalsError(
       `No Route Manifest has been loaded for ${dispatchDate}. Load it from Route Planner via Connect Temco -> Load Manifest first.`,
@@ -428,6 +488,13 @@ export async function createFinalsReport(options: {
     );
   }
 
+  if (!built || built.items.length === 0) {
+    throw new FinalsError(
+      `No LPN-matched items could be built for ${dispatchDate} (Manifest Rev #${latestManifest.revision}). Check that WMS Inventory is synced for these orders.`,
+      400,
+    );
+  }
+
   const manifestRoutes = (Array.isArray(latestManifest.routesJson) ? latestManifest.routesJson : []) as ManifestRouteSummary[];
   const { laneByRoute, laneSource } = await resolveLaneMapForManifest({
     dispatchDate,
@@ -436,33 +503,7 @@ export async function createFinalsReport(options: {
     connectionId: options.connectionId,
   });
 
-  const orderNumbers = [
-    ...new Set(
-      latestManifest.items
-        .filter((i) => !i.isServiceOrAccessory)
-        .map((i) => i.customerOrderNumber)
-        .filter(Boolean),
-    ),
-  ];
-
-  const inventoryRows = orderNumbers.length
-    ? await prisma.wmsInventoryItem.findMany({
-        where: { orderNumber: { in: orderNumbers, mode: "insensitive" } },
-      })
-    : [];
-
-  const built = buildFinalsItemsFromManifest({
-    manifestItems: latestManifest.items,
-    inventoryRows,
-    laneByRoute,
-  });
-
-  if (built.items.length === 0) {
-    throw new FinalsError(
-      `No LPN-matched items could be built for ${dispatchDate} (Manifest Rev #${latestManifest.revision}). Check that WMS Inventory is synced for these orders.`,
-      400,
-    );
-  }
+  for (const item of built.items) item.lane = laneByRoute.get(item.routeCode) || UNASSIGNED_LANE;
 
   const defaultTitle = existingCount === 0 ? `${dispatchDate} Final` : `${dispatchDate} Final #${existingCount + 1}`;
   const title = options.title?.trim() || defaultTitle;
@@ -546,26 +587,8 @@ export async function amendFinalsReport(options: {
     connectionId: options.connectionId,
   });
 
-  const orderNumbers = [
-    ...new Set(
-      latestManifest.items
-        .filter((i) => !i.isServiceOrAccessory)
-        .map((i) => i.customerOrderNumber)
-        .filter(Boolean),
-    ),
-  ];
-
-  const inventoryRows = orderNumbers.length
-    ? await prisma.wmsInventoryItem.findMany({
-        where: { orderNumber: { in: orderNumbers, mode: "insensitive" } },
-      })
-    : [];
-
-  const built = buildFinalsItemsFromManifest({
-    manifestItems: latestManifest.items,
-    inventoryRows,
-    laneByRoute,
-  });
+  const built = await matchInventory(latestManifest.items);
+  for (const item of built.items) item.lane = laneByRoute.get(item.routeCode) || UNASSIGNED_LANE;
 
   const diff = computeFinalsAmendmentDiff(existing.items, built.items);
   const changed =
@@ -616,11 +639,9 @@ export async function amendFinalsReport(options: {
       await tx.finalsItem.update({
         where: { id: u.existing.id },
         data: {
-          lane: u.next.lane,
-          routeCode: u.next.routeCode,
-          driverName: u.next.driverName,
-          stopNumber: u.next.stopNumber,
-          inventoryStatus: u.next.inventoryStatus,
+          ...u.next,
+          // Status changes are displayed on the board. Keep the original capture for retained LPNs.
+          inventoryStatus: u.existing.inventoryStatus,
         },
       });
     }

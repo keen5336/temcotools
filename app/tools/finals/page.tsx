@@ -11,11 +11,7 @@ export default async function FinalsPage() {
     <div className="min-h-screen bg-base-200">
       <NavBar session={session} />
       <main className="max-w-7xl mx-auto px-4 py-8">
-        <h1 className="text-2xl font-semibold mb-1">Finals</h1>
-        <p className="text-base-content/70 mb-6">
-          Create daily Finals from the latest Route Manifest merged with WMS Inventory LPNs, scan items lane by lane, and track completion reports.
-        </p>
-        <FinalsListClient initialWorkspace={workspace} />
+        <FinalsListClient initialWorkspace={{ reports: workspace.reports }} />
       </main>
     </div>
   );

@@ -202,8 +202,9 @@ export default function FinalsLaneClient({
             href={`/tools/finals/${encodeURIComponent(initialReport.id)}`}
             className="link link-primary text-sm"
           >
-            ← Back to {initialReport.title} Report
+            ← Full report
           </Link>
+          <Link href={`/tools/finals/${encodeURIComponent(initialReport.id)}/board`} className="btn btn-sm btn-primary ml-3">Finals Board →</Link>
           <div className="flex flex-wrap items-center gap-2 mt-1.5">
             <h1 className="text-2xl sm:text-3xl font-mono font-bold">{lane}</h1>
             {laneSummary?.routes.map((rt) => (
