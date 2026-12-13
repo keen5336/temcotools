@@ -23,17 +23,16 @@ type Props = {
   initialDiff: DiffBundle | null;
 };
 
+const warehouseTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
 function formatDateTime(iso: string) {
-  try {
-    return new Date(iso).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
+  return `${warehouseTime.format(new Date(iso))} CT`;
 }
 
 export default function ManifestManagerClient({
@@ -227,6 +226,9 @@ export default function ManifestManagerClient({
                     <span className="badge badge-sm badge-neutral">Rev #{d.latestRevision}</span>
                   </div>
                   <div className="text-xs text-base-content/70 mt-1">
+                    Last Synced <time dateTime={d.latestLoadedAt}>{formatDateTime(d.latestLoadedAt)}</time>
+                  </div>
+                  <div className="text-xs text-base-content/70 mt-0.5">
                     {d.routeCount} routes · {d.stopCount} stops · {d.physicalCount} phys
                   </div>
                   <div className="text-xs text-base-content/60 mt-0.5 flex flex-wrap items-center gap-1.5">
@@ -269,12 +271,23 @@ export default function ManifestManagerClient({
                 {loading && <span className="loading loading-spinner loading-xs" />}
               </div>
               {activeSnapshot && (
-                <p className="text-xs text-base-content/70 mt-1">
-                  Loaded {formatDateTime(activeSnapshot.createdAt)}
-                  {activeSnapshot.createdBy ? ` by ${activeSnapshot.createdBy}` : ""} · {activeSnapshot.routeCount}{" "}
-                  routes · {activeSnapshot.stopCount} stops · {activeSnapshot.physicalCount} physical /{" "}
-                  {activeSnapshot.serviceCount} svc &amp; acc
-                </p>
+                <div className="mt-2 space-y-1 text-xs text-base-content/70">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      <strong className="text-base-content">Last Synced</strong>{" "}
+                      <time dateTime={activeSnapshot.loadedAt}>{formatDateTime(activeSnapshot.loadedAt)}</time>
+                    </span>
+                    <span>
+                      <strong className="text-base-content">Revision Created</strong>{" "}
+                      <time dateTime={activeSnapshot.createdAt}>{formatDateTime(activeSnapshot.createdAt)}</time>
+                      {activeSnapshot.createdBy ? ` by ${activeSnapshot.createdBy}` : ""}
+                    </span>
+                  </div>
+                  <p>
+                    {activeSnapshot.routeCount} routes · {activeSnapshot.stopCount} stops · {activeSnapshot.physicalCount} physical /{" "}
+                    {activeSnapshot.serviceCount} svc &amp; acc
+                  </p>
+                </div>
               )}
             </div>
 
@@ -447,7 +460,7 @@ export default function ManifestManagerClient({
                       >
                         {snapshots.map((s) => (
                           <option key={s.id} value={s.id}>
-                            Rev #{s.revision} — {formatDateTime(s.createdAt)} ({s.physicalCount} phys / {s.itemCount}{" "}
+                            Rev #{s.revision} — Created {formatDateTime(s.createdAt)} ({s.physicalCount} phys / {s.itemCount}{" "}
                             total)
                           </option>
                         ))}
@@ -462,7 +475,7 @@ export default function ManifestManagerClient({
                       >
                         {snapshots.map((s) => (
                           <option key={s.id} value={s.id}>
-                            Rev #{s.revision} — {formatDateTime(s.createdAt)} ({s.physicalCount} phys / {s.itemCount}{" "}
+                            Rev #{s.revision} — Created {formatDateTime(s.createdAt)} ({s.physicalCount} phys / {s.itemCount}{" "}
                             total)
                           </option>
                         ))}
@@ -686,8 +699,9 @@ export default function ManifestManagerClient({
                   <thead>
                     <tr>
                       <th>Rev</th>
-                      <th>Loaded At</th>
-                      <th>Loaded By</th>
+                      <th>Last Synced</th>
+                      <th>Revision Created</th>
+                      <th>Created By</th>
                       <th>Counts</th>
                       <th>Changes vs Prev</th>
                       <th className="text-right">Actions</th>
@@ -702,6 +716,7 @@ export default function ManifestManagerClient({
                             Rev #{snap.revision}
                             {idx === 0 && <span className="badge badge-primary badge-xs ml-1.5">Latest</span>}
                           </td>
+                          <td className="whitespace-nowrap">{formatDateTime(snap.loadedAt)}</td>
                           <td className="whitespace-nowrap">{formatDateTime(snap.createdAt)}</td>
                           <td>{snap.createdBy || "—"}</td>
                           <td className="text-xs">

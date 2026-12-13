@@ -10,27 +10,45 @@ test("wave review accepts a reloaded revision, checks the reviewed sources, and 
   assert.equal(target.pathname, "/pick_wave_qa");
   process.env.DATABASE_URL = database;
   const { prisma } = await import("../lib/db");
+  const { saveManifestSnapshot, listManifestDates, listSnapshotsForDate, getManifestSnapshot } = await import("../lib/manifests");
   const { createPickWaveFromManifest, getPickWaveManifestReadiness } = await import("../lib/pick-waves-manifest");
   const dispatchDate = warehouseCalendarDay(new Date(Date.now() + 86400000));
   const userId = "wave-workflow-test";
   const previous = new Date(Date.now() - 2 * 86400000);
   try {
     await prisma.user.create({ data: { id: userId, username: userId, displayName: "Fixture", pinHash: "synthetic-unused" } });
-    const snapshot = await prisma.routeManifestSnapshot.create({ data: {
-      manifestDate: dispatchDate, revision: 1, createdAt: previous, createdByUserId: userId, contentHash: "fixture",
-      routeCount: 1, stopCount: 1, itemCount: 1, physicalCount: 1, serviceCount: 0, routesJson: [],
-      items: { create: { rowIndex: 1, routeCode: "SH01", stopNumber: 1, stopType: "Delivery", serviceType: "Delivery",
-        customerOrderNumber: userId, clientName: "Fixture", address: "", sku: "SKU1", description: "Test", qty: 1, itemKey: "one" } },
-    } });
+    const manifest = {
+      manifestDate: dispatchDate,
+      routes: [{ routeCode: "SH01", stops: [{
+        stopNumber: 1, stopType: "Delivery", serviceType: "Delivery", customerOrderNumber: userId,
+        clientName: "Fixture", items: [{ sku: "SKU1", description: "Test" }],
+      }] }],
+    };
+    const { snapshot } = await saveManifestSnapshot(manifest, userId);
+    assert.equal(snapshot.loadedAt, snapshot.createdAt);
+    await prisma.routeManifestSnapshot.update({ where: { id: snapshot.id }, data: { createdAt: previous } });
     await prisma.wmsInventoryItem.create({ data: { lpn: userId, orderNumber: userId, sku: "SKU1", status: "Received",
       trackingNumber: "", vendor: "", receivedDate: "", description: "Test" } });
     const sync = await prisma.wmsInventorySync.create({ data: { source: "fixture", filename: "test.xlsx", syncedByUserId: userId,
       totalRows: 1, uniqueLpns: 1, insertedCount: 1, updatedCount: 0, unchangedCount: 0, duplicateCount: 0, skippedBlankCount: 0, durationMs: 1 } });
     assert.equal((await getPickWaveManifestReadiness(dispatchDate)).canCreate, false);
-    await prisma.routeManifestSnapshot.update({ where: { id: snapshot.id }, data: { lastLoadedAt: new Date() } });
+    const reload = await saveManifestSnapshot(manifest, userId);
+    assert.equal(reload.unchanged, true);
+    assert.equal(reload.snapshot.id, snapshot.id);
     const ready = await getPickWaveManifestReadiness(dispatchDate);
     assert.equal(ready.canCreate, true);
-    assert.equal(ready.manifest?.createdAt, previous.toISOString());
+    assert.ok(ready.manifest);
+    assert.equal(ready.manifest.createdAt, previous.toISOString());
+    const history = await listSnapshotsForDate(dispatchDate);
+    assert.equal(history.length, 1);
+    const group = (await listManifestDates()).find(d => d.manifestDate === dispatchDate);
+    assert.equal(group?.latestLoadedAt, ready.manifest.loadedAt);
+    assert.equal(group?.latestCreatedAt, previous.toISOString());
+    for (const view of [reload.snapshot, history[0], await getManifestSnapshot(snapshot.id)]) {
+      assert.equal(view?.loadedAt, ready.manifest.loadedAt);
+      assert.equal(view?.createdAt, previous.toISOString());
+      assert.equal(view?.createdBy, "Fixture");
+    }
     const input = { name: "Test", userId, dispatchDate, inventorySyncId: sync.id, manifestSnapshotId: snapshot.id };
     await assert.rejects(createPickWaveFromManifest({ ...input, inventorySyncId: "old" }), /changed/);
     await assert.rejects(createPickWaveFromManifest({ ...input, manifestSnapshotId: "old" }), /changed/);

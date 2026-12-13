@@ -17,6 +17,7 @@ export type ManifestDateGroup = {
   revisionCount: number;
   latestSnapshotId: string;
   latestRevision: number;
+  latestLoadedAt: string;
   latestCreatedAt: string;
   latestCreatedBy: string | null;
   routeCount: number;
@@ -45,6 +46,7 @@ export type ManifestSnapshotSummary = {
   removedCount: number;
   movedCount: number;
   changedCount: number;
+  loadedAt: string;
   createdAt: string;
   createdBy: string | null;
 };
@@ -97,6 +99,7 @@ function toSummary(row: {
   removedCount: number;
   movedCount: number;
   changedCount: number;
+  lastLoadedAt: Date | null;
   createdAt: Date;
   createdByUser: { displayName: string } | null;
 }): ManifestSnapshotSummary {
@@ -115,6 +118,7 @@ function toSummary(row: {
     removedCount: row.removedCount,
     movedCount: row.movedCount,
     changedCount: row.changedCount,
+    loadedAt: (row.lastLoadedAt ?? row.createdAt).toISOString(),
     createdAt: row.createdAt.toISOString(),
     createdBy: row.createdByUser?.displayName ?? null,
   };
@@ -135,6 +139,7 @@ export async function listManifestDates(): Promise<ManifestDateGroup[]> {
         revisionCount: 1,
         latestSnapshotId: snap.id,
         latestRevision: snap.revision,
+        latestLoadedAt: (snap.lastLoadedAt ?? snap.createdAt).toISOString(),
         latestCreatedAt: snap.createdAt.toISOString(),
         latestCreatedBy: snap.createdByUser?.displayName ?? null,
         routeCount: snap.routeCount,
@@ -242,13 +247,14 @@ export async function saveManifestSnapshot(input: unknown, createdByUserId?: str
 
     if (latest && latest.contentHash === normalized.contentHash) {
       // Confirming the same report today must not change its revision or break existing references.
-      await tx.routeManifestSnapshot.update({
+      const updated = await tx.routeManifestSnapshot.update({
         where: { id: latest.id },
         data: { lastLoadedAt: new Date() },
+        select: { lastLoadedAt: true },
       });
       return {
         unchanged: true,
-        snapshot: toSummary(latest),
+        snapshot: toSummary({ ...latest, ...updated }),
         diffSummary: {
           added: 0,
           removed: 0,
