@@ -1,6 +1,8 @@
 "use client";
 
-import Link from "next/link";
+import { useRouter } from "next/navigation";
+import WarehouseFloor from "./WarehouseFloor";
+import { WorkflowFrame } from "@/components/workflow/Workflow";
 import { useMemo, useState } from "react";
 import { useApiRelays } from "@/components/api-relay/ApiRelayProvider";
 import type {
@@ -34,15 +36,8 @@ type WorkspaceData = {
   previewPlan: StagingPlanResult | null;
 };
 
-type LivePlanResponse = {
-  reviewId: string;
-  dispatchDate: string;
-  manifest: WorkspaceData["manifest"];
-  wmsRouteCount: number;
-  plan: StagingPlanResult;
-};
-
 export default function StagingLanesClient({ initialWorkspace }: { initialWorkspace: WorkspaceData }) {
+  const router = useRouter();
   const api = useApiRelays();
   const [config, setConfig] = useState<StagingLaneConfigState>(initialWorkspace.config);
   const [lanes, setLanes] = useState<StagingLaneRuleState[]>(initialWorkspace.lanes);
@@ -63,10 +58,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       : null,
   );
   const [loadingDate, setLoadingDate] = useState(false);
-  const [livePlan, setLivePlan] = useState<LivePlanResponse | null>(null);
   const [minLockRouteNum, setMinLockRouteNum] = useState(21);
   const [busy, setBusy] = useState(false);
-  const [confirmApply, setConfirmApply] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
@@ -82,23 +75,6 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     ordered.forEach((l, idx) => map.set(l.lane, idx + 1));
     return map;
   }, [lanes, config]);
-
-  const doors = useMemo(() => {
-    const byDoor = new Map<number, StagingLaneRuleState[]>();
-    for (const lane of lanes) {
-      const list = byDoor.get(lane.door);
-      if (list) list.push(lane);
-      else byDoor.set(lane.door, [lane]);
-    }
-    for (const list of byDoor.values()) list.sort((a, b) => a.letter.localeCompare(b.letter));
-    return [...byDoor.entries()].sort((a, b) => a[0] - b[0]);
-  }, [lanes]);
-
-  const letters = useMemo(() => {
-    const set = new Set<string>();
-    for (const l of lanes) set.add(l.letter);
-    return [...set].sort();
-  }, [lanes]);
 
   const activeLaneObj = useMemo(
     () => (selectedLane ? lanes.find((l) => l.lane === selectedLane) ?? null : null),
@@ -136,9 +112,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
         return { ...l, blocked: nextBlocked, lockedRoute: nextLocked };
       }),
     );
+    setMessage("");
     setDirty(true);
-    setLivePlan(null);
-    setConfirmApply(false);
   }
 
   function toggleDoorBlocked(door: number, blockAll: boolean) {
@@ -150,9 +125,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
         return { ...l, blocked: blockAll };
       }),
     );
+    setMessage("");
     setDirty(true);
-    setLivePlan(null);
-    setConfirmApply(false);
   }
 
   async function saveConfiguration() {
@@ -183,6 +157,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       }
       setConfig(json.config);
       setLanes(json.lanes);
+      setSelectedLane(null);
       setDirty(false);
       setMessage("Saved staging lane rules and locks.");
     } catch (err) {
@@ -215,8 +190,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       }
       setConfig(json.config);
       setLanes(json.lanes);
+      setSelectedLane(null);
       setDirty(false);
-      setLivePlan(null);
       setMessage(
         `Locked ${json.lockedAdded?.length ?? 0} route(s) >= SH${minLockRouteNum} to their current WMS lanes.`,
       );
@@ -227,126 +202,40 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     }
   }
 
-  async function handlePreviewLivePlan() {
-    if (!wmsConnection || !selectedDate || busy) return;
-    if (dirty) {
-      setError("Save your configuration changes before previewing against WMS.");
-      return;
-    }
-    setBusy(true);
-    setError("");
-    setMessage("");
-    setConfirmApply(false);
-    try {
-      const res = await fetch("/api/staging-lanes/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dispatchDate: selectedDate, connectionId: wmsConnection.id }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string } & Partial<LivePlanResponse>;
-      if (!res.ok || !json.ok || !json.plan || !json.reviewId) throw new Error(json.error || "Failed to build staging plan.");
-      setLivePlan({
-        reviewId: json.reviewId,
-        dispatchDate: json.dispatchDate || selectedDate,
-        manifest: json.manifest ?? null,
-        wmsRouteCount: json.wmsRouteCount ?? 0,
-        plan: json.plan,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to preview plan.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleApplyPlan() {
-    if (!wmsConnection || !selectedDate || busy || !livePlan || livePlan.dispatchDate !== selectedDate) return;
-    setConfirmApply(false);
-    setLivePlan(null);
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const res = await fetch("/api/staging-lanes/apply", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewId: livePlan.reviewId, dispatchDate: selectedDate, connectionId: wmsConnection.id }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        verificationError?: string;
-        appliedCount?: number;
-        failedCount?: number;
-        totalOperations?: number;
-        results?: { routeNumber: string; ok: boolean; error?: string }[];
-        error?: string;
-      };
-      if (!res.ok || !json.ok) throw new Error(json.error || "Failed to apply staging lanes.");
-      const failed = (json.results || []).filter((r) => !r.ok);
-      if (failed.length > 0) {
-        setError(`Applied ${json.appliedCount}/${json.totalOperations}. Failures: ${failed.map((f) => `${f.routeNumber}: ${f.error}`).join("; ")}`);
-      } else if (json.verificationError) {
-        setError(json.verificationError);
-      } else {
-        setMessage(`Applied ${json.appliedCount} staging lane update(s) to WMS for ${selectedDate}.`);
-      }
-      setConfirmApply(false);
-      // Re-preview so the table reflects the updated WMS state
-      const refreshRes = await fetch("/api/staging-lanes/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dispatchDate: selectedDate, connectionId: wmsConnection.id }),
-      });
-      const refreshJson = (await refreshRes.json()) as { ok?: boolean } & Partial<LivePlanResponse>;
-      if (refreshRes.ok && refreshJson.ok && refreshJson.plan && refreshJson.reviewId) {
-        setLivePlan({
-          reviewId: refreshJson.reviewId,
-          dispatchDate: refreshJson.dispatchDate || selectedDate,
-          manifest: refreshJson.manifest ?? null,
-          wmsRouteCount: refreshJson.wmsRouteCount ?? 0,
-          plan: refreshJson.plan,
-        });
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to apply staging lanes.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleDateChange(nextDate: string) {
     setSelectedDate(nextDate);
-    setLivePlan(null);
-    setConfirmApply(false);
     if (!nextDate) {
       setActiveManifest(null);
       setManifestRoutes(null);
       return;
     }
+    setActiveManifest(null);
+    setManifestRoutes(null);
+    setError("");
     setLoadingDate(true);
     try {
       const res = await fetch(`/api/staging-lanes?date=${encodeURIComponent(nextDate)}`);
       const json = (await res.json()) as {
         ok?: boolean;
+        error?: string;
         manifest?: WorkspaceData["manifest"];
         previewPlan?: StagingPlanResult | null;
       };
-      if (res.ok && json.ok) {
-        setActiveManifest(json.manifest ?? null);
-        setManifestRoutes(
-          json.previewPlan
-            ? json.previewPlan.assignments
-                .filter((a) => a.onManifest)
-                .map((a) => ({
-                  routeCode: a.routeCode,
-                  driverName: a.driverName,
-                  totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
-                }))
-            : null,
-        );
-      }
-    } catch {
-      // Ignore transient preview fetch errors
+      if (!res.ok || !json.ok) throw new Error(json.error || "Unable to load the manifest.");
+      setActiveManifest(json.manifest ?? null);
+      setManifestRoutes(
+        json.previewPlan
+          ? json.previewPlan.assignments
+              .filter((a) => a.onManifest)
+              .map((a) => ({
+                routeCode: a.routeCode,
+                driverName: a.driverName,
+                totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
+              }))
+          : null,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load the manifest.");
     } finally {
       setLoadingDate(false);
     }
@@ -361,431 +250,129 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     });
   }, [config, lanes, manifestRoutes]);
 
-  const displayedPlan = livePlan?.plan ?? localPreviewPlan;
+  function editConfig(change: Partial<StagingLaneConfigState>) {
+    setConfig(current => ({ ...current, ...change }));
+    setMessage("");
+    setDirty(true);
+  }
 
+  function openStaging() {
+    if (!dirty || window.confirm("Discard unsaved lane rules and open staging?")) {
+      router.push("/tools/staging-lanes?date=" + encodeURIComponent(selectedDate));
+    }
+  }
+
+  const selected = activeLaneObj;
   return (
-    <div className="space-y-6">
-      {error && (
-        <div role="alert" className="alert alert-error">
-          <span>{error}</span>
-        </div>
-      )}
-      {message && (
-        <div role="status" className="alert alert-success">
-          <span>{message}</span>
-        </div>
-      )}
-
-      {/* Rules & WMS Controls */}
-      <section className="card bg-base-100 border border-base-300 shadow-sm">
-        <div className="card-body p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className={`inline-block w-2.5 h-2.5 rounded-full ${wmsConnected ? "bg-success" : "bg-base-300"}`} />
-              <span className="text-sm font-medium">
-                {wmsConnected ? `WMS Connected (${wmsConnection?.dmpUser || "ready"})` : "WMS Relay not connected"}
-              </span>
-              {!wmsConnected && (
-                <Link href="/configuration" className="link link-primary text-xs">
-                  Connect WMS
-                </Link>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-1.5 text-xs">
-                <span>Lock routes ≥ SH</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={999}
-                  className="input input-bordered input-xs w-16 font-mono"
-                  value={minLockRouteNum}
-                  onChange={(e) => setMinLockRouteNum(Math.max(1, Number(e.target.value) || 21))}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn btn-xs btn-outline btn-secondary"
-                disabled={!wmsConnected || busy}
-                onClick={() => void handleSyncLocksFromWms()}
-              >
-                Lock From Current WMS Lanes
-              </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${dirty ? "btn-primary" : "btn-outline"}`}
-                disabled={busy || !dirty}
-                onClick={() => void saveConfiguration()}
-              >
-                {busy ? "Saving…" : dirty ? "Save Rules & Locks" : "Saved"}
-              </button>
+    <WorkflowFrame action="rules" navigation={{ staging: openStaging, rules: () => {} }} busy={busy}
+      header={<button disabled={busy} onClick={openStaging}>Set staging lanes →</button>}>
+      <div className="tf-row sl-between">
+        <h1>Lane rules &amp; locks</h1>
+        <button className="tf-primary" disabled={busy || !dirty} onClick={saveConfiguration}>
+          {busy ? "Saving…" : dirty ? "Save rules & locks" : "Rules saved"}
+        </button>
+      </div>
+      {error && <p role="alert" className="tf-notice tf-error">{error}</p>}
+      {message && <p role="status" className="tf-notice tf-good">{message}</p>}
+      <fieldset className="tf-stack" disabled={busy}>
+        <section className="tf-card">
+          <div className="tf-row sl-between">
+            <h2>Shakopee warehouse</h2>
+            <div className="tf-row sl-key">
+              <span data-kind="open">{counts.open} open</span>
+              <span data-kind="locked">◆ {counts.locked} locked</span>
+              <span data-kind="blocked">× {counts.blocked} blocked</span>
             </div>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-base-200">
-            <label className="form-control">
-              <span className="label-text text-xs font-semibold mb-1">Dynamic Fill Order (Furthest Distance First)</span>
-              <select
-                className="select select-bordered select-sm"
-                value={config.fillStrategy}
-                onChange={(e) => {
-                  setConfig((c) => ({ ...c, fillStrategy: e.target.value as StagingLaneConfigState["fillStrategy"] }));
-                  setDirty(true);
-                  setLivePlan(null);
-                }}
-              >
-                <option value="letter_first">Lane Letter First (All A&apos;s, then B&apos;s, C&apos;s, D&apos;s)</option>
-                <option value="door_first">Door First (A→B→C→D per door)</option>
+          <p className="tf-muted">Select a lane to reserve it for a route or block it. A is closest to the door. The longest route gets the first open lane (#1). Door controls leave locks in place.</p>
+          <WarehouseFloor lanes={lanes} renderLane={lane => {
+            const kind = lane.lockedRoute ? "locked" : lane.blocked ? "blocked" : "open";
+            const label = lane.lockedRoute || (lane.blocked ? "×" : "#" + openOrderMap.get(lane.lane));
+            return <button className="sl-slot" key={lane.lane} data-kind={kind} aria-pressed={lane.lane === selectedLane}
+              aria-label={lane.lane + " · " + kind + " " + label} onClick={() => openLaneEditor(lane)}>
+              <span>{lane.letter}{lane.lockedRoute ? " ◆" : ""}</span>{label}
+            </button>;
+          }} renderDoor={(door, slots) => {
+            const free = slots.filter(lane => !lane.lockedRoute);
+            const block = free.some(lane => !lane.blocked);
+            const label = block ? "Block" : "Open";
+            return free.length > 0 && <button className="sl-door-button" aria-label={label + " unlocked lanes at door " + door}
+              onClick={() => toggleDoorBlocked(door, block)}>{label}</button>;
+          }}/>
+          {selected && <div className="tf-row tf-divider">
+            <strong>{selected.lane}</strong>
+            <input aria-label="Route to lock" maxLength={32} placeholder="SH25" value={routeDraft}
+              style={{width:120}} onChange={e => setRouteDraft(e.target.value.toUpperCase())}/>
+            <button disabled={!routeDraft.trim()} className="tf-primary"
+              onClick={() => updateLane(selected.lane, { lockedRoute: routeDraft.trim() })}>Set lock</button>
+            {selected.lockedRoute
+              ? <button onClick={() => { setRouteDraft(""); updateLane(selected.lane, { lockedRoute: null }); }}>Unlock</button>
+              : <button onClick={() => updateLane(selected.lane, { blocked: !selected.blocked })}>
+                  {selected.blocked ? "Unblock lane" : "Block lane"}
+                </button>}
+            <button onClick={() => setSelectedLane(null)}>Close</button>
+          </div>}
+        </section>
+        <section className="tf-card">
+          <h2>Assignment rules</h2>
+          <div className="tf-fields">
+            <label className="tf-field">Fill order
+              <select value={config.fillStrategy} onChange={e => editConfig({ fillStrategy: e.target.value as StagingLaneConfigState["fillStrategy"] })}>
+                <option value="letter_first">Letter first · all A lanes, then B</option>
+                <option value="door_first">Door first · A to E at each door</option>
               </select>
             </label>
-
-            <label className="form-control">
-              <span className="label-text text-xs font-semibold mb-1">Door Direction</span>
-              <select
-                className="select select-bordered select-sm"
-                value={config.doorDirection}
-                onChange={(e) => {
-                  setConfig((c) => ({ ...c, doorDirection: e.target.value as StagingLaneConfigState["doorDirection"] }));
-                  setDirty(true);
-                  setLivePlan(null);
-                }}
-              >
-                <option value="asc">Low → High Doors (e.g. 9 → 12)</option>
-                <option value="desc">High → Low Doors (e.g. 12 → 9)</option>
+            <label className="tf-field">Door direction
+              <select value={config.doorDirection} onChange={e => editConfig({ doorDirection: e.target.value as StagingLaneConfigState["doorDirection"] })}>
+                <option value="asc">Low to high · 9 → 12</option>
+                <option value="desc">High to low · 12 → 9</option>
               </select>
             </label>
-
-            <label className="label cursor-pointer justify-start gap-3 self-end py-1">
-              <input
-                type="checkbox"
-                className="checkbox checkbox-sm checkbox-primary"
-                checked={config.clearInactiveRoutes}
-                onChange={(e) => {
-                  setConfig((c) => ({ ...c, clearInactiveRoutes: e.target.checked }));
-                  setDirty(true);
-                  setLivePlan(null);
-                }}
-              />
-              <span className="label-text text-sm">Clear staging lane on inactive unlocked routes</span>
+            <label className="tf-row"><input type="checkbox" checked={config.clearInactiveRoutes}
+              onChange={e => editConfig({ clearInactiveRoutes: e.target.checked })}/>Clear inactive, unlocked routes</label>
+          </div>
+          <div className="tf-row tf-divider sl-between">
+            <h3>Import locks from WMS</h3>
+            {wmsConnected ? <span className="tf-muted">Connected · {wmsConnection?.dmpUser || "WMS"}</span>
+              : <a className="tf-text-link" href="/configuration" target="_blank" rel="noopener noreferrer">Connect WMS ↗</a>}
+          </div>
+          <p className="tf-muted">Save your edits first. Importing immediately saves matching routes at their current WMS lanes in TemcoTools.</p>
+          <div className="tf-row">
+            <label className="tf-row">Starting at SH
+              <input type="number" min={1} max={999} value={minLockRouteNum}
+                onChange={e => setMinLockRouteNum(Math.max(1, Number(e.target.value)))}/>
             </label>
+            <button disabled={!wmsConnected || dirty || minLockRouteNum > 999} onClick={handleSyncLocksFromWms}>Import &amp; save locks</button>
           </div>
+        </section>
+      </fieldset>
+      <section className="tf-card">
+        <div className="tf-row sl-between">
+          <h2>Preview with a saved manifest</h2>
+          <input aria-label="Manifest date" type="date" disabled={loadingDate} value={selectedDate}
+            onChange={e => void handleDateChange(e.target.value)}/>
         </div>
-      </section>
-
-      {/* Interactive Floor Grid */}
-      <section className="card bg-base-100 border border-base-300 shadow-sm">
-        <div className="card-body p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="card-title text-lg">Floor Lane Map (Doors &amp; Locks)</h2>
-              <p className="text-xs text-base-content/65">
-                Click any lane to block/unblock it or lock a specific route. Open lanes show their exact fill priority (#1 = furthest distance route).
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <span className="badge badge-success badge-outline">{counts.open} open</span>
-              <span className="badge badge-primary badge-outline">{counts.locked} route-locked</span>
-              <span className="badge badge-ghost">{counts.blocked} blocked</span>
-            </div>
-          </div>
-
-          {activeLaneObj && (
-            <div className="rounded-xl border border-primary/40 bg-primary/5 p-3 flex flex-wrap items-end gap-3">
-              <div>
-                <div className="text-xs text-base-content/60">Selected Lane</div>
-                <div className="font-mono font-bold text-base">{activeLaneObj.lane}</div>
-              </div>
-
-              <label className="form-control">
-                <span className="label-text text-xs mb-1">Lock Route to {activeLaneObj.lane}</span>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    className="input input-bordered input-xs w-28 font-mono uppercase"
-                    placeholder="e.g. SH25"
-                    value={routeDraft}
-                    onChange={(e) => setRouteDraft(e.target.value.toUpperCase())}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-primary"
-                    onClick={() => updateLane(activeLaneObj.lane, { lockedRoute: routeDraft.trim() || null })}
-                  >
-                    Set Lock
-                  </button>
-                  {activeLaneObj.lockedRoute && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() => {
-                        setRouteDraft("");
-                        updateLane(activeLaneObj.lane, { lockedRoute: null });
-                      }}
-                    >
-                      Unlock
-                    </button>
-                  )}
-                </div>
-              </label>
-
-              {!activeLaneObj.lockedRoute && (
-                <button
-                  type="button"
-                  className={`btn btn-xs ${activeLaneObj.blocked ? "btn-success" : "btn-neutral"}`}
-                  onClick={() => updateLane(activeLaneObj.lane, { blocked: !activeLaneObj.blocked })}
-                >
-                  {activeLaneObj.blocked ? "Unblock Lane" : "Block Lane (Unused)"}
-                </button>
-              )}
-
-              <button type="button" className="btn btn-xs btn-ghost ml-auto" onClick={() => setSelectedLane(null)}>
-                Close
-              </button>
-            </div>
-          )}
-
-          <div className="overflow-x-auto">
-            <table className="table table-xs">
-              <thead>
-                <tr>
-                  <th className="w-24">Door</th>
-                  {letters.map((letter) => (
-                    <th key={letter} className="text-center font-mono">
-                      Lane {letter} {letter === "A" ? "(Front)" : ""}
-                    </th>
-                  ))}
-                  <th className="w-32 text-right">Door Quick Toggle</th>
-                </tr>
-              </thead>
-              <tbody>
-                {doors.map(([door, doorLanes]) => {
-                  const byLetter = new Map(doorLanes.map((l) => [l.letter, l]));
-                  const unlockedInDoor = doorLanes.filter((l) => !l.lockedRoute);
-                  const allUnlockedBlocked = unlockedInDoor.length > 0 && unlockedInDoor.every((l) => l.blocked);
-                  return (
-                    <tr key={door}>
-                      <td className="font-mono font-bold">Door {door}</td>
-                      {letters.map((letter) => {
-                        const lane = byLetter.get(letter);
-                        if (!lane) {
-                          return (
-                            <td key={letter} className="text-center text-base-content/25">
-                              —
-                            </td>
-                          );
-                        }
-                        const priority = openOrderMap.get(lane.lane);
-                        const isSelected = selectedLane === lane.lane;
-                        return (
-                          <td key={letter} className="p-1">
-                            <button
-                              type="button"
-                              onClick={() => openLaneEditor(lane)}
-                              className={`w-full rounded-lg border px-2 py-1.5 text-left transition ${
-                                isSelected ? "ring-2 ring-primary" : ""
-                              } ${
-                                lane.lockedRoute
-                                  ? "bg-primary/15 border-primary text-primary-content"
-                                  : lane.blocked
-                                    ? "bg-base-200 border-base-300 text-base-content/45"
-                                    : "bg-success/10 border-success/50 hover:bg-success/20"
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="font-mono text-[11px] font-semibold text-base-content">{lane.lane}</span>
-                                {priority ? (
-                                  <span className="badge badge-success badge-xs font-mono">#{priority}</span>
-                                ) : lane.lockedRoute ? (
-                                  <span className="badge badge-primary badge-xs font-mono">🔒 {lane.lockedRoute}</span>
-                                ) : (
-                                  <span className="badge badge-ghost badge-xs">Blocked</span>
-                                )}
-                              </div>
-                            </button>
-                          </td>
-                        );
-                      })}
-                      <td className="text-right">
-                        {unlockedInDoor.length > 0 && (
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-ghost"
-                            onClick={() => toggleDoorBlocked(door, !allUnlockedBlocked)}
-                          >
-                            {allUnlockedBlocked ? "Open Door" : "Block Door"}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+        <p className="tf-muted">This preview includes unsaved edits. Save your rules and select Set Staging Lanes to compare with WMS and approve changes.</p>
+        <div className="tf-row sl-switch">
+          {initialWorkspace.manifestDates.slice(0, 7).map(d => <button key={d.manifestDate} disabled={loadingDate}
+            aria-pressed={selectedDate === d.manifestDate} onClick={() => void handleDateChange(d.manifestDate)}>
+            {d.manifestDate} · {d.routeCount} routes
+          </button>)}
+        </div>
+        {activeManifest && localPreviewPlan ? <>
+          <strong>Revision {activeManifest.revision} · {activeManifest.routeCount} routes · {localPreviewPlan.summary.lockedCount} locked · {localPreviewPlan.summary.dynamicAssignedCount} dynamic</strong>
+          {localPreviewPlan.warnings.map(w => <p key={w} className="tf-notice">{w}</p>)}
+          <div className="sl-scroll">
+            <table className="sl-table">
+              <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>Rule</th><th>Proposed lane</th></tr></thead>
+              <tbody>{localPreviewPlan.assignments.map(row => <tr key={row.routeCode}>
+                <td>{row.routeCode}</td><td>{row.driverName || "—"}</td><td>{row.distanceKm === null ? "—" : row.distanceKm.toFixed(1) + " km"}</td>
+                <td>{row.locked ? "Locked" : "Dynamic"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
+              </tr>)}</tbody>
             </table>
           </div>
-        </div>
+        </> : <p className="tf-muted">{loadingDate ? "Loading manifest…" : "No manifest selected for preview. Choose a saved date above."}</p>}
       </section>
-
-      {/* Plan Preview & Push to WMS */}
-      <section className="card bg-base-100 border border-base-300 shadow-sm">
-        <div className="card-body p-4 space-y-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="card-title text-lg">Set Staging Lanes (Preview &amp; Apply)</h2>
-              <p className="text-xs text-base-content/65">
-                {loadingDate
-                  ? `Loading manifest for ${selectedDate}…`
-                  : activeManifest
-                    ? `Manifest ${activeManifest.manifestDate} Rev #${activeManifest.revision} (${activeManifest.routeCount} routes) + your current lane rules above.`
-                    : `No saved Route Manifest for ${selectedDate || "this date"}. Load one from Route Planner first.`}
-              </p>
-              {initialWorkspace.manifestDates.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                  <span className="text-[11px] text-base-content/60">Loaded manifests:</span>
-                  {initialWorkspace.manifestDates.slice(0, 7).map((d) => (
-                    <button
-                      key={d.manifestDate}
-                      type="button"
-                      className={`btn btn-xs ${selectedDate === d.manifestDate ? "btn-primary" : "btn-ghost border border-base-300"}`}
-                      onClick={() => void handleDateChange(d.manifestDate)}
-                    >
-                      {d.manifestDate} ({d.routeCount})
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="form-control">
-                <span className="label-text text-xs mb-1">Manifest Date</span>
-                <input
-                  type="date"
-                  className="input input-bordered input-sm"
-                  value={selectedDate}
-                  onChange={(e) => void handleDateChange(e.target.value)}
-                />
-              </label>
-
-              <button
-                type="button"
-                className="btn btn-sm btn-outline btn-primary"
-                disabled={!wmsConnected || !selectedDate || busy}
-                onClick={() => void handlePreviewLivePlan()}
-              >
-                Preview Against WMS
-              </button>
-
-              {livePlan && !livePlan.plan.warnings.length && livePlan.plan.wmsOperations.length > 0 && (
-                confirmApply ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-success"
-                      disabled={busy}
-                      onClick={() => void handleApplyPlan()}
-                    >
-                      Confirm Apply ({livePlan.plan.wmsOperations.length} calls)
-                    </button>
-                    <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={() => setConfirmApply(false)}>
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={busy}
-                    onClick={() => setConfirmApply(true)}
-                  >
-                    Apply to WMS ({livePlan.plan.summary.changedCount} routes)
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-
-          {displayedPlan && displayedPlan.warnings.length > 0 && (
-            <div className="alert alert-warning text-xs">
-              <ul className="list-disc pl-4 space-y-0.5">
-                {displayedPlan.warnings.map((w) => (
-                  <li key={w}>{w}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {displayedPlan ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap gap-2 text-xs">
-                <span className="badge badge-neutral">{displayedPlan.summary.activeManifestRoutes} manifest routes</span>
-                <span className="badge badge-primary badge-outline">{displayedPlan.summary.lockedCount} locked</span>
-                <span className="badge badge-success badge-outline">{displayedPlan.summary.dynamicAssignedCount} dynamic</span>
-                {livePlan && (
-                  <>
-                    <span className="badge badge-warning">{displayedPlan.summary.changedCount} to change</span>
-                    <span className="badge badge-error badge-outline">{displayedPlan.summary.clearedCount} to clear</span>
-                    <span className="badge badge-ghost">{displayedPlan.summary.unchangedCount} unchanged</span>
-                  </>
-                )}
-              </div>
-
-              <div className="overflow-x-auto max-h-[55vh]">
-                <table className="table table-xs table-pin-rows">
-                  <thead>
-                    <tr>
-                      <th>Route</th>
-                      <th>Type</th>
-                      <th className="text-right">Distance (km)</th>
-                      <th>Current WMS Lane</th>
-                      <th>Target Lane</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {displayedPlan.assignments.map((row) => (
-                      <tr key={row.routeCode}>
-                        <td className="font-mono font-semibold">{row.routeCode}</td>
-                        <td>
-                          {row.locked ? (
-                            <span className="badge badge-primary badge-xs">Locked</span>
-                          ) : row.onManifest ? (
-                            <span className="badge badge-info badge-xs">Dynamic</span>
-                          ) : (
-                            <span className="badge badge-ghost badge-xs">Inactive</span>
-                          )}
-                        </td>
-                        <td className="text-right font-mono">{row.distanceKm !== null ? row.distanceKm.toFixed(1) : "—"}</td>
-                        <td className="font-mono text-base-content/70">{row.currentLane || "—"}</td>
-                        <td className="font-mono font-semibold">{row.targetLane || "(Cleared)"}</td>
-                        <td>
-                          <span
-                            className={`badge badge-xs ${
-                              row.status === "unchanged"
-                                ? "badge-ghost"
-                                : row.status === "clear"
-                                  ? "badge-error"
-                                  : row.status === "move" || row.status === "assign"
-                                    ? "badge-success"
-                                    : "badge-warning"
-                            }`}
-                          >
-                            {row.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : (
-            <div className="text-sm text-base-content/65 py-4">
-              Select a date with a loaded Route Manifest and click <strong>Preview Against WMS</strong>.
-            </div>
-          )}
-        </div>
-      </section>
-    </div>
+    </WorkflowFrame>
   );
 }

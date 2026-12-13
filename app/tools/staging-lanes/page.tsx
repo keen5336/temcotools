@@ -1,7 +1,9 @@
 import NavBar from "@/components/NavBar";
 import StagingLanesClient from "@/components/staging-lanes/StagingLanesClient";
+import StagingLanesApplyClient from "@/components/staging-lanes/StagingLanesApplyClient";
 import { requireAuth } from "@/lib/auth";
 import { getStagingLanesWorkspace } from "@/lib/staging-lanes";
+import { workflowContext } from "@/lib/relay-workflow";
 
 export default async function StagingLanesPage({
   searchParams,
@@ -10,19 +12,14 @@ export default async function StagingLanesPage({
 }) {
   const session = await requireAuth();
   const query = await searchParams;
-  const rawDate = typeof query.date === "string" && query.date.trim() ? query.date.trim() : undefined;
-  const workspace = await getStagingLanesWorkspace(rawDate);
-
+  const { date, today, tomorrow } = await workflowContext({ date: query.date }, true);
+  const initialDate = date || tomorrow;
   return (
-    <div className="min-h-screen bg-base-200">
+    <div className="tf-page">
       <NavBar session={session} />
-      <main className="max-w-[1500px] mx-auto px-4 py-8">
-        <h1 className="text-2xl font-semibold mb-1">Staging Lanes</h1>
-        <p className="text-base-content/70 mb-6">
-          Configure blocked lanes, route-to-lane locks, and distance-based employee lane priority, then preview and push directly to WMS.
-        </p>
-        <StagingLanesClient initialWorkspace={workspace} />
-      </main>
+      {query.view === "rules"
+        ? <StagingLanesClient initialWorkspace={await getStagingLanesWorkspace(initialDate)}/>
+        : <StagingLanesApplyClient autoCheck={false} initialDate={initialDate} today={today} tomorrow={tomorrow} signedIn/>}
     </div>
   );
 }

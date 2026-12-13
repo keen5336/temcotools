@@ -26,6 +26,7 @@ export type PickWaveManifestReadiness = {
     physicalCount: number;
     serviceCount: number;
     createdAt: string;
+    loadedAt: string;
     createdBy: string | null;
     isFreshToday: boolean;
   } | null;
@@ -76,7 +77,8 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
         })
       : null;
 
-  const manifestFresh = latestManifest ? isSameWarehouseDay(latestManifest.createdAt, now) : false;
+  const loadedAt = latestManifest?.lastLoadedAt ?? latestManifest?.createdAt;
+  const manifestFresh = loadedAt ? isSameWarehouseDay(loadedAt, now) : false;
   const inventoryFresh = latestSync ? isSameWarehouseDay(latestSync.createdAt, now) : false;
 
   const warnings: string[] = [];
@@ -85,7 +87,7 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
       `No Route Manifest has been loaded for ${dispatchDate}. Load it from Route Planner via Connect Temco → Load Manifest first.`,
     );
   } else if (!manifestFresh) {
-    const loadedDay = warehouseCalendarDay(latestManifest.createdAt);
+    const loadedDay = warehouseCalendarDay(loadedAt);
     warnings.push(
       `The latest manifest for ${dispatchDate} (Rev #${latestManifest.revision}) was loaded on ${loadedDay}, not today (${todayWarehouseDate}). Reload the manifest from Route Planner before building a pick wave.`,
     );
@@ -121,6 +123,7 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
           physicalCount: latestManifest.physicalCount,
           serviceCount: latestManifest.serviceCount,
           createdAt: latestManifest.createdAt.toISOString(),
+          loadedAt: (loadedAt ?? latestManifest.createdAt).toISOString(),
           createdBy: latestManifest.createdByUser?.displayName ?? null,
           isFreshToday: manifestFresh,
         }
@@ -177,6 +180,8 @@ export async function createPickWaveFromManifest(options: {
   userId: string;
   owner?: RelayOwner;
   connectionId?: string;
+  manifestSnapshotId?: string;
+  inventorySyncId?: string;
 }) {
   const name = options.name.trim();
   if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
@@ -186,6 +191,11 @@ export async function createPickWaveFromManifest(options: {
     throw new PickWaveValidationError(
       readiness.warnings[0] || "Manifest and WMS Inventory must both be updated today before creating a pick wave.",
     );
+  }
+
+  if ((options.manifestSnapshotId && options.manifestSnapshotId !== readiness.manifest.id) ||
+      (options.inventorySyncId && options.inventorySyncId !== readiness.inventory.id)) {
+    throw new PickWaveValidationError("The manifest or inventory changed. Check the latest sources before creating this wave.");
   }
 
   const manifestItems = await prisma.routeManifestItem.findMany({
@@ -239,6 +249,7 @@ export async function createPickWaveFromManifest(options: {
       matchedLpnCount: matched.matchedLpnCount,
       unmatchedSamples: matched.unmatchedSamples,
     },
+    routesWithoutLanes: routeMappings.filter(m => !m.stagingLocation).map(m => m.routeNumber),
     autoMappedStagingCount: routeMappings.filter((m) => Boolean(m.stagingLocation)).length,
     unmappedLocations,
   };

@@ -18,7 +18,7 @@
     "test:driver-paperwork": "tsx --test scripts/driver-paperwork/*.test.ts",
     "test:inventory-audit": "tsx --test scripts/inventory-audit.test.ts",
     "test:favorites": "tsx --test scripts/tool-favorites.test.ts",
-    "test:pick-wave-locations": "tsx --test scripts/pick-wave-locations.test.ts",
+    "test:pick-wave-locations": "tsx --test --test-concurrency=1 scripts/pick-wave-locations.test.ts scripts/pick-wave-workflow.test.ts",
     "test:mcp": "tsx --test --test-concurrency=1 scripts/mcp/*.test.ts"
   },
   "dependencies": {

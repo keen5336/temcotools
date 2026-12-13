@@ -52,6 +52,8 @@ export async function POST(req: NextRequest) {
       owner: session.apiRelaySessionId
         ? { userId: session.userId, sessionId: session.apiRelaySessionId }
         : undefined,
+      manifestSnapshotId: typeof input.manifestSnapshotId === "string" ? input.manifestSnapshotId : undefined,
+      inventorySyncId: typeof input.inventorySyncId === "string" ? input.inventorySyncId : undefined,
       connectionId: typeof input.connectionId === "string" ? input.connectionId : undefined,
     });
     return NextResponse.json({ ok: true, ...result }, { status: 201 });

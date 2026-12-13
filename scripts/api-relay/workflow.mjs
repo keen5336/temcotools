@@ -70,8 +70,9 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const controls = make("div", "tf-row");
   const note = make("p", "tf-muted");
   note.setAttribute("role", "status");
-  const confirm = button("", run, "tf-primary");
-  controls.append(confirm);
+  const confirm = button("", () => run(), "tf-primary");
+  const backup = button("Spreadsheet backup", () => run(true));
+  controls.append(confirm, backup);
   card.append(question, help, dates, controls, note);
   const results = make("section", "tf-card");
   results.setAttribute("aria-live", "polite");
@@ -91,7 +92,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
 
   let active, popup, nonce;
   const entries = planner ? { manifest: "Route Manifest" } : {
-    staging: "Set Staging Lanes", checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
+    staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
+    checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
   };
   const menu = Object.entries(entries).map(([id, label]) => {
     const item = button(label, () => select(id));
@@ -101,6 +103,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   nav.append(make("div", "tf-foot", "Shakopee, MN · Central time"));
   const titles = {
     staging: ["Dispatch date", "Manifest", "Review lanes", "WMS result"],
+    inventory: ["WMS connection", "Update inventory", "Result"],
+    wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
     checkout: ["Dispatch date", "Scan board", "Confirm drivers", "Result"],
     blockers: ["Dispatch date", "Scan board", "Inspect blockers", "Recheck"],
     manifest: ["Route manifest", "Load to Temco", "Result"],
@@ -114,6 +118,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       return li;
     }));
   }
+  const usesTemco = id => ["staging", "inventory", "wave"].includes(id);
   function select(id) {
     if (active === id) return;
     active = id;
@@ -123,20 +128,26 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     heading.textContent = planner ? "Load Manifest to Temco" : entries[id];
     const staging = id === "staging";
+    dates.hidden = planner || id === "inventory";
     question.textContent = planner ? "Check the date and selected drivers" :
-      staging ? "What date are you setting lanes for?" : "Which dispatch board should we scan?";
+      staging ? "What date are you setting lanes for?" :
+      id === "wave" ? "What date is this pick wave for?" :
+      id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
       staging: "We’ll check for a manifest loaded today in Shakopee. Review the proposed lanes before approving any changes.",
+      inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
+      wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
       checkout: "Scan for drivers who are loading and have no blockers. Review the ready routes before confirming check-out.",
       blockers: "Scan the board, choose a blocked route and review its items. Confirm each removal or unschedule separately, then scan again.",
       manifest: "Use the printed Route Manifest for all selected drivers. Load it once, then check the saved date, revision and route count below.",
     }[id];
     note.textContent = "";
-    todayButton.hidden = tomorrowButton.hidden = !staging;
-    boardButton.hidden = staging;
+    todayButton.hidden = tomorrowButton.hidden = !usesTemco(id);
+    boardButton.hidden = usesTemco(id);
     if (!planner) {
       output.replaceChildren();
       if (staging) date.value = tomorrow;
+      else if (usesTemco(id)) date.value = today;
       else board();
     }
     update();
@@ -145,19 +156,23 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   function update() {
     const text = output.textContent;
     const busy = planner ? load.disabled : checkout.disabled;
-    const staging = active === "staging";
+    const inventory = active === "inventory";
     for (const [, item] of menu) item.disabled = busy;
     date.disabled = boardButton.disabled = confirm.disabled = busy;
     results.hidden = !text;
-    if (staging) {
+    backup.hidden = active !== "wave";
+    backup.disabled = busy;
+    if (usesTemco(active)) {
       const connected = Boolean(getConnectionId());
       const pairing = ui.controls.firstElementChild.disabled && !connected;
       note.textContent = connected ? "Connected to WMS. Keep this tab open." :
         pairing || ui.status.textContent !== "Connect this signed-in tab to your Temco account."
-          ? ui.status.textContent : "Connect this WMS tab to Temco before checking the plan.";
-      confirm.textContent = connected ? "Check manifest →" : "Connect WMS";
+          ? ui.status.textContent : "Connect this WMS tab to Temco to continue.";
+      confirm.textContent = !connected ? "Connect WMS" : inventory ? "Review inventory update →" :
+        active === "wave" ? "Check manifest & inventory →" : "Check manifest →";
       confirm.disabled = pairing;
-      progress(text.startsWith("Verified ") ? 4 : 0);
+      const done = /^(Verified |Inventory updated|Pick wave created)/.test(text);
+      progress(done ? titles[active].length : inventory && connected ? 1 : 0);
     } else if (planner) {
       const saved = Boolean(output.querySelector("a"));
       confirm.textContent = busy ? "Loading…" : "Load Manifest to Temco";
@@ -173,30 +188,32 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
         output.querySelector("button") ? 2 : text ? 1 : 0);
     }
   }
-  function run() {
+  function run(spreadsheet = false) {
     if (planner) return load.click();
-    if (!date.reportValidity()) return;
-    if (active !== "staging") {
+    if (!spreadsheet && active !== "inventory" && !date.reportValidity()) return;
+    if (!usesTemco(active)) {
       boardDate.value = date.value;
       (active === "checkout" ? checkout : blockers).click();
       return;
     }
     const connectionId = getConnectionId();
-    if (!connectionId) return ui.controls.firstElementChild.click();
+    if (!connectionId && !spreadsheet) return ui.controls.firstElementChild.click();
     if (popup && !popup.closed) {
       popup.focus();
-      note.textContent = "A staging plan is already open. Change the date in that window.";
+      note.textContent = "A workflow is already open. Continue there or close that window first.";
       return;
     }
     // Temco's sign-in cookie requires a top-level window. Never put it in an external iframe.
     nonce = crypto.randomUUID();
-    const url = new URL("/tools/staging-lanes/apply", config.temcoOrigin);
-    url.search = new URLSearchParams({ date: date.value, origin: location.origin, nonce, connectionId, check: "1" });
+    const url = new URL(active === "staging" ? "/tools/staging-lanes/apply" : "/tools/pick-waves/create", config.temcoOrigin);
+    url.search = new URLSearchParams({ origin: location.origin, nonce, connectionId: connectionId || "", action: active,
+      ...(spreadsheet ? { backup: "1" } : active === "inventory" ? {} : { date: date.value, check: "1" }) });
     const width = Math.round(screen.availWidth * .94);
     const height = Math.round(screen.availHeight * .92);
     popup = window.open(url.href, "_blank", "popup=yes,resizable=yes,scrollbars=yes,width=" + width + ",height=" + height);
-    note.textContent = popup ? "Continue in the TemcoTools window for " + date.value + "." : "Allow Temco popups and check the manifest again.";
-    if (popup) progress(1);
+    if (output.childNodes.length) output.replaceChildren();
+    note.textContent = popup ? "Continue in the TemcoTools window." : "Allow Temco popups and try again.";
+    if (popup) progress(spreadsheet ? 0 : 1);
   }
   date.oninput = () => setDate(date.value);
   function onSwitch(event) {
@@ -204,7 +221,11 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     if (event.data.type === "temco-staging-lanes-applied" && active === "staging" && event.data.date) {
       date.value = event.data.date;
     }
-    if (event.data.type === "temco-workflow-switch" && ["checkout","blockers"].includes(event.data.action)) {
+    if (event.data.type === "temco-workflow-complete" && ["wave","inventory"].includes(event.data.action) && usesTemco(active)) {
+      select(event.data.action);
+      output.textContent = active === "wave" ? "Pick wave created in TemcoTools." : "Inventory updated in TemcoTools.";
+    }
+    if (event.data.type === "temco-workflow-switch" && Object.hasOwn(entries, event.data.action)) {
       select(event.data.action);
       window.focus();
     }

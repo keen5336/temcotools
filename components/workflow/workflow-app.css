@@ -1,0 +1,16 @@
+.tf-page {display:flex;flex-direction:column;height:100dvh}
+.temco-flow.tf-app {min-height:0;flex:1}
+.temco-flow .tf-field {display:grid;gap:6px;max-width:440px;font-weight:630;font-size:14px}
+.temco-flow .tf-field input {width:100%;text-align:left;cursor:text;font-weight:500;font-size:16px}
+.temco-flow select {padding:9px 12px;background:#fff;color:var(--ink);border:1px solid #bccbd9;border-radius:8px;font-size:14px;max-width:100%}
+.temco-flow a.tf-primary {color:white;background:var(--sea);border-color:var(--sea)}
+.temco-flow .tf-small {font-size:13px;padding:6px 11px}
+.temco-flow .tf-text-link {color:#155eb2;text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.temco-flow .tf-stack {display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.temco-flow .tf-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:16px}
+.temco-flow .tf-row input[type=checkbox] {width:18px;height:18px;accent-color:var(--sea)}
+.temco-flow .tf-row input[type=number] {width:84px;padding:8px}
+.temco-flow .tf-divider {border-top:1px solid var(--line);padding-top:16px}
+.temco-flow .tf-card h3 {font-weight:700}
+.temco-flow .tf-card :is(p,h2,strong) {overflow-wrap:anywhere}
+.temco-flow .tf-card input[type=file]::file-selector-button {cursor:pointer;padding:6px 12px;background:#eaf3ff;border-radius:5px;margin-right:10px;color:#12488d}
