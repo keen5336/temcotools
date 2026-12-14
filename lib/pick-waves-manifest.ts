@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { normalizeManifestDate } from "@/lib/manifests-core";

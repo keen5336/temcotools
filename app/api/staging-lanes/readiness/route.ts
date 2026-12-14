@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import { normalizeManifestDate, ManifestValidationError } from "@/lib/manifests-core";
 import { stagingReadiness } from "@/lib/staging-review";
 

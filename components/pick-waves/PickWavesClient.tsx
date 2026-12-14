@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
+import { useExperience } from "@/components/ExperienceProvider";
+import { singleOpenWave } from "@/lib/experience";
 import PickWaveLocationsEditor from "./PickWaveLocationsEditor";
 
 export interface PickWaveSummary {
@@ -22,11 +24,14 @@ export interface PickWaveSummary {
 export default function PickWavesClient({
   initialWaves,
   initialLocations,
+  chooseWave,
 }: {
+  chooseWave: boolean;
   initialWaves: PickWaveSummary[];
   initialLocations: string[];
 }) {
   const router = useRouter();
+  const { mobile } = useExperience();
   const [waves, setWaves] = useState(initialWaves);
   const [locations, setLocations] = useState(initialLocations);
   const [showArchived, setShowArchived] = useState(false);
@@ -36,6 +41,28 @@ export default function PickWavesClient({
     () => waves.filter((wave) => Boolean(wave.archivedAt) === showArchived),
     [waves, showArchived],
   );
+  const openId = mobile && !chooseWave ? singleOpenWave(waves) : null;
+  useEffect(() => {
+    if (openId) router.replace("/tools/pick-waves/" + encodeURIComponent(openId));
+  }, [openId, router]);
+
+  if (mobile) {
+    if (openId) return <p role="status">Opening pick wave…</p>;
+    const active = waves.filter(wave => !wave.archivedAt);
+    return <section className="space-y-3">
+      <h1 className="text-2xl font-bold">Pick Waves</h1>
+      {!active.length && <p>No active waves. Create a wave on Desktop to start picking.</p>}
+      {active.map(wave => <Link key={wave.id} href={"/tools/pick-waves/" + encodeURIComponent(wave.id)}
+        className="block p-4 bg-base-100 rounded-xl border border-base-300">
+        <span className="block font-bold break-words">{wave.name}</span>
+        <span className="text-sm">{formatDate(wave.createdAt)}</span>
+        <progress className="progress progress-primary" value={wave.scannedCount} max={wave.itemCount || 1} />
+        <span className="flex justify-between gap-2 text-sm">{wave.scannedCount} / {wave.itemCount} picked
+          <strong className="text-primary">{wave.scannedCount < wave.itemCount ? "Scan" : "Review"} →</strong>
+        </span>
+      </Link>)}
+    </section>;
+  }
   function handleArchive(wave: PickWaveSummary, archived: boolean) {
     startTransition(async () => {
       setError(null);
@@ -62,7 +89,7 @@ export default function PickWavesClient({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold mb-1">Pick Waves</h1>
-          <p className="text-base-content/70">Build a wave from the route manifest and WMS inventory, or open one to start scanning.</p>
+          <p className="text-base-content/70">Build a wave from the route manifest and WMS inventory, then manage staging and review picking progress.</p>
         </div>
         <Link className="btn btn-primary" href="/tools/pick-waves/create">Create Pick Wave →</Link>
       </div>

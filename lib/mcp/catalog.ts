@@ -1,3 +1,5 @@
+import { createCodeSchema, updateCodeSchema, createRowSchema, updateRowSchema, reorderRowsSchema, upsertEntrySchema } from "@/lib/crew-schedule-core";
+import { recoveryRequest } from "@/lib/finals-recovery";
 import { z } from "zod";
 import { relaySaveInput } from "@/lib/api-relay/model";
 import { saveSchema, templateSchema } from "@/lib/driver-paperwork/templates";
@@ -94,6 +96,18 @@ export const ACTIONS: readonly AppAction[] = [
   route("staging_lanes.sync_locks", "Pull live WMS Warehouse Routes and lock routes >= minRouteNumber (default 21) to their current WMS staging lanes.", "write", "POST", "/api/staging-lanes/sync-locks", z.object({ connectionId: id.optional(), minRouteNumber: z.number().int().min(0).max(999).optional() }).strict()),
   route("staging_lanes.plan", "Compute the live Staging Lanes assignment plan (moves and clears) against WMS Warehouse Routes and the latest manifest for dispatchDate.", "read", "POST", "/api/staging-lanes/plan", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
   route("staging_lanes.apply", "Apply a reviewed plan to WMS. Supply reviewId from staging_lanes.plan after approval.", "write", "POST", "/api/staging-lanes/apply", z.object({ reviewId: z.string().length(64), dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
+  route("crew.board", "Read the crew schedule for optional start and end dates (YYYY-MM-DD).", "read", "GET", "/api/crew-schedule"),
+  route("crew.entry", "Set a schedule entry or clear its code.", "write", "PUT", "/api/crew-schedule/entry", upsertEntrySchema),
+  route("crew.rows.create", "Add an employee or divider.", "write", "POST", "/api/crew-schedule/rows", createRowSchema),
+  route("crew.rows.reorder", "Reorder crew rows.", "write", "POST", "/api/crew-schedule/rows/reorder", reorderRowsSchema),
+  route("crew.rows.update", "Edit or archive a crew row.", "write", "PATCH", "/api/crew-schedule/rows/[id]", updateRowSchema),
+  route("crew.rows.delete", "Delete a crew row.", "write", "DELETE", "/api/crew-schedule/rows/[id]"),
+  route("crew.rows.history", "Read an employee's schedule history.", "read", "GET", "/api/crew-schedule/rows/[id]/history"),
+  route("crew.codes", "List schedule codes.", "read", "GET", "/api/crew-schedule/codes"),
+  route("crew.codes.create", "Create a schedule code.", "write", "POST", "/api/crew-schedule/codes", createCodeSchema),
+  route("crew.codes.update", "Edit a schedule code.", "write", "PATCH", "/api/crew-schedule/codes/[code]", updateCodeSchema),
+  route("crew.import", "Import a schedule workbook. Use form.dryRun=true to preview and form.archiveInactive=false to keep inactive rows.", "write", "POST", "/api/crew-schedule/import", undefined, true),
+  route("finals.recover", "Look up missing labels on a connected WMS relay or approve a reviewed selection. Approval saves inventory and updates the Final.", "write", "POST", "/api/finals/[id]/recover", recoveryRequest),
   route("finals.list", "List Finals reports with total/lane completion percentages and available manifest dates.", "read", "GET", "/api/finals"),
   route("finals.create", "Create a new Finals report locking in the latest manifest for dispatchDate merged with WMS Inventory LPNs and lane assignments.", "write", "POST", "/api/finals", finalsCreateSchema),
   route("finals.get", "Read one Finals report with overall/per-lane percentages, all items, timestamps, scan vs manual UI indicators, and amendments.", "read", "GET", "/api/finals/[id]"),

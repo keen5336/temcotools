@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 
 type WorksheetValue = ExcelJS.CellValue | null | undefined;
 export type WorkbookInputBuffer = Parameters<ExcelJS.Workbook["xlsx"]["load"]>[0];

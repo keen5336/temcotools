@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { normalizeManifestDate, type ManifestRouteSummary } from "@/lib/manifests-core";

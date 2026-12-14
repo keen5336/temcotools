@@ -16,7 +16,12 @@ export default function ApiRelayPairClient({ origin, pathname, nonce, challenge 
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Pairing failed.");
       if (hasOpener) {
-        window.opener.postMessage({ type: "temco-api-relay-pair", nonce, token: result.token, relayId: binding.relayId, relayRevision: binding.relayRevision }, origin);
+        // Only copy presentation values across origins, never storage or site styles.
+        const style = getComputedStyle(document.documentElement);
+        const colors = Object.fromEntries(["base-100", "base-200", "base-300", "base-content", "primary",
+          "primary-content", "neutral", "neutral-content", "accent", "success", "warning", "error"]
+          .map(key => [key, style.getPropertyValue("--color-" + key).trim()]));
+        window.opener.postMessage({ palette: { colors, scheme: style.colorScheme }, type: "temco-api-relay-pair", nonce, token: result.token, relayId: binding.relayId, relayRevision: binding.relayRevision }, origin);
       }
       // Refresh the shared layout so its authenticated lease starts immediately.
       router.refresh();

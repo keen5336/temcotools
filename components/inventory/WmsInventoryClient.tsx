@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useExperience } from "@/components/ExperienceProvider";
 import type { WmsInventoryBoard, WmsInventorySyncSummary } from "@/lib/wms-inventory";
 
 type RelayConnection = {
@@ -24,6 +25,11 @@ function formatDateTime(iso: string) {
 }
 
 export default function WmsInventoryClient({ initialBoard }: { initialBoard: WmsInventoryBoard }) {
+  const { mobile } = useExperience();
+  return mobile ? <InventoryLookup initialBoard={initialBoard}/> : <DesktopInventory initialBoard={initialBoard}/>;
+}
+
+function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard }) {
   const [board, setBoard] = useState<WmsInventoryBoard>(initialBoard);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
@@ -450,4 +456,55 @@ export default function WmsInventoryClient({ initialBoard }: { initialBoard: Wms
       </section>
     </div>
   );
+}
+
+// Read the saved inventory only. Live sync and spreadsheet imports stay on Desktop.
+function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) {
+  const [input, setInput] = useState("");
+  const [results, setResults] = useState<WmsInventoryBoard | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const field = useRef<HTMLInputElement>(null);
+  async function search(page: number) {
+    if (!input.trim() || loading) return;
+    setLoading(true);
+    setError("");
+    setResults(null);
+    try {
+      const params = new URLSearchParams({ search: input.trim(), hideDelivered: "false", page: String(page), pageSize: "20" });
+      const res = await fetch("/api/wms-inventory?" + params, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.board) throw new Error(data.error || "Lookup failed.");
+      setResults(data.board);
+      field.current?.select();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to search inventory.");
+    } finally { setLoading(false); }
+  }
+  const sync = (results ?? initialBoard).latestSync;
+  return <section className="space-y-4">
+    <div><h1 className="text-2xl font-bold">Inventory Lookup</h1>
+      <p className="text-sm text-base-content/70">{sync ? "Last synced " + formatDateTime(sync.createdAt) : "No inventory sync yet"}</p></div>
+    <form onSubmit={e => { e.preventDefault(); void search(1); }} className="flex gap-2">
+      <input className="input min-w-0 flex-1" type="search" aria-label="LPN, order or SKU" placeholder="LPN, order or SKU"
+        ref={field} value={input} readOnly={loading} onChange={e => { setInput(e.target.value); setResults(null); setError(""); }}/>
+      <button className="btn btn-primary" disabled={!input.trim() || loading}>{loading ? "Finding…" : "Find"}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {results && <>
+      <p className="text-sm" role="status">{results.total} matching LPNs</p>
+      {results.items.map(row => <article key={row.lpn} className="space-y-1 rounded-xl border border-base-300 bg-base-100 p-3 text-sm break-words">
+        <div className="flex flex-wrap justify-between items-center gap-1"><strong className="break-all">{row.lpn}</strong>
+          <span className="badge badge-neutral">{row.status}</span></div>
+        <p>{row.description}</p><p>Order {row.orderNumber || "—"} · SKU {row.sku || "—"}</p>
+        <p>{[row.vendor, row.trackingNumber, row.receivedDate].filter(Boolean).join(" · ")}</p>
+        {row.supplement && <p className="font-semibold">{row.supplement.conflict ? "Inventory conflict" : row.supplement.pending ? "Awaiting report" : "In report"}</p>}
+      </article>)}
+      {results.pageCount > 1 && <div className="flex justify-between items-center">
+        <button className="btn" disabled={results.page <= 1} onClick={() => void search(results.page - 1)}>Previous</button>
+        {results.page} / {results.pageCount}
+        <button className="btn" disabled={results.page >= results.pageCount} onClick={() => void search(results.page + 1)}>Next</button>
+      </div>}
+    </>}
+  </section>;
 }

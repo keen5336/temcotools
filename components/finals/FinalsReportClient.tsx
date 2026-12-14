@@ -1,5 +1,6 @@
 "use client";
 
+import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -32,6 +33,7 @@ export default function FinalsReportClient({
   initialReport: FinalsReportDetail;
   canDelete: boolean;
 }) {
+  const { mobile } = useExperience();
   const router = useRouter();
   const api = useApiRelays();
   const [report, setReport] = useState(initialReport);
@@ -198,6 +200,23 @@ export default function FinalsReportClient({
       setBusy(false);
     }
   }
+
+  if (mobile) return <div className="space-y-3">
+    <Link className="link link-primary text-sm" href="/tools/finals">← All Finals</Link>
+    <h1 className="text-xl font-bold break-words">{report.title}</h1>
+    <p>{report.archivedAt ? "Archived" : "Choose a lane"} · {report.summary.remainingCount} LPNs left</p>
+    {report.summary.lanes.length === 0 && <p>No lanes with LPNs in this Final.</p>}
+    {report.summary.lanes.map(lane =>
+      <Link key={lane.lane} href={"/tools/finals/" + encodeURIComponent(report.id) + "/lanes/" + encodeURIComponent(lane.lane)}
+        className="flex justify-between items-center gap-3 rounded-xl border border-base-300 bg-base-100 p-3">
+        <div className="min-w-0"><h2 className="font-mono text-lg font-bold">{lane.lane}</h2>
+          <span className="text-sm break-words">{lane.routes.join(", ")}</span></div>
+        <div className="text-right text-sm shrink-0">
+          <strong className={lane.completed ? "text-success" : "text-primary"}>{lane.completed ? "Complete" : lane.remainingCount + " left"}</strong>
+          <div>{lane.finalizedCount}/{lane.totalItems} finalized</div>
+        </div>
+      </Link>)}
+  </div>;
 
   const statusBadge = report.archivedAt
     ? { label: "Archived", cls: "badge-neutral" }
@@ -366,7 +385,7 @@ export default function FinalsReportClient({
           <div>
             <h2 className="text-lg font-semibold">Lanes ({report.summary.lanes.length})</h2>
             <p className="text-xs text-base-content/65">
-              Tap a lane to view its items, enter scanning mode, or mark items finalized.
+              Open a lane to review items or mark them finalized.
             </p>
           </div>
         </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -27,6 +28,7 @@ const DRAFT_STORAGE_KEY = "mars_audit_local_draft_v1";
 const DEVICE_STORAGE_KEY = "mars_audit_device_id_v1";
 
 export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps) {
+  const { mobile } = useExperience();
   const router = useRouter();
   const [draft, setDraft] = useState<LocalAuditDraft | null>(null);
   const [history, setHistory] = useState(initialHistory);
@@ -49,6 +51,7 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
   const draftRef = useRef<LocalAuditDraft | null>(null);
 
   useEffect(() => {
+    if (!mobile) return;
     const timeout = window.setTimeout(() => {
       const deviceId = loadOrCreateDeviceId();
       const savedDraft = loadDraft();
@@ -60,17 +63,17 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
       setReady(true);
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, []);
+  }, [mobile]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!mobile || !ready) return;
     if (draft) {
       window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
       return;
     }
 
     window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-  }, [draft, ready]);
+  }, [draft, ready, mobile]);
 
   const summary = useMemo(() => {
     const scans = draft?.scans ?? [];
@@ -220,11 +223,12 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+      {mobile && <>
+      {draft && <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
         <CounterCard label="Total Scans" value={summary.totalScans} tone="default" />
         <CounterCard label="Unique" value={summary.uniqueScans} tone="success" />
         <CounterCard label="Scanned Twice+" value={summary.duplicateScans} tone="warning" />
-      </div>
+      </div>}
 
       <section className="card bg-base-100 border border-base-200 shadow-sm">
         <div className="card-body gap-5">
@@ -238,19 +242,19 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
                 </p>
               ) : (
                 <p className="text-sm text-base-content/70">
-                  Start an audit to begin scanning locally on this Zebra device.
+                  Scan on this device, then submit the finished audit.
                 </p>
               )}
             </div>
 
             <div className="flex flex-wrap gap-2">
-              <button
+              {!draft ? <button
                 className="btn btn-primary"
                 onClick={handleStartAudit}
                 disabled={Boolean(draft) || isPending || !ready}
               >
                 Start Audit
-              </button>
+              </button> : <>
               <button
                 className="btn btn-outline"
                 onClick={handleDiscardDraft}
@@ -264,24 +268,19 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
                 disabled={!draft || !draft.scans.length || isPending}
               >
                 Submit Audit
-              </button>
+              </button></>}
             </div>
           </div>
 
-          {draft ? <ScannerCapture title="MARS Audit Scanning" description="Capture request numbers continuously without opening the keyboard." onScan={handleSubmitScan} enabled={!isPending} autoActivate count={summary.totalScans} countLabel="scans" feedback={lastScanned ? { tone: lastScanned.duplicate ? "warning" : "success", title: lastScanned.duplicate ? "Duplicate captured" : "Captured locally", value: lastScanned.value, detail: lastScanned.duplicate ? "Already present in this audit." : "Stored on this device." } : null} result={lastScanned ? <div className="grid h-full place-items-center text-center"><div><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Most Recent Scan</p><p className="text-6xl sm:text-8xl font-black break-all mt-3">{lastScanned.value}</p><p className="mt-3 text-slate-300">{lastScanned.duplicate ? "Duplicate in this local audit draft." : "Stored locally on this device."}</p></div></div> : undefined} /> : <div className="alert alert-info"><span>Start an audit to enable scanning mode.</span></div>}
+          {draft ? <ScannerCapture title="MARS Audit Scanning" description="Capture request numbers continuously without opening the keyboard." onScan={handleSubmitScan} enabled={!isPending} autoActivate count={summary.totalScans} countLabel="scans" feedback={lastScanned ? { tone: lastScanned.duplicate ? "warning" : "success", title: lastScanned.duplicate ? "Duplicate captured" : "Captured locally", value: lastScanned.value, detail: lastScanned.duplicate ? "Already present in this audit." : "Stored on this device." } : null} result={lastScanned ? <div className="grid h-full place-items-center text-center"><div><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Most Recent Scan</p><p className="text-6xl sm:text-8xl font-black break-all mt-3">{lastScanned.value}</p><p className="mt-3 text-slate-300">{lastScanned.duplicate ? "Duplicate in this local audit draft." : "Stored locally on this device."}</p></div></div> : undefined} /> : null}
 
-          {lastScanned ? (
+          {lastScanned && (
             <div className={`rounded-2xl border p-5 ${lastScanned.duplicate ? "border-warning/40 bg-warning/10" : "border-success/40 bg-success/10"}`}>
               <p className="text-xs uppercase tracking-[0.2em] opacity-70 mb-2">Most Recent Scan</p>
               <p className="text-4xl font-semibold tracking-wide">{lastScanned.value}</p>
               <p className="mt-2 text-sm opacity-80">
                 {lastScanned.duplicate ? "Duplicate in this local audit draft." : "Stored locally on this device."}
               </p>
-            </div>
-          ) : (
-            <div className="rounded-2xl border border-dashed border-base-300 p-5 text-base-content/60">
-              The last scanned request number will stay prominent here so the operator can confirm
-              it was captured.
             </div>
           )}
 
@@ -318,7 +317,7 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
         </div>
       </section>
 
-      <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
+      {draft && <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-base-200">
           <h2 className="text-lg font-semibold text-base-content">Current Draft Scans</h2>
           <p className="text-sm text-base-content/70 mt-1">
@@ -354,9 +353,14 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
             </tbody>
           </table>
         </div>
-      </section>
-
-      <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
+      </section>}
+      </>}
+      {mobile ? <details className="bg-base-100 rounded-xl p-4">
+        <summary className="font-bold">Recent audit sessions</summary>
+        {history.length === 0 && <p>No submitted audits.</p>}
+        {history.map(audit => <Link key={audit.id} href={"/tools/mars/audit/" + encodeURIComponent(audit.id)}
+          className="block border-t border-base-200 py-3 text-sm">{formatDate(audit.completedAt)} · {audit.scanCount} scans →</Link>)}
+      </details> : <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-base-200">
           <h2 className="text-lg font-semibold text-base-content">Recent Audit Sessions</h2>
           <p className="text-sm text-base-content/70 mt-1">
@@ -408,7 +412,7 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
             </tbody>
           </table>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { auditItemWhere, escapeAuditCsv, parseAuditFilters } from "@/lib/inventory-audit";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 
 export const runtime = "nodejs";
 export async function GET(req: Request) {

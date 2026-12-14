@@ -11,7 +11,7 @@ function fixture(t, options = {}) {
   const elements = [], events = new Map(), sockets = [], requests = [], responses = new Map();
   const popup = { closed: false, close() { this.closed = true; } };
   const element = (tag) => {
-    const el = { tag, textContent: "", style: {}, children: [], append(...children) { this.children.push(...children); }, remove() { this.removed = true; }, setAttribute() {}, attachShadow() { return element("shadow"); } };
+    const el = { tag, textContent: "", style: {}, children: [], append(...children) { this.children.push(...children); }, remove() { this.removed = true; }, setAttribute() {}, attachShadow() { return element("shadow"); }, querySelector: (selector) => selector === "dialog.temco-flow" ? options.dialog : null };
     elements.push(el); return el;
   };
   const window = { addEventListener: (name, fn) => events.set(name, fn), removeEventListener: (name) => events.delete(name), open: () => popup };
@@ -24,7 +24,7 @@ function fixture(t, options = {}) {
   }
   let identity = "user-one";
   const location = { origin: "https://dmp.test", pathname: "/ops" };
-  const context = vm.createContext({ window, document: { createElement: element, createTextNode: (s) => s, body: element("body") }, location, WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "test-nonce" }, alert: (s) => { throw new Error(s); }, setTimeout, clearTimeout, setInterval, clearInterval, fetch: async (url, options) => {
+  const context = vm.createContext({ window, CSS: { supports: (_, value) => value === "red" }, document: { createElement: element, createTextNode: (s) => s, body: element("body") }, location, WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "test-nonce" }, alert: (s) => { throw new Error(s); }, setTimeout, clearTimeout, setInterval, clearInterval, fetch: async (url, options) => {
     requests.push({ url, ...options });
     if (new URL(url).pathname === "/identity/me") return new Response(JSON.stringify({ subject: identity }), { status: 200, headers: { "Content-Type": "application/json" } });
     if (responses.has(new URL(url).pathname)) return responses.get(new URL(url).pathname)(options);
@@ -285,4 +285,19 @@ test("executor streams binary responses as base64 with per-request maxResponseBy
   assert.equal(res.ok, true);
   assert.equal(res.bodyEncoding, "base64");
   assert.deepEqual(Buffer.from(res.body, "base64"), Buffer.from(payload));
+});
+
+test("a verified pairing can style the relay workflow using only recognized colors", async (t) => {
+  const applied = [];
+  const style = { setProperty: (key, value) => applied.push([key, value]) };
+  const f = fixture(t, { dialog: { style } });
+  const data = { type: "temco-api-relay-pair", nonce: "test-nonce", token: "token",
+    palette: { scheme: "dark", colors: { primary: "red", unknown: "red", neutral: "invalid" } } };
+  await f.pair({ origin: "https://other.test", data });
+  assert.equal(style.colorScheme, undefined);
+  assert.deepEqual(applied, []);
+  await f.pair({ data });
+  assert.equal(style.colorScheme, "dark");
+  assert.deepEqual(applied, [["--color-primary", "red"]]);
+  assert.equal(f.sockets.length, 1);
 });

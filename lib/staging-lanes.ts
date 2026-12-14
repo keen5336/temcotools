@@ -1,6 +1,6 @@
 import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import { requireReviewedPlan, reviewId, unverifiedRoutes } from "@/lib/staging-review";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";

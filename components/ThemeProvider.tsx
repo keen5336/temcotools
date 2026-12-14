@@ -31,12 +31,26 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
+    function syncTheme(event: StorageEvent) {
+      if (event.key !== STORAGE_KEY || event.storageArea !== localStorage) return;
+      const next = event.newValue as Theme | null;
+      setThemeState(next && THEMES.includes(next) ? next : DEFAULT_THEME);
+    }
+    window.addEventListener("storage", syncTheme);
+    return () => window.removeEventListener("storage", syncTheme);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem(STORAGE_KEY, theme);
   }, [theme]);
 
+  function setTheme(next: Theme) {
+    setThemeState(next);
+    localStorage.setItem(STORAGE_KEY, next);
+  }
+
   return (
-    <ThemeContext.Provider value={{ theme, setTheme: setThemeState, themes: THEMES }}>
+    <ThemeContext.Provider value={{ theme, setTheme, themes: THEMES }}>
       {children}
     </ThemeContext.Provider>
   );

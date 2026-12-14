@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import { normalizeStagingLocation } from "@/lib/pick-wave-validation";
 
 export async function listPickWaveLocations() {

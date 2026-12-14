@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import {
   classifyMarsUnit,
   getMarsBucketWhere,

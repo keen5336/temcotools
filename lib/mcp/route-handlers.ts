@@ -1,6 +1,18 @@
 import type { NextRequest } from "next/server";
 export type ApiHandler = (request: NextRequest, context: { params: Promise<Record<string,string>> }) => Promise<Response>;
 export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
+  "GET /api/crew-schedule": async () => (await import("@/app/api/crew-schedule/route")).GET as unknown as ApiHandler,
+  "PUT /api/crew-schedule/entry": async () => (await import("@/app/api/crew-schedule/entry/route")).PUT as unknown as ApiHandler,
+  "POST /api/crew-schedule/rows": async () => (await import("@/app/api/crew-schedule/rows/route")).POST as unknown as ApiHandler,
+  "POST /api/crew-schedule/rows/reorder": async () => (await import("@/app/api/crew-schedule/rows/reorder/route")).POST as unknown as ApiHandler,
+  "PATCH /api/crew-schedule/rows/[id]": async () => (await import("@/app/api/crew-schedule/rows/[id]/route")).PATCH as unknown as ApiHandler,
+  "DELETE /api/crew-schedule/rows/[id]": async () => (await import("@/app/api/crew-schedule/rows/[id]/route")).DELETE as unknown as ApiHandler,
+  "GET /api/crew-schedule/rows/[id]/history": async () => (await import("@/app/api/crew-schedule/rows/[id]/history/route")).GET as unknown as ApiHandler,
+  "GET /api/crew-schedule/codes": async () => (await import("@/app/api/crew-schedule/codes/route")).GET as unknown as ApiHandler,
+  "POST /api/crew-schedule/codes": async () => (await import("@/app/api/crew-schedule/codes/route")).POST as unknown as ApiHandler,
+  "PATCH /api/crew-schedule/codes/[code]": async () => (await import("@/app/api/crew-schedule/codes/[code]/route")).PATCH as unknown as ApiHandler,
+  "POST /api/crew-schedule/import": async () => (await import("@/app/api/crew-schedule/import/route")).POST as unknown as ApiHandler,
+  "POST /api/finals/[id]/recover": async () => (await import("@/app/api/finals/[id]/recover/route")).POST as unknown as ApiHandler,
   "DELETE /api/admin/files": async () => (await import("@/app/api/admin/files/route")).DELETE as unknown as ApiHandler,
   "DELETE /api/admin/users/[id]/devices": async () => (await import("@/app/api/admin/users/[id]/devices/route")).DELETE as unknown as ApiHandler,
   "DELETE /api/finals/[id]": async () => (await import("@/app/api/finals/[id]/route")).DELETE as unknown as ApiHandler,

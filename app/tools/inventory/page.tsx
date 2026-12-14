@@ -1,3 +1,4 @@
+import { DesktopOnly } from "@/components/ExperienceProvider";
 import NavBar from "@/components/NavBar";
 import WmsInventoryClient from "@/components/inventory/WmsInventoryClient";
 import { requireAuth } from "@/lib/auth";
@@ -11,10 +12,10 @@ export default async function InventoryManagerPage() {
     <div className="min-h-screen bg-base-200">
       <NavBar session={session} />
       <main className="max-w-[1500px] mx-auto px-4 py-8">
-        <h1 className="text-2xl font-semibold mb-1">Inventory Manager</h1>
+        <DesktopOnly><h1 className="text-2xl font-semibold mb-1">Inventory Manager</h1>
         <p className="text-base-content/70 mb-6">
           Running WMS LPN inventory list and status pulled directly from WMS Custom Reports.
-        </p>
+        </p></DesktopOnly>
         <WmsInventoryClient initialBoard={initialBoard} />
       </main>
     </div>

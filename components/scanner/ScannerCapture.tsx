@@ -24,6 +24,7 @@ interface ScannerCaptureProps {
   countLabel?: string;
   feedback?: ScannerFeedback | null;
   result?: React.ReactNode;
+  controls?: React.ReactNode;
 }
 
 interface QueuedScan {
@@ -44,6 +45,7 @@ export default function ScannerCapture({
   countLabel = "captured",
   feedback,
   result,
+  controls,
 }: ScannerCaptureProps) {
   const [active, setActive] = useState(() => autoActivate && enabled);
   const [armed, setArmed] = useState(true);
@@ -241,13 +243,13 @@ export default function ScannerCapture({
       {active ? (
         <div className="fixed inset-0 z-[100] h-[100dvh] w-full max-w-[100vw] overflow-x-hidden overflow-y-hidden bg-slate-950 text-slate-100" data-testid="scanner-mode">
           <header className="h-14 w-full min-w-0 overflow-hidden border-b border-slate-700 bg-slate-900 px-1.5 sm:px-4 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 sm:gap-3">
-            <button type="button" className="btn btn-sm btn-ghost px-2 text-slate-200" onClick={exitScanning}>
+            <button type="button" className="btn btn-sm btn-ghost px-2 text-slate-200" onClick={exitScanning} disabled={processing || queueDepth > 0}>
               ← Exit
             </button>
             <div className="min-w-0 text-center">
               <h1 className="font-bold truncate">{title}</h1>
               <p className="text-[10px] uppercase tracking-[0.18em] text-slate-400">
-                Focus-free scanning mode
+                {pageActive && armed ? "Scanner on" : "Paused"}
               </p>
             </div>
             <button
@@ -282,7 +284,7 @@ export default function ScannerCapture({
                   <p className="text-xs sm:text-sm opacity-80 mt-1 break-words">
                     {!pageActive || !armed
                       ? "Resume this screen before continuing."
-                      : effectiveFeedback?.detail ?? "Scan a barcode. Enter completes and queues the scan."}
+                      : effectiveFeedback?.detail ?? "Scan a barcode to continue."}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">
@@ -297,15 +299,15 @@ export default function ScannerCapture({
                 <div className="h-full min-h-32 grid place-items-center text-center text-slate-400">
                   <div>
                     <p className="text-2xl font-bold text-slate-200">Ready for the first scan</p>
-                    <p className="text-sm mt-2">Successful application feedback will stay visible here.</p>
+                    <p className="text-sm mt-2">Scan an item or use Manual Entry.</p>
                   </div>
                 </div>
               )}
             </section>
 
             <footer className="min-w-0 max-w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-2 flex items-center justify-between gap-2">
-              <div className="text-xs text-slate-400 min-w-0 truncate">
-                {processing || queueDepth ? "Do not leave while scans are processing." : "No text field is focused; the keyboard stays hidden."}
+              <div className="text-xs text-slate-200 min-w-0 truncate">
+                {processing || queueDepth ? "Saving scans…" : controls ?? "Ready for scanner input"}
               </div>
               <button
                 type="button"

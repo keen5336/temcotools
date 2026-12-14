@@ -1,6 +1,10 @@
 "use client";
 
-import type { ReactNode, Ref } from "react";
+import { createContext, useContext, type ReactNode, type Ref } from "react";
+import Link from "next/link";
+import type { SessionData } from "@/lib/session";
+import NavBar from "@/components/NavBar";
+import MobileToolDrawer from "@/components/tools/MobileToolDrawer";
 import "@/scripts/api-relay/workflow.css";
 import "@/components/staging-lanes/staging-workflow.css";
 import "./workflow-app.css";
@@ -26,6 +30,14 @@ export function notifyRelay(relay: RelayWindow | undefined, data: object) {
   }
 }
 
+// Popups have no site navigation. In the app the same account and relay
+// controls live in the workflow toolbar, under the existing relay providers.
+const WorkflowSession = createContext<SessionData | null>(null);
+
+export function WorkflowPage({ session, children }: { session: SessionData; children: ReactNode }) {
+  return <WorkflowSession.Provider value={session}>{children}</WorkflowSession.Provider>;
+}
+
 export function WorkflowFrame({ action, relay, navigation, busy, scroll, children, header, canClose }: {
   action: WorkflowAction;
   relay?: RelayWindow;
@@ -36,6 +48,7 @@ export function WorkflowFrame({ action, relay, navigation, busy, scroll, childre
   header?: ReactNode;
   canClose?: () => boolean;
 }) {
+  const session = useContext(WorkflowSession);
   const linked = relay?.openerOrigin && relay.nonce;
   const inFinals = ["final", "finals", "board", "report"].includes(action);
   const caption = relay ? "WMS actions" : inFinals ? "Finals" : action === "staging" || action === "rules" ? "Staging lanes" : "Pick waves";
@@ -43,7 +56,8 @@ export function WorkflowFrame({ action, relay, navigation, busy, scroll, childre
     <main className={relay ? "temco-flow sl-window" : "temco-flow tf-app"}>
       <div className="tf-shell">
         <nav className="tf-sidebar" aria-label={caption}>
-          <div className="tf-logo">TemcoTools</div>
+          {session ? <Link href="/" aria-label="TemcoTools home" className="tf-logo">TemcoTools</Link>
+            : <div className="tf-logo">TemcoTools</div>}
           <div className="tf-caption">{caption}</div>
           {(Object.keys(actions) as WorkflowAction[]).map(key => {
             if (!navigation[key] && !(linked && ["staging", "inventory", "wave", "checkout", "blockers"].includes(key))) return null;
@@ -57,12 +71,21 @@ export function WorkflowFrame({ action, relay, navigation, busy, scroll, childre
           })}
           <div className="tf-foot">Shakopee, MN<br/>Central time</div>
         </nav>
-        <div ref={scroll} className="tf-body">
+        <div className="tf-workspace">
           <header className="tf-top">
+            {session && <div className="tf-compact-home tf-account">
+              <MobileToolDrawer />
+              <Link href="/" aria-label="Home" className="btn btn-ghost btn-sm">Home</Link>
+            </div>}
             <span className="tf-caption">{relay ? "WMS relay" : caption} / {actions[action]}</span>
-            {relay ? <button disabled={busy} onClick={() => { if (!canClose || canClose()) window.close(); }}>Close ×</button> : header}
+            <div className="tf-actions">
+              {relay ? <button disabled={busy} onClick={() => { if (!canClose || canClose()) window.close(); }}>Close ×</button> : header}
+            </div>
+            {session && <NavBar compact session={session} />}
           </header>
-          <div className="tf-inner">{children}</div>
+          <div ref={scroll} className="tf-body">
+            <div className="tf-inner">{children}</div>
+          </div>
         </div>
       </div>
     </main>

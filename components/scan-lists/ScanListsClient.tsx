@@ -1,5 +1,6 @@
 "use client";
 
+import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import ScannerCapture from "@/components/scanner/ScannerCapture";
@@ -32,6 +33,8 @@ interface LocalDraft {
 const STORAGE_KEY = "temcotools_scan_list_draft_v1";
 
 export default function ScanListsClient({ initialLists }: { initialLists: ScanListSummary[] }) {
+  const { mobile } = useExperience();
+  const [saved, setSaved] = useState("");
   const [lists, setLists] = useState(initialLists);
   const [draft, setDraft] = useState<LocalDraft | null>(null);
   const [ready, setReady] = useState(false);
@@ -41,18 +44,19 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
   const [isPending, startTransition] = useTransition();
 
   useEffect(() => {
+    if (!mobile) return;
     const timeout = window.setTimeout(() => {
       setDraft(loadDraft());
       setReady(true);
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, []);
+  }, [mobile]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!mobile || !ready) return;
     if (draft) window.localStorage.setItem(STORAGE_KEY, JSON.stringify(draft));
     else window.localStorage.removeItem(STORAGE_KEY);
-  }, [draft, ready]);
+  }, [draft, ready, mobile]);
 
   const visibleLists = useMemo(
     () => lists.filter((list) => Boolean(list.archivedAt) === showArchived),
@@ -64,6 +68,7 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
     event.preventDefault();
     const normalizedName = name.trim();
     if (!normalizedName || draft) return;
+    setSaved("");
     setDraft({
       id: crypto.randomUUID(),
       name: normalizedName,
@@ -135,6 +140,7 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
         createdBy: null,
         itemCount: draft.scans.length,
       }, ...current.filter((list) => list.id !== payload.scanList.id)]);
+      setSaved("Saved " + payload.scanList.name + " · " + draft.scans.length + " scans");
       setDraft(null);
     });
   }
@@ -176,7 +182,8 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
 
   return (
     <div className="space-y-6">
-      {draft ? (
+      {mobile && saved && <p role="status" className="alert alert-success">{saved}</p>}
+      {mobile && (draft ? (
         <section className="card bg-base-100 border border-base-200 shadow-sm">
           <div className="card-body gap-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -251,16 +258,16 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
             <h2 className="card-title">Start a Scan Session</h2>
             <p className="text-sm text-base-content/70">Name the session. Its draft will remain on this device if you leave and come back.</p>
             <form className="flex flex-col sm:flex-row gap-3 mt-2" onSubmit={handleCreate}>
-              <input className="input input-bordered input-lg flex-1" value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: Receiving - July 11" maxLength={120} autoFocus disabled={!ready} />
+              <input className="input input-bordered input-lg flex-1" value={name} onChange={(event) => setName(event.target.value)} placeholder="Example: Receiving - July 11" maxLength={120} disabled={!ready} />
               <button className="btn btn-primary btn-lg" disabled={!name.trim() || !ready}>Start Scanning</button>
             </form>
           </div>
         </section>
-      )}
+      ))}
 
       {error ? <div className="alert alert-error"><span>{error}</span></div> : null}
 
-      <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
+      {!mobile && <section className="card bg-base-100 border border-base-200 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-base-200 flex flex-wrap items-center justify-between gap-3">
           <div><h2 className="text-lg font-semibold">Saved Scan Lists</h2><p className="text-sm text-base-content/70 mt-1">Lists saved to the database can be viewed, exported, archived, or deleted.</p></div>
           <div className="join">
@@ -286,7 +293,7 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
             </tbody>
           </table>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

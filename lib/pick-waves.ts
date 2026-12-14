@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import { listPickWaveLocations } from "@/lib/pick-wave-locations";
 import { normalizeRouteMappings, PickWaveValidationError, type PickWaveRouteInput } from "@/lib/pick-wave-validation";
 export { PickWaveValidationError, type PickWaveRouteInput } from "@/lib/pick-wave-validation";

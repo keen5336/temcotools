@@ -1,16 +1,57 @@
-.tf-page {display:flex;flex-direction:column;height:100dvh}
-.temco-flow.tf-app {min-height:0;flex:1}
+/* The dev indicator, when present, takes its natural height above the workspace. */
+body:has(main.temco-flow) {display:flex;flex-direction:column;height:100dvh}
+[data-experience]:has(> main.temco-flow), main.temco-flow {min-height:0;flex:1;display:flex;flex-direction:column}
+main.temco-flow .tf-shell {min-height:0}
+main.temco-flow .tf-workspace {min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr)}
+main.temco-flow .tf-top {justify-content:flex-start;padding-block:10px;gap:12px;min-height:56px;flex-wrap:wrap}
+main.temco-flow .tf-top > .tf-caption {flex:1;min-width:120px}
+main.temco-flow .tf-sidebar .tf-logo {text-decoration:none;color:var(--on-rail)}
+main.temco-flow .tf-actions {margin-left:auto}
+main.temco-flow .tf-actions > a {display:inline-block}
+main.temco-flow .tf-compact-home {display:none}
+main.temco-flow nav.tf-account {border-left:1px solid var(--line);padding-left:10px;min-width:0}
+main.temco-flow .tf-account {font-size:1rem}
+main.temco-flow .tf-account .dropdown-content {text-align:left}
+main.temco-flow .tf-account [aria-label="Account and experience"] {max-width:clamp(6rem,13vw,13rem)}
+main.temco-flow .tf-body {scrollbar-gutter:stable}
+main.temco-flow .tf-sidebar button:hover {color:var(--on-rail)}
+main.temco-flow .tf-sidebar button:focus-visible {outline-color:var(--marker)}
+main.temco-flow .tf-step b {flex:none}
+main.temco-flow .tf-card {box-shadow:0 2px 6px color-mix(in oklab,var(--ink) 5%,transparent)}
+@media (max-width:1050px) {
+  .tf-app .tf-top > .tf-caption {display:none}
+  .tf-app .tf-top .tf-actions {margin-left:0;margin-right:auto}
+}
+@media (max-width:850px) {
+  main.temco-flow .tf-compact-home {display:flex;align-items:center}
+  main.temco-flow .tf-top {padding:8px 12px;gap:8px}
+  main.temco-flow .tf-sidebar button[aria-current] {box-shadow:inset 0 -3px var(--marker)}
+  main.temco-flow .tf-sidebar button {min-width:6rem}
+  main.temco-flow .tf-body {scrollbar-gutter:auto}
+}
+@media (max-width:680px) {
+  main.temco-flow nav.tf-account {border:0;padding:0;margin-left:auto}
+  main.temco-flow .tf-compact-home > a {display:none}
+  main.temco-flow .tf-actions:has(.tf-row) {order:1}
+  main.tf-app .tf-top .tf-actions {margin-right:0}
+  main.tf-app .tf-actions:has(.tf-row) {width:100%}
+  main.tf-app .tf-actions .tf-row {justify-content:space-between}
+  main.temco-flow .tf-account [aria-label="Account and experience"] {max-width:5.5rem}
+  main.temco-flow .tf-top {gap:4px;padding-inline:8px}
+  main.temco-flow .tf-top .tf-actions :is(button,.tf-link) {padding:6px 8px;font-size:12px}
+  main.temco-flow .tf-sidebar button {min-width:5rem}
+}
 .temco-flow .tf-field {display:grid;gap:6px;max-width:440px;font-weight:630;font-size:14px}
 .temco-flow .tf-field input {width:100%;text-align:left;cursor:text;font-weight:500;font-size:16px}
-.temco-flow select {padding:9px 12px;background:#fff;color:var(--ink);border:1px solid #bccbd9;border-radius:8px;font-size:14px;max-width:100%}
-.temco-flow a.tf-primary {color:white;background:var(--sea);border-color:var(--sea)}
+.temco-flow select {padding:9px 12px;background:var(--surface);color:var(--ink);border:1px solid var(--control);border-radius:8px;font-size:14px;max-width:100%}
+.temco-flow a.tf-primary {color:var(--on-brand);background:var(--brand);border-color:var(--brand)}
 .temco-flow .tf-small {font-size:13px;padding:6px 11px}
-.temco-flow .tf-text-link {color:#155eb2;text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.temco-flow .tf-text-link {color:var(--accent-ink);text-decoration:underline;text-underline-offset:3px;font-weight:600}
 .temco-flow .tf-stack {display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
 .temco-flow .tf-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:16px}
-.temco-flow .tf-row input[type=checkbox] {width:18px;height:18px;accent-color:var(--sea)}
+.temco-flow .tf-row input[type=checkbox] {width:18px;height:18px;accent-color:var(--brand)}
 .temco-flow .tf-row input[type=number] {width:84px;padding:8px}
 .temco-flow .tf-divider {border-top:1px solid var(--line);padding-top:16px}
 .temco-flow .tf-card h3 {font-weight:700}
 .temco-flow .tf-card :is(p,h2,strong) {overflow-wrap:anywhere}
-.temco-flow .tf-card input[type=file]::file-selector-button {cursor:pointer;padding:6px 12px;background:#eaf3ff;border-radius:5px;margin-right:10px;color:#12488d}
+.temco-flow .tf-card input[type=file]::file-selector-button {cursor:pointer;padding:6px 12px;background:var(--tint);border-radius:5px;margin-right:10px;color:var(--accent-ink)}

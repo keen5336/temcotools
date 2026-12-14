@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { prisma } from "./db";
+import { prisma } from "@/lib/db/warehouse";
 import { FinalsError } from "./finals";
 import { matchFinalsLines, UNASSIGNED_LANE } from "./finals-core";
 import { labelSchema, type InquiryCandidate } from "./wms-order-inquiry";

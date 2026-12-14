@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useTransition } from "react";
 import type { MarsAuditDetail, MarsSavedAuditReport } from "@/lib/mars/audit";
+import { useExperience } from "@/components/ExperienceProvider";
 import ScannerCapture, { type ScannerCaptureSource, type ScannerFeedback } from "@/components/scanner/ScannerCapture";
 
 interface MarsAuditWorkspaceClientProps {
@@ -11,6 +12,7 @@ interface MarsAuditWorkspaceClientProps {
 export default function MarsAuditWorkspaceClient({
   initialData,
 }: MarsAuditWorkspaceClientProps) {
+  const { mobile } = useExperience();
   const [data, setData] = useState(initialData);
   const [reportLabel, setReportLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -123,12 +125,11 @@ export default function MarsAuditWorkspaceClient({
     <div className="space-y-6">
       <section className="card bg-base-100 border border-base-200 shadow-sm">
         <div className="card-body gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          {!mobile && <><div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="card-title">Audit Workspace</h2>
               <p className="text-sm text-base-content/70">
-                This session stays editable. Add scans, remove mistakes, then generate reports when
-                you want a saved snapshot of the discrepancies.
+                Review the scans and remove mistakes before generating a report.
               </p>
             </div>
             <div className="text-sm text-base-content/70">
@@ -144,7 +145,8 @@ export default function MarsAuditWorkspaceClient({
             <CountCard label="Matched" value={currentSummary.matched} tone="success" />
           </div>
 
-          <ScannerCapture
+          </>}
+          {mobile ? <ScannerCapture
             title="Amend Audit Scans"
             description="Add scanner or manual entries without reloading this audit workspace."
             onScan={handleAddScan}
@@ -153,9 +155,7 @@ export default function MarsAuditWorkspaceClient({
             countLabel="session scans"
             feedback={scanFeedback}
             result={lastScan ? <div className="grid h-full place-items-center text-center"><div><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Latest amendment</p><p className="text-6xl sm:text-8xl font-black break-all mt-3">{lastScan.scannedValue}</p><p className="mt-3 text-slate-300">{lastScan.duplicateInSession ? "Duplicate" : lastScan.matched ? "Matched" : "Unknown"} · {lastScan.manualEntry ? "Manual" : "Scanner"}</p></div></div> : undefined}
-          />
-
-          <div className="flex flex-col lg:flex-row gap-3">
+          /> : <div className="flex flex-col lg:flex-row gap-3">
             <input
               type="text"
               value={reportLabel}
@@ -172,7 +172,7 @@ export default function MarsAuditWorkspaceClient({
             >
               Generate Saved Report
             </button>
-          </div>
+          </div>}
 
           {error ? (
             <div className="alert alert-error">
@@ -239,7 +239,7 @@ export default function MarsAuditWorkspaceClient({
           </div>
         </div>
 
-        <div className="space-y-6">
+        {!mobile && <div className="space-y-6">
           <section className="card bg-base-100 border border-base-200 shadow-sm">
             <div className="card-body">
               <h2 className="card-title">Saved Reports</h2>
@@ -284,7 +284,7 @@ export default function MarsAuditWorkspaceClient({
               </div>
             </div>
           </section>
-        </div>
+        </div>}
       </section>
     </div>
   );

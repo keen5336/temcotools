@@ -220,3 +220,16 @@
     max-width: 100%;
   }
 }
+
+/* Keep the handheld layout compact even when deliberately selected on a large display. */
+[data-experience="mobile"] > div > main {
+  max-width: 36rem;
+  padding: 1rem 0.75rem;
+  margin-inline: auto;
+}
+[data-experience="mobile"] .navbar {
+  min-height: 3.25rem;
+}
+[data-experience="mobile"] .card-body {
+  padding: 1rem;
+}

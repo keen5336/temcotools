@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { DesktopOnly } from "@/components/ExperienceProvider";
 import NavBar from "@/components/NavBar";
 import MarsNav from "@/components/mars/MarsNav";
 import MarsAuditWorkspaceClient from "@/components/mars/MarsAuditWorkspaceClient";
@@ -30,17 +31,17 @@ export default async function MarsAuditDetailPage({
             <h1 className="text-2xl font-semibold text-base-content mb-1">
               Audit Session {audit.session.id.slice(0, 8)}
             </h1>
-            <p className="text-base-content/70">
+            <DesktopOnly><p className="text-base-content/70">
               Captured {formatDate(audit.session.startedAt)} with {audit.session.scanCount} saved
               scans. Reports are generated separately and kept as history.
-            </p>
+            </p></DesktopOnly>
           </div>
           <Link href="/tools/mars/audit" className="btn btn-outline">
             Back to Audit
           </Link>
         </div>
 
-        <MarsNav />
+        <DesktopOnly><MarsNav />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
           <SummaryPanel
@@ -62,7 +63,7 @@ export default async function MarsAuditDetailPage({
             primary={String(audit.savedReports.length)}
             secondary="Generate a new report any time after amending the session."
           />
-        </div>
+        </div></DesktopOnly>
 
         <MarsAuditWorkspaceClient initialData={audit} />
       </main>

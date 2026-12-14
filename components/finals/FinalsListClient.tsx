@@ -1,5 +1,6 @@
 "use client";
 
+import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useState } from "react";
 import type { FinalsReportListEntry } from "@/lib/finals";
@@ -12,6 +13,7 @@ function formatDateTime(value: string | null) {
 }
 
 export default function FinalsListClient({ initialWorkspace }: { initialWorkspace: FinalsWorkspace }) {
+  const { mobile } = useExperience();
   const [reports, setReports] = useState(initialWorkspace.reports);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
@@ -33,12 +35,30 @@ export default function FinalsListClient({ initialWorkspace }: { initialWorkspac
     }
   }
 
+  if (mobile) {
+    const active = reports.filter(report => !report.archivedAt);
+    return <div className="space-y-3">
+      <h1 className="text-2xl font-bold">Finals</h1>
+      {active.length === 0 && <p>No active Finals. Create a Final on Desktop to begin.</p>}
+      {active.map(report => <Link key={report.id} href={"/tools/finals/" + encodeURIComponent(report.id)}
+        className="block rounded-xl border border-base-300 bg-base-100 p-4">
+        <h2 className="font-bold break-words">{report.title}</h2>
+        <p className="text-sm">{report.dispatchDate} · {report.summary.remainingCount} LPNs left</p>
+        <progress className="progress progress-primary" value={report.summary.percentComplete} max={100}/>
+        <div className="flex justify-between text-sm">{report.summary.completedLaneCount}/{report.summary.laneCount} lanes done
+          <strong className="text-primary">Choose lane →</strong>
+        </div>
+        {report.skippedNoLpnCount > 0 && <p className="mt-2 text-sm">{report.skippedNoLpnCount} without LPN · Review on Desktop</p>}
+      </Link>)}
+    </div>;
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold mb-1">Finals</h1>
-          <p className="text-base-content/70">Open a Finals Board to check route progress, review WMS status or start scanning a lane.</p>
+          <p className="text-base-content/70">Open a Finals Board to check route progress, review WMS status or manage missing LPNs.</p>
         </div>
         <Link href="/tools/finals/create" className="btn btn-primary">Create Final →</Link>
       </div>

@@ -1,7 +1,7 @@
 import NavBar from "@/components/NavBar";
 import DriverPaperworkClient from "@/components/driver-paperwork/DriverPaperworkClient";
 import { requireAuth } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 
 export default async function DriverPaperworkPage() {
   const session = await requireAuth();

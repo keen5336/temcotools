@@ -5,11 +5,13 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { toolSections, type Tool } from "@/lib/tools";
 import { useFavorites } from "./FavoritesProvider";
+import { useExperience } from "@/components/ExperienceProvider";
 import Star from "./Star";
 
 export default function MobileToolDrawer() {
   const { role, favoriteIds, loaded } = useFavorites();
-  const { favorites, remaining } = toolSections(role, favoriteIds);
+  const { mobile } = useExperience();
+  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop");
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
@@ -34,7 +36,7 @@ export default function MobileToolDrawer() {
     })}</ul>;
   }
   return <>
-    <button type="button" className="btn btn-ghost btn-square btn-sm shrink-0 md:hidden" aria-label="Open tools menu" aria-expanded={open} aria-controls="mobile-tools-drawer" onClick={() => { dialog.current?.showModal(); setOpen(true); }}><svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
+    <button type="button" className={`btn btn-ghost btn-square btn-sm shrink-0 ${mobile ? "" : "md:hidden"}`} aria-label="Open tools menu" aria-expanded={open} aria-controls="mobile-tools-drawer" onClick={() => { dialog.current?.showModal(); setOpen(true); }}><svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg></button>
     <dialog ref={dialog} id="mobile-tools-drawer" aria-labelledby="mobile-tools-heading" className="fixed inset-y-0 left-0 right-auto m-0 h-dvh max-h-none w-[min(20rem,calc(100vw-2rem))] max-w-none border-r border-base-300 bg-base-100 p-0 text-base-content shadow-2xl backdrop:bg-black/40" onClose={() => setOpen(false)}
       onKeyDown={(event) => {
         if (event.key !== "Tab") return;
@@ -49,9 +51,9 @@ export default function MobileToolDrawer() {
         <nav aria-label="Mobile tools" className="flex-1 overflow-y-auto p-4 space-y-5">
           <Link href="/" onClick={close} className="btn btn-ghost w-full justify-start" aria-current={pathname === "/" ? "page" : undefined}>Home</Link>
           {favorites.length > 0 && <section aria-labelledby="mobile-favorites-heading"><h3 id="mobile-favorites-heading" className="text-xs font-semibold uppercase tracking-wide text-base-content/60 flex items-center gap-2 mb-2"><Star filled className="h-4 w-4 text-warning" />Favorites</h3>{links(favorites)}</section>}
-          <section aria-labelledby="mobile-operations-heading"><h3 id="mobile-operations-heading" className="text-xs font-semibold uppercase tracking-wide text-base-content/60 mb-2">Operations Tools</h3>{!loaded && <p className="text-xs text-base-content/60 mb-2">Loading favorites…</p>}{links(remaining)}</section>
+          {remaining.length > 0 && <section aria-labelledby="mobile-operations-heading"><h3 id="mobile-operations-heading" className="text-xs font-semibold uppercase tracking-wide text-base-content/60 mb-2">Operations Tools</h3>{!loaded && <p className="text-xs text-base-content/60 mb-2">Loading favorites…</p>}{links(remaining)}</section>}
         </nav>
-        <div className="border-t border-base-300 p-3"><Link href="/#favorites" onClick={close} className="btn btn-ghost btn-sm w-full">Manage favorites on Home</Link></div>
+        {!mobile && <div className="border-t border-base-300 p-3"><Link href="/#favorites" onClick={close} className="btn btn-ghost btn-sm w-full">Manage favorites on Home</Link></div>}
       </div>
     </dialog>
   </>;

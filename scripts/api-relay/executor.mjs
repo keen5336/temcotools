@@ -294,6 +294,15 @@ export function startDmpRelay(config) {
     const token = event.data.token;
     try { actualPage(); } catch (error) { fail(error.message); return; }
     if (config.relayId && (event.data.relayId !== config.relayId || event.data.relayRevision !== config.relayRevision)) { fail("The relay configuration changed. Run Connect Temco again."); return; }
+    const dialog = event.data.palette && panel.querySelector("dialog.temco-flow");
+    if (dialog) {
+      const { colors, scheme } = event.data.palette;
+      dialog.style.colorScheme = scheme === "dark" ? "dark" : "light";
+      for (const [key, value] of Object.entries(colors || {})) {
+        if (/^(base-(100|200|300|content)|primary(-content)?|neutral(-content)?|accent|success|warning|error)$/.test(key)
+            && typeof value === "string" && CSS.supports("color", value)) dialog.style.setProperty("--color-" + key, value);
+      }
+    }
     nonce = undefined; popup?.close();
     clearInterval(popupPoll);
     generation++;

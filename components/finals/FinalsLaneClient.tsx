@@ -1,5 +1,6 @@
 "use client";
 
+import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -42,6 +43,7 @@ export default function FinalsLaneClient({
   initialReport: FinalsReportDetail;
   lane: string;
 }) {
+  const { mobile } = useExperience();
   const router = useRouter();
   const [items, setItems] = useState<FinalsItemLike[]>(initialReport.items);
   const [archivedAt] = useState(initialReport.archivedAt);
@@ -202,9 +204,9 @@ export default function FinalsLaneClient({
             href={`/tools/finals/${encodeURIComponent(initialReport.id)}`}
             className="link link-primary text-sm"
           >
-            ← Full report
+            {mobile ? "← All lanes" : "← Full report"}
           </Link>
-          <Link href={`/tools/finals/${encodeURIComponent(initialReport.id)}/board`} className="btn btn-sm btn-primary ml-3">Finals Board →</Link>
+          {!mobile && <Link href={`/tools/finals/${encodeURIComponent(initialReport.id)}/board`} className="btn btn-sm btn-primary ml-3">Finals Board →</Link>}
           <div className="flex flex-wrap items-center gap-2 mt-1.5">
             <h1 className="text-2xl sm:text-3xl font-mono font-bold">{lane}</h1>
             {laneSummary?.routes.map((rt) => (
@@ -234,7 +236,7 @@ export default function FinalsLaneClient({
           )}
           <select
             aria-label="Switch lane"
-            className="select select-bordered select-sm font-mono"
+            className="select select-bordered select-sm font-mono max-w-full"
             value={lane}
             onChange={(e) => {
               router.push(
@@ -311,11 +313,13 @@ export default function FinalsLaneClient({
       )}
 
       {/* Focus-Free ScannerCapture (Same Tool as Pick Waves) */}
-      <ScannerCapture
-        title={`Finals Scanning · ${lane}`}
+      {mobile && <ScannerCapture
+        key={lane}
+        autoActivate={!!laneSummary && !laneSummary.completed}
+        title={lane}
         description={`Scan LPN barcodes staged in ${lane}. Items belonging to another lane will trigger a Wrong Lane warning.`}
         onScan={handleScan}
-        enabled={!archivedAt}
+        enabled={!archivedAt && !!laneSummary}
         disabledReason="Restore this Final before scanning."
         startLabel="Enter Scanning Mode"
         manualPlaceholder="Enter LPN, tracking, or order #"
@@ -397,7 +401,7 @@ export default function FinalsLaneClient({
                       className="rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 flex items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-mono font-bold text-slate-100">{it.lpn}</div>
+                        <div className="font-mono font-bold text-slate-100 break-all">{it.lpn}</div>
                         <div className="text-slate-300 truncate">{it.description}</div>
                       </div>
                       <div className="text-right shrink-0 text-slate-400 font-mono">
@@ -411,7 +415,7 @@ export default function FinalsLaneClient({
             </div>
           </div>
         }
-      />
+      />}
 
       {/* Lane Items List (Tap any item to Mark Finalized via UI) */}
       <section className="card bg-base-100 border border-base-300 shadow-sm">

@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { renderPickWaveLabel, type PickWaveLabelFields } from "./pickWaveLabel";
+import { useExperience } from "@/components/ExperienceProvider";
 import ScannerCapture, { type ScannerFeedback } from "@/components/scanner/ScannerCapture";
 import LabelOutputSelector from "@/components/labels/LabelOutputSelector";
 import { useLabelConfiguration } from "@/components/labels/useLabelConfiguration";
@@ -24,13 +25,14 @@ interface ScanResult { matched: boolean; alreadyScanned: boolean; item: PickWave
 const AUTO_PRINT_STORAGE = "pick-wave.autoPrint";
 
 export default function PickWaveWorkspaceClient({ initialWave, locations }: { initialWave: PickWaveDetail; locations: string[] }) {
+  const { mobile } = useExperience();
   const [wave, setWave] = useState(initialWave);
   const labels = useLabelConfiguration("pick_wave");
   const [lastResult, setLastResult] = useState<ScanResult | null>(null);
   const [routeMappings, setRouteMappings] = useState(() => buildRouteMappings(initialWave));
   const [search, setSearch] = useState("");
-  const [showAllItems, setShowAllItems] = useState(false);
-  const [autoPrint, setAutoPrint] = useState(false);
+  const [showAllItems, setShowAllItems] = useState(() => mobile && initialWave.items.every(item => item.scannedAt));
+  const [autoPrint, setAutoPrint] = useState(() => mobile && localStorage.getItem(AUTO_PRINT_STORAGE) === "true");
   const [busy, setBusy] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [printing, setPrinting] = useState(false);
@@ -44,10 +46,6 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
   const [auditExport, setAuditExport] = useState<{ totalScanCount: number; newScanCount: number; matchedLpnCount: number; unmatchedScanCount: number } | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "success" | "warning" | "error" | "info" } | null>(null);
-
-  useEffect(() => {
-    setAutoPrint(localStorage.getItem(AUTO_PRINT_STORAGE) === "true");
-  }, []);
 
   const scannedCount = wave.items.filter((item) => item.scannedAt).length;
   const noLocationRoutes = useMemo(() => routeMappings.filter((mapping) => !mapping.stagingLocation).length, [routeMappings]);
@@ -170,12 +168,72 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
   }
 
   const lastItem = lastResult?.item ?? null;
-  const previewFields = lastItem && lastResult?.stagingLocation ? labelFields(lastItem, lastResult.stagingLocation) : null;
+
   const scanFeedback: ScannerFeedback | null = message ? {
     tone: message.tone,
     title: message.text,
     value: wave.scans[0]?.scannedValue,
   } : null;
+
+  if (mobile) {
+    const location = lastResult?.stagingLocation;
+    const lanes = new Map(wave.routeMappings.map(row => [row.routeNumber.toLowerCase(), row.stagingLocation]));
+    const autoPrintControl = <label className="flex items-center gap-2 text-sm font-semibold">
+      <input type="checkbox" className="size-5 shrink-0 appearance-auto accent-emerald-500" checked={autoPrint} onChange={event => {
+        setAutoPrint(event.target.checked);
+        localStorage.setItem(AUTO_PRINT_STORAGE, String(event.target.checked));
+      }}/> Auto-print
+    </label>;
+    return <div className="space-y-4">
+      <Link className="link link-primary text-sm" href="/tools/pick-waves?choose=1">← All pick waves</Link>
+      <div>
+        <h1 className="text-xl font-bold break-words">{wave.name}</h1>
+        <p>{scannedCount} of {wave.items.length} picked · {wave.items.length - scannedCount} left</p>
+        <progress className="progress progress-success" value={scannedCount} max={wave.items.length || 1}/>
+      </div>
+      <ScannerCapture title={wave.name} description="Scan an LPN, serial, tracking, order or part number."
+        startLabel="Scan items" onScan={handleScan} autoActivate={scannedCount < wave.items.length}
+        enabled={!wave.archivedAt} disabledReason="This wave is archived."
+        count={scannedCount} countLabel={"of " + wave.items.length} controls={autoPrintControl}
+        feedback={scanFeedback} result={lastItem && location ? <div className="space-y-3">
+          <p className="text-xs uppercase tracking-widest text-slate-300">Stage at</p>
+          <div className="text-[clamp(2rem,12vw,4rem)] font-black leading-none break-all">{location}</div>
+          <button className="btn btn-success w-full" disabled={printing || !labels.printer || !labels.template}
+            onClick={() => void sendLabel(lastItem, location)}>{printing ? "Printing…" : lastResult?.alreadyScanned ? "Print Label Anyway" : "Print Label"}</button>
+          {!labels.loading && (!labels.printer || !labels.template) && <p className="text-sm text-amber-300">Exit scanning to check printer settings.</p>}
+          <div className="grid grid-cols-2 gap-2 text-sm">{itemFields(lastItem).filter(field => field.value).map(({ label, value }) =>
+            <div key={label} className="min-w-0"><div className="text-xs text-slate-400">{label}</div><div className="font-semibold break-all">{value}</div></div>)}</div>
+        </div> : lastResult ? <div className="text-center text-2xl font-bold">{lastItem ? "Item has no location" : "Not in pick wave"}</div> : undefined}/>
+      {message && <p role="status" className="text-sm break-words">{message.text}</p>}
+      <details className="bg-base-100 rounded-xl p-3">
+        <summary className="font-semibold cursor-pointer">Printing · {autoPrint ? "Auto" : "Manual"}</summary>
+        <div className="mt-4 space-y-4">{autoPrintControl}
+          <LabelOutputSelector printers={labels.printers} templates={labels.templates} printerId={labels.printerId}
+            templateId={labels.templateId} onPrinterChange={labels.setPrinterId} onTemplateChange={labels.setTemplateId}
+            loading={labels.loading} error={labels.error}/>
+        </div>
+      </details>
+      <div className="flex items-center justify-between">
+        <h2 className="font-bold">Pick items</h2>
+        <label className="flex gap-2 items-center text-sm"><input className="checkbox checkbox-sm" type="checkbox" checked={showAllItems}
+          onChange={e => setShowAllItems(e.target.checked)}/> Show picked</label>
+      </div>
+      <input className="input w-full" type="search" aria-label="Search items" placeholder="Search items" value={search} onChange={e => setSearch(e.target.value)}/>
+      <ul className="divide-y divide-base-300">{visibleItems.map(item => {
+        const lane = item.routeNumber ? lanes.get(item.routeNumber.toLowerCase()) : null;
+        return <li key={item.id} className="py-3 break-words">
+          <div className="text-sm font-bold">{item.routeNumber} · {itemIdentifier(item)}</div>
+          <p className="text-sm">{item.description}</p>
+          <div className="flex items-center justify-between gap-2 text-sm">
+            <span>{item.scannedAt ? "Picked" : "Open"} · {lane || "No location"}</span>
+            {lane && <button className="btn btn-sm" disabled={busy || printing || !labels.printer || !labels.template}
+              onClick={() => void sendLabel(item, lane)}>{item.scannedAt ? "Reprint" : "Print"}</button>}
+          </div>
+        </li>;
+      })}</ul>
+      {!visibleItems.length && <p className="text-sm">No matching items.</p>}
+    </div>;
+  }
 
   return (
     <div className="space-y-6">
@@ -188,19 +246,6 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
 
       <div className="grid grid-cols-1 xl:grid-cols-[1.2fr_0.8fr] gap-6 items-start">
         <div className="space-y-6">
-          <section className="card bg-base-100 border border-base-200 shadow-sm">
-            <div className="card-body gap-5">
-              <div className="flex flex-wrap justify-between gap-3"><div><h2 className="card-title">Scan Item</h2><p className="text-sm text-base-content/60 mt-1">Matches LPN, serial, tracking, order, or part number.</p></div><label className="label cursor-pointer gap-3"><span className="label-text font-semibold">Automatically print label</span><input type="checkbox" className="toggle toggle-success" checked={autoPrint} onChange={(event) => { setAutoPrint(event.target.checked); localStorage.setItem(AUTO_PRINT_STORAGE, String(event.target.checked)); }} /></label></div>
-              <ScannerCapture title="Pick Wave Scanning" description="Scanner events are captured anywhere on the one-screen view without opening the keyboard." onScan={handleScan} enabled={!wave.archivedAt} disabledReason="Restore this wave before scanning." count={scannedCount} countLabel="picked" feedback={scanFeedback} result={lastItem && !lastResult?.stagingLocation ? <div className="grid h-full min-w-0 place-items-center text-center text-3xl sm:text-4xl font-black">Item has no location</div> : lastItem ? <div className="min-w-0 max-w-full overflow-hidden"><div className="text-xs uppercase tracking-[0.2em] text-slate-400">Staging Location</div><div className="max-w-full text-5xl sm:text-8xl font-black leading-none my-3 break-all">{lastResult?.stagingLocation}</div><div className="grid min-w-0 grid-cols-2 gap-3 text-sm">{itemFields(lastItem).map(({ label, value }) => <div key={label} className="min-w-0"><div className="text-xs uppercase text-slate-400">{label}</div><div className="font-semibold break-all">{value || "—"}</div></div>)}</div><button type="button" className="btn btn-success mt-4 w-full" disabled={printing || !labels.printer || !labels.template} onClick={() => void sendLabel(lastItem, lastResult?.stagingLocation ?? null)}>{lastResult?.alreadyScanned ? "Print Label Anyway" : "Print Label"}</button>{!labels.printer || !labels.template ? <p className="mt-2 text-xs text-amber-300">A printer and template must be configured before printing.</p> : null}</div> : lastResult && !lastResult.matched ? <div className="grid h-full min-w-0 place-items-center text-center text-3xl sm:text-4xl font-black">Not in pick wave</div> : undefined} />
-
-              {lastItem && !lastResult?.stagingLocation ? <div className="rounded-2xl border-2 border-info bg-info/10 p-6"><div className="text-4xl font-bold">Item has no location</div><p className="mt-2">No label will be printed.</p></div> : lastItem ? <div className={`rounded-2xl border-2 p-5 ${lastResult?.alreadyScanned ? "border-warning bg-warning/10" : "border-success bg-success/10"}`}>
-                <div className="text-xs uppercase tracking-[0.2em] text-base-content/60">Staging Location</div><div className="text-5xl sm:text-7xl font-black leading-none my-3 break-words">{lastResult?.stagingLocation || "UNASSIGNED"}</div>
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">{itemFields(lastItem).map(({ label, value }) => <div key={label}><div className="text-xs uppercase text-base-content/50">{label}</div><div className="font-semibold break-words">{value || "—"}</div></div>)}</div>
-                <button className="btn btn-success mt-5" disabled={printing || !labels.printer || !labels.template} onClick={() => sendLabel(lastItem, lastResult?.stagingLocation ?? null)}>Print Label</button>
-              </div> : lastResult && !lastResult.matched ? <div className="rounded-2xl border-2 border-info bg-info/10 p-6"><div className="text-4xl font-bold">Not in pick wave</div></div> : <div className="rounded-2xl border border-dashed border-base-300 p-6 text-base-content/60">The matching item and staging location will appear here.</div>}
-            </div>
-          </section>
-
           <section className="card bg-base-100 border border-base-200 shadow-sm">
             <div className="card-body">
               <div className="flex flex-wrap items-end justify-between gap-3">
@@ -237,10 +282,9 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
         </div>
 
         <div className="space-y-6">
-          <section className="card bg-base-100 border border-base-200 shadow-sm"><div className="card-body gap-4"><div><h2 className="card-title">Route Staging Map</h2><p className="text-sm text-base-content/60 mt-1">Routes are taken from the uploaded workbook. Routes may have No Location, and each actual staging location can be used once. <Link href="/tools/pick-waves#staging-locations" className="link link-primary">Manage locations</Link></p></div><div className="overflow-x-auto border border-base-200 rounded-xl"><table className="table table-sm"><thead><tr><th>Route Number</th><th>Staging Location</th></tr></thead><tbody>{routeMappings.map((mapping) => <tr key={mapping.routeNumber}><td className="font-semibold">{mapping.routeNumber}</td><td><select className="select select-bordered select-sm w-full" value={mapping.stagingLocation ?? ""} onChange={(event) => updateLocation(mapping.routeNumber, event.target.value)}><option value="">No Location</option>{mapping.stagingLocation && !locations.includes(mapping.stagingLocation) ? <option value={mapping.stagingLocation} disabled>{mapping.stagingLocation} (removed)</option> : null}{locations.map((location) => <option key={location} value={location} disabled={assignedLocations.has(location) && location !== mapping.stagingLocation}>{location}</option>)}</select></td></tr>)}</tbody></table></div><button className="btn btn-primary" disabled={busy} onClick={saveRoutes}>Save Route Mappings</button></div></section>
+          <section className="card bg-base-100 border border-base-200 shadow-sm"><div className="card-body gap-4"><div><h2 className="card-title">Route Staging Map</h2><p className="text-sm text-base-content/60 mt-1">Routes come from this wave. Routes may have No Location, and each actual staging location can be used once. <Link href="/tools/pick-waves#staging-locations" className="link link-primary">Manage locations</Link></p></div><div className="overflow-x-auto border border-base-200 rounded-xl"><table className="table table-sm"><thead><tr><th>Route Number</th><th>Staging Location</th></tr></thead><tbody>{routeMappings.map((mapping) => <tr key={mapping.routeNumber}><td className="font-semibold">{mapping.routeNumber}</td><td><select className="select select-bordered select-sm w-full" value={mapping.stagingLocation ?? ""} onChange={(event) => updateLocation(mapping.routeNumber, event.target.value)}><option value="">No Location</option>{mapping.stagingLocation && !locations.includes(mapping.stagingLocation) ? <option value={mapping.stagingLocation} disabled>{mapping.stagingLocation} (removed)</option> : null}{locations.map((location) => <option key={location} value={location} disabled={assignedLocations.has(location) && location !== mapping.stagingLocation}>{location}</option>)}</select></td></tr>)}</tbody></table></div><button className="btn btn-primary" disabled={busy} onClick={saveRoutes}>Save Route Mappings</button></div></section>
 
           <section className="card bg-base-100 border border-base-200 shadow-sm"><div className="card-body gap-4"><div><h2 className="card-title">Label Output</h2><p className="text-sm text-base-content/60 mt-1">Choose an approved template and where to print. Managers control the endpoint and ZPL.</p></div><LabelOutputSelector printers={labels.printers} templates={labels.templates} printerId={labels.printerId} templateId={labels.templateId} onPrinterChange={labels.setPrinterId} onTemplateChange={labels.setTemplateId} loading={labels.loading} error={labels.error} />
-            {previewFields ? <div className="rounded-xl bg-white text-black border p-4" style={{ aspectRatio: "4 / 3" }}><div className="text-xs font-bold uppercase">Staging Location</div><div className="text-5xl font-black text-center border-4 border-black p-3 mt-1 mb-3 break-words">{previewFields.stagingLocation}</div><div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">{[{ k: "Contact", v: previewFields.contact }, { k: "Order", v: previewFields.orderNumber }, { k: "LPN", v: previewFields.lpn }, { k: "Serial", v: previewFields.serialNumber }, { k: "Date", v: previewFields.today }, { k: "Part", v: previewFields.partNumber }].map(({ k, v }) => <div key={k}><div className="text-[10px] font-bold uppercase text-gray-500">{k}</div><div className="font-bold break-words">{v || "UNKNOWN"}</div></div>)}</div></div> : null}
           </div></section>
 
           <section className="card bg-base-100 border border-base-200 shadow-sm"><div className="card-body">

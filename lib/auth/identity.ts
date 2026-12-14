@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import type { Prisma } from "@prisma/client";
 import type { SessionData } from "@/lib/session";
+import { currentWarehouseUser } from "@/lib/db/warehouse";
 import { authBudget, type AuthContext } from "./context";
 import { hashPassword, validatePassword, verifyPassword } from "./passwords";
 import { AuthError, ENROLLMENT_MS } from "./policy";
@@ -25,7 +26,7 @@ export async function signInPassword(input: unknown, context: AuthContext) {
   await authBudget("login", data.data.username, context);
   const user = await prisma.user.findUnique({ where: { username: data.data.username } });
   const valid = await verifyPassword(data.data.password, user?.passwordHash);
-  if (!valid || !user?.isActive || !user.passwordEnrolledAt) {
+  if (!valid || !user?.isActive || !user.passwordEnrolledAt || !await currentWarehouseUser(user)) {
     await authAudit(prisma, "password_login_failed", undefined, user?.id); throw invalidLogin();
   }
   return prisma.$transaction(async tx => {

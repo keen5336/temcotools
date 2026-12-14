@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import { DEFAULT_TEMPLATES, saveSchema, templateSchema } from "./templates";
 import { getDefaultProgram, validateProgram } from "./program";
 

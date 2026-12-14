@@ -1,4 +1,4 @@
-import NavBar from "@/components/NavBar";
+import { WorkflowPage } from "@/components/workflow/Workflow";
 import PickWaveWorkflow from "@/components/pick-waves/PickWaveWorkflow";
 import { getSession, requireAuth } from "@/lib/auth";
 import { workflowContext } from "@/lib/relay-workflow";
@@ -21,5 +21,5 @@ export default async function CreatePickWavePage({
     autoCheck={Boolean(context.date && query.check === "1")}
   />;
   if (popup) return workflow;
-  return <div className="tf-page"><NavBar session={session}/>{workflow}</div>;
+  return <WorkflowPage session={session}>{workflow}</WorkflowPage>;
 }

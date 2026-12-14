@@ -36,6 +36,7 @@ export default function ApiRelayProvider({ userId, children }: { userId: string 
     } finally { busy.current = false; }
   }, [userId]);
   useEffect(() => {
+    if (!userId) return;
     alive.current = true; controller.current = new AbortController();
     void refresh();
     const timer = setInterval(() => { void refresh(); }, 10000);
@@ -44,7 +45,7 @@ export default function ApiRelayProvider({ userId, children }: { userId: string 
     window.addEventListener("focus", focus);
     document.addEventListener("visibilitychange", visibility);
     return () => { alive.current = false; controller.current?.abort(); clearInterval(timer); window.removeEventListener("focus", focus); document.removeEventListener("visibilitychange", visibility); };
-  }, [refresh]);
+  }, [refresh, userId]);
   function suspend() { alive.current = false; controller.current?.abort(); setStatus(null); setError(""); }
   async function disconnect(connectionId: string) { await relayControl("disconnect", { connectionId }); await refresh(); }
   async function request(connectionId: string, operation: string, input?: unknown) {

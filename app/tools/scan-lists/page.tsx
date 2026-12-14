@@ -1,3 +1,4 @@
+import { DesktopOnly } from "@/components/ExperienceProvider";
 import NavBar from "@/components/NavBar";
 import ScanListsClient from "@/components/scan-lists/ScanListsClient";
 import { requireAuth } from "@/lib/auth";
@@ -12,9 +13,9 @@ export default async function ScanListsPage() {
       <NavBar session={session} />
       <main className="max-w-[1400px] mx-auto px-4 py-8">
         <h1 className="text-2xl font-semibold mb-1">Scan Lists</h1>
-        <p className="text-base-content/70 mb-6">
-          Create a named local session, capture scans, then save the finished list to the database.
-        </p>
+        <DesktopOnly><p className="text-base-content/70 mb-6">
+          Review saved lists, download scans, or manage the archive.
+        </p></DesktopOnly>
         <ScanListsClient
           initialLists={lists.map((list) => ({
             id: list.id,

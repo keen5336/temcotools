@@ -4,7 +4,7 @@ import { requireAuth } from "@/lib/auth";
 import { listPickWaves } from "@/lib/pick-waves";
 import { listPickWaveLocations } from "@/lib/pick-wave-locations";
 
-export default async function PickWavesPage() {
+export default async function PickWavesPage({ searchParams }: { searchParams: Promise<{ choose?: string }> }) {
   const session = await requireAuth();
   const [waves, locations] = await Promise.all([
     listPickWaves(),
@@ -15,6 +15,7 @@ export default async function PickWavesPage() {
       <NavBar session={session} />
       <main className="max-w-[1500px] mx-auto px-4 py-8">
         <PickWavesClient
+          chooseWave={(await searchParams).choose === "1"}
           initialLocations={locations}
           initialWaves={waves.map((wave) => ({
             id: wave.id,

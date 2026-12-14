@@ -1,4 +1,4 @@
-import NavBar from "@/components/NavBar";
+import { WorkflowPage } from "@/components/workflow/Workflow";
 import StagingLanesClient from "@/components/staging-lanes/StagingLanesClient";
 import StagingLanesApplyClient from "@/components/staging-lanes/StagingLanesApplyClient";
 import { requireAuth } from "@/lib/auth";
@@ -15,11 +15,10 @@ export default async function StagingLanesPage({
   const { date, today, tomorrow } = await workflowContext({ date: query.date }, true);
   const initialDate = date || tomorrow;
   return (
-    <div className="tf-page">
-      <NavBar session={session} />
+    <WorkflowPage session={session}>
       {query.view === "rules"
         ? <StagingLanesClient initialWorkspace={await getStagingLanesWorkspace(initialDate)}/>
         : <StagingLanesApplyClient autoCheck={false} initialDate={initialDate} today={today} tomorrow={tomorrow} signedIn/>}
-    </div>
+    </WorkflowPage>
   );
 }

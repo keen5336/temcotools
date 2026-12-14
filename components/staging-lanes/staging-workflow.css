@@ -1,38 +1,37 @@
-.temco-flow.sl-window {height:100dvh}
 .temco-flow .sl-between {justify-content:space-between}
 .temco-flow .sl-switch {gap:4px;font-size:13px}
-.temco-flow .sl-switch button[aria-pressed=true] {background:#173854;color:white;border-color:#173854}
+.temco-flow .sl-switch button[aria-pressed=true] {background:var(--rail);color:var(--on-rail);border-color:var(--rail)}
 .temco-flow .sl-guide {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:20px}
 .temco-flow .sl-guide h3 {font-size:16px;font-weight:700;margin:16px 0 6px}
-.temco-flow .sl-guide p {font-size:14px;color:#41556a}
-.temco-flow .sl-example {background:#f4f7fd;border:1px solid #d0deeb;border-radius:8px;overflow:hidden;font-size:12px;line-height:1.4}
+.temco-flow .sl-guide p {font-size:14px;color:var(--sub)}
+.temco-flow .sl-example {background:var(--paper);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:12px;line-height:1.4}
 .temco-flow .sl-example > * {display:flex;gap:6px;padding:7px 9px;align-items:center;justify-content:space-between;flex-wrap:wrap;overflow-wrap:anywhere;min-height:34px}
-.temco-flow .sl-example b {background:#283f76;color:#fff}
-.temco-flow .sl-example .sl-selected, .temco-flow .sl-example mark {background:#fff2ae;color:#534514}
-.temco-flow .sl-example .sl-menu {background:#1369b5;color:#fff;font-weight:650;justify-content:center}
+.temco-flow .sl-example b {background:var(--rail);color:var(--on-rail)}
+.temco-flow .sl-example .sl-selected, .temco-flow .sl-example mark {background:var(--warn-bg);color:var(--warn-ink)}
+.temco-flow .sl-example .sl-menu {background:var(--brand);color:var(--on-brand);font-weight:650;justify-content:center}
 .temco-flow .sl-scroll {overflow-x:auto}
-.temco-flow .sl-floor {display:grid;grid-template-columns: .85fr .85fr repeat(6,1fr) 1.15fr repeat(5,1fr) repeat(3,.55fr);gap:4px;min-width:902px;border:2px solid #90a3b4;padding:8px;background:#f3f6f9;border-radius:8px}
+.temco-flow .sl-floor {display:grid;grid-template-columns: .85fr .85fr repeat(6,1fr) 1.15fr repeat(5,1fr) repeat(3,.55fr);gap:4px;min-width:902px;border:2px solid var(--control);padding:8px;background:var(--paper);border-radius:8px}
 .temco-flow .sl-bay {grid-row:1;display:flex;flex-direction:column;gap:4px;text-align:center;min-height:254px}
-.temco-flow .sl-bay > strong {font-size:14px;border-radius:3px;background:#243f5b;color:white;padding:4px;border-top:4px double #9aafc2}
-.temco-flow .sl-office,.temco-flow .sl-trailer {display:grid;place-items:center;font-size:12px;font-weight:700;text-align:center;border:1px dashed #98acbb;border-radius:5px;color:#485d76;background:#e6edf4}
+.temco-flow .sl-bay > strong {font-size:14px;border-radius:3px;background:var(--rail);color:var(--on-rail);padding:4px;border-top:4px double var(--rail-line)}
+.temco-flow .sl-office,.temco-flow .sl-trailer {display:grid;place-items:center;font-size:12px;font-weight:700;text-align:center;border:1px dashed var(--control);border-radius:5px;color:var(--sub);background:var(--edge)}
 .temco-flow .sl-office {grid-column:9;grid-row:1;height:80%;align-self:center;writing-mode:vertical-rl;letter-spacing:2px;text-transform:uppercase}
 .temco-flow .sl-trailer {height:110px}
 .temco-flow .sl-slot {display:grid;justify-items:center;font-size:12px;line-height:16px;min-height:43px;padding:4px 1px;border-radius:4px;overflow-wrap:anywhere}
-.temco-flow .sl-slot[aria-pressed=true] {box-shadow:inset 0 0 0 2px #0c4d94}
+.temco-flow .sl-slot[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--brand)}
 .temco-flow .sl-slot span {font-size:10px;font-weight:650}
 .temco-flow .sl-key {gap:6px}
 .temco-flow .sl-key span {border-radius:5px;padding:4px 8px;border:1px solid;font-size:12px;font-weight:600}
-.temco-flow .tf-card [data-kind=move] {background:#cef4e5;color:#075742;border-color:#79ceac}
-.temco-flow .tf-card [data-kind=clear] {background:#ffebcf;color:#8c4705;border-color:#ecc080}
-.temco-flow .tf-card [data-kind=blocked] {background:repeating-linear-gradient(-45deg,#e2e8ef 0 4px,#eef2f6 4px 8px);color:#506074;border-color:#cdd7e2}
-.temco-flow .tf-card [data-kind=locked] {background:#e3e8ff;color:#3b4590;border-color:#b0beee}
-.temco-flow .tf-card [data-kind=open] {background:#fff;color:#213b55;border-color:#cdd7e2}
+.temco-flow .tf-card [data-kind=move] {background:var(--ok-bg);color:var(--ok-ink);border-color:var(--ok)}
+.temco-flow .tf-card [data-kind=clear] {background:var(--warn-bg);color:var(--warn-ink);border-color:var(--caution)}
+.temco-flow .tf-card [data-kind=blocked] {background:repeating-linear-gradient(-45deg,var(--edge) 0 4px,var(--paper) 4px 8px);color:var(--sub);border-color:var(--line)}
+.temco-flow .tf-card [data-kind=locked] {background:color-mix(in oklab,var(--color-secondary) 18%,var(--surface));color:color-mix(in oklab,var(--color-secondary) 30%,var(--ink));border-color:var(--color-secondary)}
+.temco-flow .tf-card [data-kind=open] {background:var(--surface);color:var(--ink);border-color:var(--line)}
 .temco-flow .sl-table {border-collapse:collapse;width:100%;text-align:left;font-size:14px}
 .temco-flow .sl-table :is(th,td) {padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
 .temco-flow .sl-table th {color:var(--sub);font-size:12px;background:var(--paper)}
 .temco-flow .sl-date {display:grid;gap:8px;max-width:320px;font-size:14px;font-weight:650}
 .temco-flow .sl-date input {font-size:19px;text-align:left;width:100%}
 .temco-flow .sl-date button {font-size:13px;padding:6px 14px}
-.temco-flow .sl-date button[aria-pressed=true] {color:#12488d;border-color:#729ace;background:#eaf3ff}
+.temco-flow .sl-date button[aria-pressed=true] {color:var(--accent-ink);border-color:var(--brand);background:var(--tint)}
 .temco-flow .sl-door-button {font-size:11px;margin-top:auto;padding:6px 1px;border-radius:5px}
 .temco-flow fieldset.tf-stack {min-width:0;margin:0;border:0;padding:0}

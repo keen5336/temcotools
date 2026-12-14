@@ -4,11 +4,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { toolSections, type Tool } from "@/lib/tools";
 import { useFavorites } from "./FavoritesProvider";
+import MobileTasks from "./MobileTasks";
+import { useExperience } from "@/components/ExperienceProvider";
 import Star from "./Star";
 
 export default function ToolDashboard() {
   const { role, favoriteIds, loaded, saving, error, change, reload } = useFavorites();
-  const { favorites, remaining } = toolSections(role, favoriteIds);
+  const { mobile } = useExperience();
+  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop");
   const [editing, setEditing] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -19,12 +22,16 @@ export default function ToolDashboard() {
     focusTarget.current = null;
   }, [favoriteIds]);
 
+  if (mobile) return <MobileTasks favorites={favorites} remaining={remaining}/>;
+
   function move(id: string, destination: number) {
-    const order = [...favoriteIds];
+    const order = favorites.map(tool => tool.id);
     const from = order.indexOf(id);
     if (from < 0 || destination < 0 || destination >= order.length || destination === from) return;
     order.splice(from, 1); order.splice(destination, 0, id);
-    change({ action: "reorder", order });
+    let next = 0;
+    const visible = new Set(order);
+    change({ action: "reorder", order: favoriteIds.map(id => visible.has(id) ? order[next++] : id) });
   }
   function card(tool: Tool, favorite: boolean, index = 0) {
     return <article key={tool.id} data-tool-id={tool.id} className={`relative rounded-lg border bg-base-100 transition ${dropTarget === tool.id ? "border-primary ring-2 ring-primary/30" : "border-base-200 hover:border-primary hover:shadow-sm"}`} draggable={favorite && editing && !saving}

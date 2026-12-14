@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { prisma } from "@/lib/db/warehouse";
 import { InventoryAuditValidationError, normalizeLpn, prepareLpnReport, type LpnSourceRow } from "@/lib/lpn-report";
 
 export { InventoryAuditValidationError };
