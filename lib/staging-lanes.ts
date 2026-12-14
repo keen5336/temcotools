@@ -151,10 +151,13 @@ export async function saveStagingLaneState(input: unknown, userId?: string) {
 
 async function resolveWmsConnection(owner: RelayOwner, connectionId?: string) {
   const status = await getRelayStatus(owner);
+  if (status.serviceError) throw new RelayError(status.serviceError, 503);
   const wmsConnections = status.connections.filter((c) => c.relayId === "wms" && c.ready);
   const selected = connectionId ? wmsConnections.find((c) => c.id === connectionId) : wmsConnections[0];
   if (!selected) {
-    throw new RelayError("No ready WMS relay connection found. Open WMS and run Connect Temco first.", 409);
+    throw new RelayError(connectionId
+      ? "This WMS connection is no longer active. Reconnect in WMS and reopen Set Staging Lanes."
+      : "No ready WMS relay connection found. Open WMS and run Connect Temco first.", 409);
   }
   return selected;
 }
@@ -343,7 +346,11 @@ export async function applyStagingPlanToWms(options: {
   dispatchDate: string;
   connectionId?: string;
   reviewId: string;
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
 }) {
+  options.signal?.throwIfAborted();
+  options.onProgress?.("Rechecking the manifest, locks and WMS lanes…");
   const built = await buildLiveStagingPlan(options);
   requireReviewedPlan(options.reviewId, built.reviewId, built.plan);
   // The remote read can take long enough to cross midnight or receive a new revision.
@@ -362,6 +369,10 @@ export async function applyStagingPlanToWms(options: {
   }[] = [];
 
   for (const op of built.plan.wmsOperations) {
+    // An in-flight write may already have landed. Never queue the next one after a disconnect.
+    options.signal?.throwIfAborted();
+    const action = op.stagingLocation ? "Setting " + op.routeNumber + " to " + op.stagingLocation : "Clearing " + op.routeNumber;
+    options.onProgress?.("Edit " + (results.length + 1) + " of " + built.plan.wmsOperations.length + " · " + action + "…");
     try {
       const res = (await requestViaRelay(options.owner, built.connectionId, "edit_warehouse_route", {
         uid: op.uid,
@@ -381,18 +392,22 @@ export async function applyStagingPlanToWms(options: {
         isEdit: "true",
       })) as { ok?: boolean; status?: number; body?: string; error?: string };
 
-      if (!res?.ok) throw new Error(res?.error || "Relay request failed.");
+      if (!res?.ok) {
+        // Log the failure category without storing the WMS payload or account details.
+        const reason = res?.error ?? "";
+        const cause = /account changed|signed out/i.test(reason) ? "session check"
+          : /timed out|expired/i.test(reason) ? "timeout or expiry"
+          : /disconnected|unavailable/i.test(reason) ? "connection unavailable" : "relay request";
+        console.warn("WMS staging edit stopped", { cause, phase: op.phase, completed: results.length });
+        throw new Error(reason || "Relay request failed.");
+      }
       if (res.status && (res.status < 200 || res.status >= 300)) throw new Error(`HTTP ${res.status}`);
-      if (typeof res.body === "string") {
-        try {
-          const parsed = JSON.parse(res.body) as { Success?: boolean; Message?: string };
-          if (parsed && parsed.Success === false) {
-            throw new Error(parsed.Message || "WMS rejected route edit.");
-          }
-        } catch (parseErr) {
-          if (parseErr instanceof Error && parseErr.message !== "Unexpected token" && !(parseErr instanceof SyntaxError)) {
-            throw parseErr;
-          }
+      if (res.body?.trim()) {
+        let parsed;
+        try { parsed = JSON.parse(res.body); }
+        catch { throw new Error("WMS returned an unexpected response. Check the WMS sign-in."); }
+        if (parsed === false || parsed?.Success === false || parsed?.success === false) {
+          throw new Error(parsed?.Message || parsed?.message || "WMS rejected the route edit.");
         }
       }
       results.push({
@@ -417,12 +432,14 @@ export async function applyStagingPlanToWms(options: {
   }
 
   let verificationError = "";
+  options.signal?.throwIfAborted();
+  options.onProgress?.("Reading the saved lanes back from WMS…");
   try {
     const current = await fetchWmsWarehouseRoutes(options.owner, built.connectionId);
     const mismatches = unverifiedRoutes(built.plan, current);
-    if (mismatches.length) verificationError = "WMS does not match the plan for " + mismatches.join(", ") + ".";
-  } catch {
-    verificationError = "Could not verify the saved lanes. Read WMS again before making more changes.";
+    if (mismatches.length) verificationError = "WMS still differs from the plan for " + mismatches.join(", ") + ".";
+  } catch (error) {
+    verificationError = "Could not verify the saved lanes. " + (error instanceof Error ? error.message : "Check the WMS connection.");
   }
   return {
     dispatchDate: built.dispatchDate,

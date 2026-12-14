@@ -162,6 +162,13 @@ function readField(row: Record<string, unknown>, candidates: readonly string[]):
   return "";
 }
 
+function readWmsLane(row: Record<string, unknown>) {
+  // Warehouse Routes space-pads each segment separately, e.g. "STG  -9    -B    ".
+  // Only strip separator padding on staging codes. Other location names can contain spaces.
+  return readField(row, ["StagingLocation", "LoadLocation"]).toUpperCase()
+    .replace(/^STG\s*-\s*(\d+)\s*-\s*([A-Z]+)$/, "STG-$1-$2");
+}
+
 export function parseWmsWarehouseRoutesPayload(body: string): WmsWarehouseRoute[] {
   let parsed: unknown;
   try {
@@ -193,7 +200,7 @@ export function parseWmsWarehouseRoutesPayload(body: string): WmsWarehouseRoute[
     out.push({
       uid: String(Math.trunc(Number(uid)) || uid),
       routeNumber,
-      stagingLocation: readField(rec, ["StagingLocation", "LoadLocation"]).toUpperCase(),
+      stagingLocation: readWmsLane(rec),
       deluxingLocation: readField(rec, ["DeluxingLocation"]),
       preDeluxeLocation: readField(rec, ["PreDeluxeLocation"]),
       loadingDockUid: readField(rec, ["PO_LoadingDock_UID", "LoadingDockUid"]) || "0",

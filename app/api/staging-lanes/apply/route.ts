@@ -5,7 +5,33 @@ import { ManifestValidationError } from "@/lib/manifests-core";
 import { applyStagingPlanToWms, StagingLaneValidationError } from "@/lib/staging-lanes";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+export const maxDuration = 600;
+
+// The workflow opts in to progress. Other callers (including MCP) keep the JSON receipt.
+function progressResponse(options: Parameters<typeof applyStagingPlanToWms>[0], requestSignal: AbortSignal) {
+  const cancelled = new AbortController();
+  const signal = AbortSignal.any([requestSignal, cancelled.signal]);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: object) => {
+        if (!signal.aborted) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
+      try {
+        const result = await applyStagingPlanToWms({ ...options, signal, onProgress: progress => send({ progress }) });
+        send({ ok: true, ...result });
+      } catch (error) {
+        send({ ok: false, error: error instanceof Error ? error.message : "Unable to apply the staging plan." });
+      } finally {
+        if (!cancelled.signal.aborted) controller.close();
+      }
+    },
+    cancel() { cancelled.abort(); },
+  });
+  return new Response(stream, { headers: {
+    "Content-Type": "application/x-ndjson", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no",
+  } });
+}
 
 export async function POST(req: NextRequest) {
   const session = await getSession();
@@ -23,12 +49,14 @@ export async function POST(req: NextRequest) {
     if (typeof body.reviewId !== "string" || !body.reviewId) {
       return NextResponse.json({ ok: false, error: "Preview the staging plan before approving." }, { status: 400 });
     }
-    const result = await applyStagingPlanToWms({
+    const options = {
       owner: { userId: session.userId, sessionId: session.apiRelaySessionId },
       dispatchDate: body.dispatchDate,
       reviewId: body.reviewId,
       connectionId: typeof body.connectionId === "string" ? body.connectionId : undefined,
-    });
+    };
+    if (req.headers.get("accept") === "application/x-ndjson") return progressResponse(options, req.signal);
+    const result = await applyStagingPlanToWms(options);
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     const status =

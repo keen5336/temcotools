@@ -31,6 +31,42 @@ const inputs = {
   wmsRoutes: parseWmsWarehouseRoutesPayload(JSON.stringify(routes)),
 };
 
+test("fixed-width WMS lanes match locks and open lanes without submitting edits", () => {
+  const wmsRoutes = parseWmsWarehouseRoutesPayload(JSON.stringify({ Data: [
+    { UID: 1, RouteNumber: "SH01", StagingLocation: "STG  -9    -A    ", DeluxingLocation: "KEEP  -1" },
+    { UID: 2, RouteNumber: "SH02", LoadLocation: "stg  -10   -A    " },
+    { UID: 3, RouteNumber: "SH03", StagingLocation: "    " },
+  ] }));
+  const plan = computeStagingPlan({
+    ...inputs, rules: [{ ...rules[0], lockedRoute: "SH01" }, rules[1]], wmsRoutes,
+    manifestRoutes: [...inputs.manifestRoutes, { ...inputs.manifestRoutes[0], routeCode: "SH02" }],
+  });
+  assert.equal(wmsRoutes[0].deluxingLocation, "KEEP  -1");
+  assert.equal(plan.summary.unchangedCount, 2);
+  assert.deepEqual(plan.wmsOperations, []);
+  assert.deepEqual(unverifiedRoutes(plan, wmsRoutes), []);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test("padded locations still detect collisions, real mismatches and verified clears", () => {
+  const padded = parseWmsWarehouseRoutesPayload(JSON.stringify(routes.map(row => ({
+    ...row, StagingLocation: row.StagingLocation.replaceAll("-", "  - "),
+  }))));
+  const plan = computeStagingPlan({ ...inputs, wmsRoutes: padded });
+  assert.equal(reviewId("tab", "r2", rules, plan), reviewId("tab", "r2", rules, computeStagingPlan(inputs)));
+  assert.deepEqual(plan.wmsOperations.map(op => op.phase), ["clear_inactive", "assign"]);
+  assert.deepEqual(unverifiedRoutes(plan, padded), ["SH01", "SH02"]);
+  const saved = parseWmsWarehouseRoutesPayload(JSON.stringify([
+    { ...routes[0], StagingLocation: "STG  -9    -A    " }, { ...routes[1], StagingLocation: " " },
+  ]));
+  assert.deepEqual(unverifiedRoutes(plan, saved), []);
+  const swap = computeStagingPlan({ ...inputs, wmsRoutes: padded,
+    manifestRoutes: [...inputs.manifestRoutes, { ...inputs.manifestRoutes[0], routeCode: "SH02", totalDistance: "10" }],
+  });
+  assert.deepEqual(swap.wmsOperations.map(op => op.phase), ["clear_collision", "clear_collision", "assign", "assign"]);
+  assert.equal(parseWmsWarehouseRoutesPayload(JSON.stringify([{ ...routes[0], StagingLocation: "NORTH BAY - A" }]))[0].stagingLocation, "NORTH BAY - A");
+});
+
 test("approval requires the same tab, manifest, rules, current lanes and exact edit payload", () => {
   const plan = computeStagingPlan(inputs);
   const expected = reviewId("tab", "r2", rules, plan);

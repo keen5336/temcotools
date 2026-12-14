@@ -13,14 +13,62 @@ type Plan = Awaited<ReturnType<typeof buildLiveStagingPlan>>;
 type Receipt = Awaited<ReturnType<typeof applyStagingPlanToWms>>;
 type Manifest = ReturnType<typeof stagingReadiness>;
 const steps = ["Dispatch date", "Manifest", "Review lanes", "WMS result"];
+// A relay call can spend 60 seconds queued before its 30-second WMS timeout starts.
+const relayWaitMs = 105_000;
 
 async function request<T>(path: string, body?: object): Promise<T> {
-  const res = await fetch("/api/staging-lanes/" + path, body
+  const init: RequestInit = body
     ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-    : { cache: "no-store" });
+    : { cache: "no-store" };
+  const res = await fetch("/api/staging-lanes/" + path, { ...init, signal: AbortSignal.timeout(relayWaitMs) });
   const data = await res.json() as T & { ok?: boolean; error?: string };
   if (!res.ok || !data.ok) throw new Error(data.error || "Unable to reach Temco. Check your connection.");
   return data;
+}
+
+async function applyReviewedPlan(plan: Plan, onProgress: (message: string) => void): Promise<Receipt> {
+  // Allow for a queued relay request and a slow WMS call, but bound each wait independently.
+  const controller = new AbortController();
+  const timeout = () => window.setTimeout(() => controller.abort(), relayWaitMs);
+  let timer = timeout();
+  const { dispatchDate, connectionId, reviewId } = plan;
+  try {
+    const res = await fetch("/api/staging-lanes/apply", {
+      method: "POST", signal: controller.signal,
+      headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({ dispatchDate, connectionId, reviewId }),
+    });
+    if (!res.body) throw new Error("Temco did not return a result.");
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      const lines = (pending + (value ?? "")).split("\n");
+      pending = done ? "" : lines.pop()!;
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.progress) {
+          window.clearTimeout(timer);
+          timer = timeout();
+          onProgress(event.progress);
+        } else if (res.ok && event.ok && event.dispatchDate === dispatchDate &&
+          typeof event.verificationError === "string" && Array.isArray(event.results)) {
+          return event;
+        } else {
+          throw new Error(event.error || "Temco could not confirm the update.");
+        }
+      }
+      if (done) throw new Error("The connection closed before WMS verification finished.");
+    }
+  } catch (err) {
+    if (controller.signal.aborted) throw new Error("Timed out waiting for WMS. The last edit may still have been saved.");
+    if (err instanceof SyntaxError || err instanceof TypeError) throw new Error("Lost the connection before WMS could be verified.");
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+    controller.abort();
+  }
 }
 
 export default function StagingLanesApplyClient({
@@ -99,15 +147,14 @@ export default function StagingLanesApplyClient({
   async function approve() {
     if (pending.current || !plan || plan.plan.warnings.length) return;
     pending.current = true;
-    setBusy("Applying the reviewed changes and checking WMS…");
+    setBusy("Rechecking the reviewed plan…");
+    setStep(3);
     setError("");
     scroll.current?.scrollTo(0, 0);
     try {
-      const response = await request<Receipt>("apply", {
-        dispatchDate: plan.dispatchDate, connectionId: plan.connectionId, reviewId: plan.reviewId,
-      });
+      const response = await applyReviewedPlan(plan, setBusy);
       const failure = response.results.find(item => !item.ok);
-      if (failure || response.verificationError) {
+      if (response.verificationError) {
         const reason = failure ? "Stopped at " + failure.routeNumber + ". " + failure.error : "";
         throw new Error([reason, response.verificationError].filter(Boolean).join(" "));
       }
@@ -118,7 +165,7 @@ export default function StagingLanesApplyClient({
     } catch (err) {
       setPlan(null);
       setStep(3);
-      setError((err instanceof Error ? err.message : "Unable to confirm the update.") + " Some changes may already be saved. Check WMS again before approving anything else.");
+      setError((err instanceof Error ? err.message : "Unable to confirm the update.") + " Checking again only reads WMS. It won’t send edits.");
     } finally {
       pending.current = false;
       setBusy("");
@@ -168,7 +215,7 @@ export default function StagingLanesApplyClient({
           {manifest !== undefined && (!manifest?.fresh || tutorialOpen) && (
             <div id="manifest-tutorial"><ManifestGuide date={date}/></div>
           )}
-          {!busy && !plan && <div><button className="tf-primary" onClick={check}>Check again</button></div>}
+          {!busy && !plan && <div><button className="tf-primary" onClick={check}>{step === 3 ? "Check WMS again" : "Check again"}</button></div>}
           {plan && <>
             {plan.plan.warnings.length > 0 && <div className="tf-notice" role="alert"><strong>Resolve these issues before approval</strong>
               {plan.plan.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>}
