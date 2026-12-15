@@ -81,7 +81,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
   };
   const dispatch = async (c) => {
     if (c.dispatching) { c.again = true; return; }
-    if (!connections.has(c.id) || !c.ready || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
+    if (c.sleepHash || !connections.has(c.id) || !c.ready || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
     c.dispatching = true;
     try { for (const [requestId, job] of c.pending) {
       const limit = c.relayId === "wms" ? 1 : maxConcurrent;
@@ -96,9 +96,13 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         continue;
       }
       if (c.relayId === "wms") wmsSlots.add(job);
+      const transport = c.ws;
       const ownerAllowed = await authorized(c);
       const deviceAllowed = ownerAllowed && job.owner ? await authorized({ ...c, requester: job.owner }) : true;
-      if (!connections.has(c.id) || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
+      if (transport !== c.ws || c.sleepHash || !c.ready || !connections.has(c.id) || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) {
+        releaseSlot(job);
+        return;
+      }
       if (ownerAllowed === false) { disconnect(c, "Relay configuration or account changed. Unsent queued work was cancelled; check already-sent changes before repeating them."); return; }
       if (!c.pending.has(requestId)) continue;
       if (ownerAllowed === null || deviceAllowed === null) {
@@ -191,7 +195,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         json(res, 200, { token, expiresIn: pairMs / 1000 }); return;
       }
       if (action === "connections") {
-        json(res, 200, { connections: [...connections.values()].filter((c) => c.owner.userId === owner.userId && live(c.owner)).map((c) => ({ id: c.id, creatingSessionId: c.owner.sessionId, origin: c.origin, pathname: c.pathname, relayId: c.relayId, relayRevision: c.relayRevision, ready: c.ready, dmpUser: c.subject || null, pending: c.pending.size, connectedAt: c.connectedAt })) }); return;
+        json(res, 200, { connections: [...connections.values()].filter((c) => c.owner.userId === owner.userId && live(c.owner)).sort((a,b) => Number(Boolean(a.sleepHash)) - Number(Boolean(b.sleepHash))).map((c) => ({ id: c.id, creatingSessionId: c.owner.sessionId, origin: c.origin, pathname: c.pathname, relayId: c.relayId, relayRevision: c.relayRevision, ready: c.ready, sleeping: Boolean(c.sleepHash), dmpUser: c.subject || null, pending: c.pending.size, connectedAt: c.connectedAt })) }); return;
       }
       const c = owned(owner, data.connectionId);
       if (action === "disconnect") { disconnect(c); json(res, 200, { ok: true }); return; }
@@ -217,6 +221,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     // The external tab has no Temco cookie. Ownership is established by a one-use token in
     // the first frame, never in a URL, browser storage, or Origin alone.
     const managedOrigin = managedOrigins && (
+      [...connections.values()].some(t => t.sleepHash && t.origin === req.headers.origin && t.sleepUntil > Date.now() && live(t.owner)) ||
       [...tokens.values()].some(t => t.origin === req.headers.origin && t.expires > Date.now() && live(t.owner)) ||
       [...pendingChallenges.values()].some(p => p.origin === req.headers.origin && p.expires > Date.now() && live(p.owner))
     );
@@ -246,18 +251,41 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if (ws.readyState !== WebSocket.OPEN || !live(t.owner)) return;
         clearTimeout(timer);
         c = { id: randomUUID(), ws, owner: t.owner, origin: t.origin, pathname: t.pathname, relayId: t.relayId, relayRevision: t.relayRevision, identity: t.identity, subjectPath: t.subjectPath, ready: false, pending: new Map(), lastSeen: Date.now(), connectedAt: new Date().toISOString(), expires: Date.now() + 8 * 60 * 60 * 1000 };
+        pairing = false;
         connections.set(c.id, c);
-        send(ws, { type: "paired", offers: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
+        send(ws, { type: "paired", offers: true, sleep: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
         c.identityTimer = setTimeout(() => disconnect(c, "API identity check timed out."), 3 * c.identity.timeoutMs + 5000);
       };
       ws.on("error", () => {});
-      ws.on("pong", () => { if (c) c.lastSeen = Date.now(); });
+      ws.on("pong", () => { if (c?.ws === ws) c.lastSeen = Date.now(); });
       ws.on("message", async (raw, binary) => {
         try {
           if (binary) throw fault("JSON messages required.");
           const m = JSON.parse(raw.toString());
           if (!c) {
             if (pairing || waitingChallenge) throw fault("Pairing is already being verified.");
+            if (m.type === "resume") {
+              const prior = connections.get(m.connectionId);
+              if (!prior?.sleepHash || !validChallenge(m.verifier) || prior.sleepHash !== digest(m.verifier) ||
+                  prior.origin !== req.headers.origin || !live(prior.owner) || prior.sleepUntil <= Date.now() ||
+                  prior.expires <= Date.now()) throw fault("Resume expired.");
+              // A freeze hands off only unsent jobs. Consume the in-memory
+              // secret once, reauthorize the binding, then recheck the account.
+              pairing = true;
+              prior.sleepHash = undefined;
+              prior.ready = false;
+              prior.ws = ws;
+              c = prior;
+              clearTimeout(timer);
+              c.lastSeen = Date.now();
+              c.identityTimer = setTimeout(() => disconnect(c, "Resume timed out."), 3 * c.identity.timeoutMs + 20000);
+              let allowed = await authorized(c);
+              if (allowed === null) allowed = await authorized(c);
+              if (!allowed || !connections.has(c.id) || !live(c.owner)) throw fault("Resume denied.");
+              pairing = false;
+              send(ws, { type: "paired", resumed: true, offers: true, sleep: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath });
+              return;
+            }
             if (m.type === "pair") {
               if (typeof m.token !== "string" || m.token.length !== 43) throw fault("Pairing required.");
               await promote(digest(m.token));
@@ -285,9 +313,22 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
             }
             throw fault("Pairing required.");
           }
+          if (c.ws !== ws || c.sleepHash || !connections.has(c.id)) return;
+          if (pairing) throw fault("Resume not verified.");
           if (!live(c.owner)) { disconnect(c, "Temco session expired. Pair again."); return; }
+          if (m.type === "sleep" && c.ready && c.offers && validChallenge(m.verifier)) {
+            c.sleepHash = digest(m.verifier);
+            c.sleepUntil = Math.min(c.expires, Date.now() + leaseMs);
+            for (const [id, job] of c.pending) {
+              if (job.started) complete(c, id, { ok: false, error: "Relay tab went to sleep. Check any unconfirmed changes before repeating them." });
+              else { job.offered = false; job.ack = undefined; }
+            }
+            ws.close(1000, "Suspended");
+            return;
+          }
           if (m.type === "identity" && !c.ready) {
             if (typeof m.subject !== "string" || !m.subject || m.subject.length > 256) throw fault("API identity is missing.");
+            if (c.subject && m.subject !== c.subject) throw fault("External account changed.");
             c.subject = m.subject;
             c.offers = m.offers === true;
             c.ready = true;
@@ -324,9 +365,9 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
             if (current !== c.subject) { disconnect(c, "API identity changed. Pair again."); return; }
           }
           complete(c, m.requestId, { ok: true, status: m.status, contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body, ...(bodyEncoding ? { bodyEncoding } : {}) });
-        } catch { if (c) disconnect(c, "Invalid API relay message."); else ws.close(1008, "Invalid pairing"); }
+        } catch { if (c?.ws === ws && !c.sleepHash) disconnect(c, "Invalid API relay message."); else ws.close(1008, "Invalid pairing"); }
       });
-      ws.on("close", () => { clearTimeout(timer); clearWait(); if (c) { clearTimeout(c.identityTimer); disconnect(c); } });
+      ws.on("close", () => { clearTimeout(timer); clearWait(); if (c && c.ws === ws && !c.sleepHash) { clearTimeout(c.identityTimer); disconnect(c); } });
     });
   });
   const interval = setInterval(() => {
@@ -335,8 +376,8 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     for (const [challenge, p] of pendingChallenges) if (p.expires <= now || !live(p.owner)) clearChallenge(challenge, "Pairing expired.");
     for (const [id, expires] of leases) if (expires <= now) leases.delete(id);
     for (const c of connections.values()) {
-      if (!live(c.owner) || c.expires <= now || now - c.lastSeen > Math.max(heartbeatMs * 3, 120000)) disconnect(c, "Relay session expired. Pair again.");
-      else c.ws.ping();
+      if (!live(c.owner) || c.expires <= now || (c.sleepHash ? now >= c.sleepUntil : now - c.lastSeen > Math.max(heartbeatMs * 3, 120000))) disconnect(c, "Relay session expired. Pair again.");
+      else if (!c.sleepHash) c.ws.ping();
     }
   }, heartbeatMs);
   interval.unref();

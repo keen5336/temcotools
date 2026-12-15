@@ -117,7 +117,11 @@ executor with in-flight work; it asks the operator to wait for the original
 result. An unresponsive tab gets 60 seconds to acknowledge a queued offer.
 An expired offer cannot start work on wake. Keep the source and Temco tabs
 active in browser performance settings to reduce the chance of suspension.
-A discarded tab requires Connect Temco again.
+On a browser freeze, the relay parks the connection for up to the lease
+duration. Only unsent jobs stay queued. On wake, a single-use secret held
+in page memory restores the same connection after fresh authorization and
+an account check. The server stores only its hash. A discarded tab requires
+Connect Temco again.
 
 Transient session failures pause work and retry twice. Confirmed sign-out,
 account changes and revocations still close the connection. Only safe reads

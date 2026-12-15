@@ -25,7 +25,7 @@ async function fixture(t, options = {}) {
     assert.equal(result.status, 200);
     return result.token;
   }
-  async function connect(tokenValue, wsOrigin = origin) {
+  async function connect(tokenValue, wsOrigin = origin, resume) {
     const ws = new WebSocket(`${url.replace("http:", "ws:")}/api/api-relay/ws`, { origin: wsOrigin });
     const messages = [], waiters = [];
     ws.on("error", () => {});
@@ -41,7 +41,7 @@ async function fixture(t, options = {}) {
       waiters.push({ matches: (m) => m.type === type, resolve: (m) => { clearTimeout(timer); resolve(m); } });
     });
     await once(ws, "open");
-    ws.send(JSON.stringify({ type: "pair", token: tokenValue }));
+    ws.send(JSON.stringify(resume ?? { type: "pair", token: tokenValue }));
     return { ws, next, messages, send: (m) => ws.send(JSON.stringify(m)) };
   }
   async function paired(owner = alice, subject = "dmp-alice") {
@@ -354,4 +354,52 @@ test("temporary Temco authorization failure retries before one dispatch", async 
   f.respond(c, await c.next("request"));
   assert.equal((await result).ok, true);
   assert.equal(c.messages.length, 0);
+});
+
+test("freezing parks unsent work and requires a fresh account check on the same logical connection", async t => {
+  const f = await fixture(t, {managedOrigins:true, allowedOrigins:[], authorize: async () => true});
+  const c = await wmsClient(f);
+  const sent = f.request(c, "/in-flight");
+  const offer = await c.next("offer");
+  c.send({type:"accept",requestId:offer.requestId,at:Date.now()});
+  await c.next("request");
+  const verifier = randomBytes(32).toString("base64url");
+  c.send({type:"sleep",verifier});
+  await once(c.ws,"close");
+  assert.match((await sent).error,/went to sleep/);
+  assert.equal((await f.control("connections")).connections[0].sleeping,true);
+  const unsent = f.request(c,"/parked");
+  const resume = {type:"resume",connectionId:c.id,verifier};
+  const next = await f.connect(null,origin,resume);
+  const paired = await next.next("paired");
+  assert.equal(paired.connectionId,c.id);
+  assert.equal(paired.resumed,true);
+  assert.equal(next.messages.length,0);
+  next.send({type:"identity",subject:c.subject,offers:true});
+  await next.next("ready");
+  const held = await next.next("offer");
+  next.send({type:"accept",requestId:held.requestId,at:Date.now()});
+  const job = await next.next("request");
+  assert.equal(job.request.path,"/parked");
+  f.respond({...next,subject:c.subject},job);
+  assert.equal((await unsent).ok,true);
+  assert.equal((await f.control("connections")).connections[0].sleeping,false);
+});
+
+test("a parked relay refuses the wrong secret, a different identity and replay", async t => {
+  const f = await fixture(t);
+  const c = await wmsClient(f);
+  const verifier = randomBytes(32).toString("base64url");
+  c.send({type:"sleep",verifier});
+  await once(c.ws,"close");
+  const resume = {type:"resume",connectionId:c.id,verifier};
+  const bad = await f.connect(null,origin,{...resume,verifier:"z".repeat(43)});
+  await once(bad.ws,"close");
+  const next = await f.connect(null,origin,resume);
+  await next.next("paired");
+  const replay = await f.connect(null,origin,resume);
+  await once(replay.ws,"close");
+  next.send({type:"identity",subject:"different"});
+  await once(next.ws,"close");
+  assert.equal((await f.control("connections")).connections.length,0);
 });

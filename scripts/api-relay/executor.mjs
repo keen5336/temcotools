@@ -210,7 +210,8 @@ export function startDmpRelay(config) {
     window.removeEventListener("message", onPair);
     window.removeEventListener("pagehide", stop);
     document.removeEventListener?.("visibilitychange", onVisible);
-    document.removeEventListener?.("resume", checkIdle);
+    document.removeEventListener?.("freeze", freeze);
+    document.removeEventListener?.("resume", resume);
     window.removeEventListener("mousemove", onDragMove);
     window.removeEventListener("mouseup", onDragEnd);
     window.removeEventListener("resize", onViewportResize);
@@ -347,8 +348,32 @@ export function startDmpRelay(config) {
   function checkIdle() {
     if (readyConnection && !active.size && !boardPending && socket?.readyState === WebSocket.OPEN) void identify().catch(() => {});
   }
+  // Chromium can drop even an idle WebSocket on freeze. Park the logical
+  // connection first. The one-use secret lives only in this page's closure.
+  let canSleep = false, wakeSecret;
+  function freeze() {
+    if (!canSleep || !readyConnection || stopped || socket?.readyState !== WebSocket.OPEN) return;
+    wakeSecret = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    reply({ type: "sleep", verifier: wakeSecret });
+    const old = socket;
+    socket = undefined;
+    generation++;
+    clearInterval(checkTimer);
+    identityPromise = undefined;
+    for (const controller of controllers) controller.abort();
+    active.clear();
+    old.close();
+  }
+  function resume() {
+    if (!wakeSecret || stopped) { checkIdle(); return; }
+    const verifier = wakeSecret;
+    wakeSecret = undefined;
+    try { actualPage(); } catch (error) { fail(error.message); return; }
+    say("Session resuming. Checking the same account…");
+    openSocket({ type: "resume", connectionId, verifier });
+  }
   function onVisible() {
-    if (document.visibilityState === "visible") checkIdle();
+    if (document.visibilityState === "visible") resume();
   }
   async function onRequest(message) {
     const version = generation;
@@ -379,7 +404,9 @@ export function startDmpRelay(config) {
     if (socket !== current || stopped) return;
     if (message.type === "paired") {
       connectionId = message.connectionId;
-      identity = message.identity; subjectPath = message.subjectPath; subject = undefined;
+      canSleep = message.sleep === true;
+      identity = message.identity; subjectPath = message.subjectPath;
+      if (!message.resumed) subject = undefined;
       const version = generation;
       const user = await identify();
       if (version !== generation) return;
@@ -455,10 +482,13 @@ export function startDmpRelay(config) {
     generation++;
     clearPairWait();
     identityPromise = undefined;
+    openSocket({ type: "pair", token });
+  }
+  function openSocket(firstMessage) {
     try { socket = new WebSocket(config.wsUrl); }
     catch { fail("External site blocked the Temco WebSocket connection. Check the page’s connection policy."); return; }
     const current = socket;
-    socket.onopen = () => { if (socket === current) current.send(JSON.stringify({ type: "pair", token })); };
+    socket.onopen = () => { if (socket === current) current.send(JSON.stringify(firstMessage)); };
     socket.onmessage = async (event) => {
       if (socket !== current || stopped) return;
       try { await handleSocketMessage(current, JSON.parse(event.data)); }
@@ -466,7 +496,7 @@ export function startDmpRelay(config) {
     };
     socket.onerror = () => { if (socket === current) fail("Cannot reach Temco API relay. Check your connection and the source page permissions."); };
     socket.onclose = () => { if (socket === current) fail("Connection lost. Connect again. Check any unconfirmed changes before repeating them."); };
-    say("Checking external session…");
+    if (firstMessage.type === "pair") say("Checking external session…");
   }
   connectButton.onclick = () => {
     if (socket && socket.readyState < WebSocket.CLOSING) return;
@@ -497,7 +527,8 @@ export function startDmpRelay(config) {
   window.addEventListener("message", onPair);
   window.addEventListener("pagehide", stop);
   document.addEventListener?.("visibilitychange", onVisible);
-  document.addEventListener?.("resume", checkIdle);
+  document.addEventListener?.("freeze", freeze);
+  document.addEventListener?.("resume", resume);
   window.__temcoApiRelay = { stop, busy: () => active.size > 0 || boardPending > 0 };
   const ui = { host, panel, box, header, status, controls, actions, say, stop };
   // Site programs populate the drawer synchronously after startDmpRelay returns.

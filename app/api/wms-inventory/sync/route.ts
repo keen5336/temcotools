@@ -4,7 +4,7 @@ import { RelayError } from "@/lib/api-relay/model";
 import { syncWmsInventoryViaRelay, WmsInventoryValidationError } from "@/lib/wms-inventory";
 
 export const runtime = "nodejs";
-export const maxDuration = 260;
+export const maxDuration = 320;
 
 export async function POST(req: NextRequest) {
   const session = await getSession();
