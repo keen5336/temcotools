@@ -5,7 +5,7 @@ export type LpnReportRow = {
   receivedDate: string; description: string; customerName: string;
   sourceData: Record<string, string>;
 };
-export class InventoryAuditValidationError extends Error {}
+export class LpnReportValidationError extends Error {}
 
 export function normalizeLpnHeader(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, " ").replace(/:$/, "");
@@ -35,9 +35,9 @@ export function lpnInputDate(value: unknown): string {
 export function normalizeLpn(value: string) { return value.trim().toUpperCase(); }
 
 export function prepareLpnReport(rows: LpnSourceRow[]) {
-  if (!rows.length) throw new InventoryAuditValidationError("The report has no rows.");
+  if (!rows.length) throw new LpnReportValidationError("The report has no rows.");
   const missing = LPN_REPORT_COLUMNS.filter((name) => !findLpnColumn(rows[0], name));
-  if (missing.length) throw new InventoryAuditValidationError(`Missing report columns: ${missing.join(", ")}.`);
+  if (missing.length) throw new LpnReportValidationError(`Missing report columns: ${missing.join(", ")}.`);
   const unique = new Map<string, LpnReportRow>();
   let duplicateCount = 0;
   let blankCount = 0;
@@ -45,16 +45,16 @@ export function prepareLpnReport(rows: LpnSourceRow[]) {
     const sourceData: Record<string, string> = {};
     for (const key of Object.keys(row).sort((a, b) => normalizeLpnHeader(a).localeCompare(normalizeLpnHeader(b)))) {
       const header = normalizeLpnHeader(key);
-      if (Object.hasOwn(sourceData, header)) throw new InventoryAuditValidationError(`Duplicate report column: ${key}.`);
+      if (Object.hasOwn(sourceData, header)) throw new LpnReportValidationError(`Duplicate report column: ${key}.`);
       sourceData[header] = lpnValueToString(row[key]);
     }
     const lpn = normalizeLpn(sourceData.lpn ?? "");
     if (!lpn) { blankCount++; continue; }
-    if (lpn.length > 500) throw new InventoryAuditValidationError("An LPN exceeds 500 characters.");
+    if (lpn.length > 500) throw new LpnReportValidationError("An LPN exceeds 500 characters.");
     sourceData.lpn = lpn;
     const rawDate = sourceData["received date"];
     const receivedDate = lpnInputDate(rawDate);
-    if (rawDate && !receivedDate) throw new InventoryAuditValidationError(`Invalid Received Date for LPN ${lpn}.`);
+    if (rawDate && !receivedDate) throw new LpnReportValidationError(`Invalid Received Date for LPN ${lpn}.`);
     const item: LpnReportRow = {
       lpn, status: sourceData.status ?? "", orderNumber: sourceData["order number"] ?? "",
       vendor: sourceData.vendor ?? "", receivedDate, description: sourceData.description ?? "",
@@ -62,10 +62,10 @@ export function prepareLpnReport(rows: LpnSourceRow[]) {
     };
     const previous = unique.get(lpn);
     if (previous) {
-      if (JSON.stringify(previous.sourceData) !== JSON.stringify(sourceData)) throw new InventoryAuditValidationError(`LPN ${lpn} has conflicting rows. Each LPN must identify one report row.`);
+      if (JSON.stringify(previous.sourceData) !== JSON.stringify(sourceData)) throw new LpnReportValidationError(`LPN ${lpn} has conflicting rows. Each LPN must identify one report row.`);
       duplicateCount++;
     } else unique.set(lpn, item);
   }
-  if (!unique.size) throw new InventoryAuditValidationError("The report contains no LPNs.");
+  if (!unique.size) throw new LpnReportValidationError("The report contains no LPNs.");
   return { items: [...unique.values()], duplicateCount, blankCount };
 }

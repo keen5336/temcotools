@@ -43,7 +43,7 @@ It exposes these discovery/execution tools rather than hundreds of separate tool
 
 The original five MARS convenience tool names remain available. Action discovery
 includes user/device administration, favorites, shared files, MARS inventory and
-audits, Inventory Audit, Pick Waves and staging locations, Scan Lists, Route
+audits, Inventory Manager, Pick Waves and staging locations, Scan Lists, Route
 Reconciliation, LPN preparation, and XLSX/CSV
 exports, barcode generation, printer/template management, label printing, API
 relay management/requests, and Driver Paperwork preview/publishing.
@@ -60,7 +60,7 @@ Use `application_action_info` before calling an action. Native API inputs use
 `params`, `query`, `body`, or multipart `files` and `form`; service inputs are direct.
 Uploads contain `filename`, `dataBase64` and optional `field` / `contentType`.
 `spreadsheets.parse` accepts XLSX, legacy XLS and CSV, returning rows usable by
-`lpn.prepare`, `inventory.import` and `reports.execute`. It uses the current official
+`lpn.prepare`. It uses the current official
 SheetJS CE distribution, pinned by the lockfile. Pick-wave creation requires a
 mapping for every previewed route, including `null` for No Location.
 

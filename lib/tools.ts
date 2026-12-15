@@ -8,7 +8,6 @@ export const TOOLS: readonly Tool[] = [
   { id: "mars", name: "MARS Tracking", href: "/tools/mars", description: "Import MARS spreadsheets, browse current units, run audits, and reconcile discrepancies." },
   { id: "rtv-label", name: "MARS Label Tool", href: "/tools/rtv-label", description: "Generate and print MARS return shipping labels." },
   { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Pull Placing LPNs by received date directly from Inventory Manager (with live WMS sync) or upload an LPN report." },
-  { id: "inventory-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Track every reported LPN, compare Pick Wave scans, and archive completed inventory." },
   { id: "barcode-generator", name: "Barcode Generator", href: "/tools/barcode-generator", description: "Paste a list of values to generate and print a batch of barcodes." },
   { id: "scan-lists", name: "Scan Lists", href: "/tools/scan-lists", description: "Review saved scan lists, export CSV files, and manage archives." },
   { id: "pick-waves", name: "Pick Waves", href: "/tools/pick-waves", description: "Build waves, manage staging locations, review progress, and print labels." },
