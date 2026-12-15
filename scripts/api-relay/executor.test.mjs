@@ -26,8 +26,8 @@ function fixture(t, options = {}) {
   const location = { origin: "https://dmp.test", pathname: "/ops" };
   const context = vm.createContext({ window, CSS: { supports: (_, value) => value === "red" }, document: { createElement: element, createTextNode: (s) => s, body: element("body") }, location, WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "test-nonce" }, alert: (s) => { throw new Error(s); }, setTimeout, clearTimeout, setInterval, clearInterval, fetch: async (url, options) => {
     requests.push({ url, ...options });
-    if (new URL(url).pathname === "/identity/me") return new Response(JSON.stringify({ subject: identity }), { status: 200, headers: { "Content-Type": "application/json" } });
     if (responses.has(new URL(url).pathname)) return responses.get(new URL(url).pathname)(options);
+    if (new URL(url).pathname === "/identity/me") return new Response(JSON.stringify({ subject: identity }), { status: 200, headers: { "Content-Type": "application/json" } });
     return new Response("data", { status: 200 });
   } });
   const config = { temcoOrigin: "https://temco.test", wsUrl: "wss://temco.test/api/api-relay/ws", allowedOrigins: ["https://dmp.test"], maxConcurrent: 4, maxResponseBytes: 64, ...options };
@@ -300,4 +300,71 @@ test("a verified pairing can style the relay workflow using only recognized colo
   assert.equal(style.colorScheme, "dark");
   assert.deepEqual(applied, [["--color-primary", "red"]]);
   assert.equal(f.sockets.length, 1);
+});
+
+async function resultFor(ws, id) {
+  for (let n=0; n<200; n++) {
+    const result = ws.sent.find(m => m.requestId === id && m.type === "result");
+    if (result) return result;
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.fail("No result for " + id);
+}
+
+test("WMS retries malformed read JSON, and a transient post-edit identity failure never repeats the edit", async t => {
+  const f = fixture(t, { relayId:"wms" }), ws = await f.ready();
+  const path = "/PODWeb/OrderInquiry/GetOrderDetails";
+  let reads = 0, edits = 0, checks = 0;
+  f.responses.set(path, () => new Response(++reads === 1 ? "broken" : "{}"));
+  await ws.message({ type:"request", requestId:"read", request:{path, method:"POST"} });
+  assert.equal((await resultFor(ws,"read")).body, "{}");
+  assert.equal(reads,2);
+  f.responses.set("/edit", () => {
+    edits++;
+    f.responses.set("/identity/me", () => ++checks === 1 ? new Response("delay",{status:429}) : Response.json({subject:"user-one"}));
+    return new Response("ok");
+  });
+  await ws.message({ type:"request", requestId:"edit", request:{path:"/edit", method:"POST"} });
+  assert.equal((await resultFor(ws,"edit")).body,"ok");
+  assert.equal(edits,1); assert.equal(checks,2); assert.equal(ws.readyState,1);
+});
+
+test("exhausted session checks withhold data and recover on the same socket", async t => {
+  const f = fixture(t,{ relayId:"wms" }), ws = await f.ready();
+  f.responses.set("/identity/me", () => Response.json({subject:"podweb-session"}));
+  await ws.message({type:"request",requestId:"held",request:{path:"/edit",method:"POST"}});
+  assert.equal((await resultFor(ws,"held")).ok,false);
+  assert.equal(f.requests.some(r => r.url.endsWith("/edit")),false);
+  f.responses.delete("/identity/me");
+  await ws.message({type:"request",requestId:"next",request:{path:"/status"}});
+  assert.equal((await resultFor(ws,"next")).ok,true);
+  assert.equal(ws.readyState,1);
+});
+
+test("a buffered write arriving after its deadline is refused, and a confirmed logout still disconnects", async t => {
+  const f = fixture(t), ws = await f.ready();
+  await ws.message({type:"request",requestId:"expired",acceptedAt:Date.now()-5000,request:{path:"/stale",method:"POST",timeoutMs:1000}});
+  assert.equal((await resultFor(ws,"expired")).ok,false);
+  assert.equal(f.requests.some(r => r.url.endsWith("/stale")),false);
+  f.responses.set("/identity/me", () => new Response("signed out",{status:401}));
+  await ws.message({type:"request",requestId:"logout",request:{path:"/private"}});
+  await tick();
+  assert.equal(ws.readyState,3);
+});
+
+test("standalone WMS board retries reads serially and never retries a timed-out edit", async () => {
+  const calls = [];
+  const context = vm.createContext({URL, Response, AbortController, location:{origin:"https://wms.test"}, setTimeout,clearTimeout});
+  const adapter = vm.runInContext("(()=>{" + executor + "\nreturn createWmsFetch;})()",context);
+  const request = adapter(async url => {
+    calls.push(url);
+    if (url === "/edit") throw new Error("lost response");
+    return calls.length === 1 ? new Response("busy",{status:503}) : Response.json([]);
+  });
+  const path = "/PODWeb/DeliveryPreparation/GetDeliveryRoutes";
+  const read = request(path,{method:"POST"});
+  const edit = assert.rejects(request("/edit",{method:"POST"}),/lost response/);
+  assert.deepEqual(await (await read).json(),[]);
+  await edit;
+  assert.deepEqual(calls,[path,path,"/edit"]);
 });

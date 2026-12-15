@@ -29,10 +29,15 @@ export async function GET(request: NextRequest) {
       ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
         "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
       : "";
+    // Older WMS definitions capture native fetch for their standalone board
+    // actions. Adapt only that binding, leaving the host page untouched.
+    const program = definition.id === "wms"
+      ? definition.program.replace(/^const nativeFetch = window\.fetch\.bind\(window\);/m, "const nativeFetch = createWmsFetch(window.fetch.bind(window));")
+      : definition.program;
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;
-    return new Response(`(()=>{${protocol}\n${guard}\n${executor}\n${workflow}\n${definition.program}\nstartTemcoSiteRelay(config);})();`, { headers });
+    return new Response(`(()=>{${protocol}\n${guard}\n${executor}\n${workflow}\n${program}\nstartTemcoSiteRelay(config);})();`, { headers });
   } catch {
     // A classic script must explain a refused selection to its invoking tab.
     // No fallback payload or connection is created for an unsupported site.

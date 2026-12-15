@@ -18,13 +18,17 @@ export async function getRelayStatus(owner: RelayOwner): Promise<RelayStatus> {
     for (const connection of connections) {
       try {
         const rule = resolveRelayDefinition(definitions, connection.origin, connection.pathname);
-        if (rule.id !== connection.relayId || rule.revision !== connection.relayRevision) throw new Error();
-        if (!connection.creatingSessionId || !await livePasswordSession(connection.creatingSessionId, owner.userId)) throw new Error();
+        if (rule.id !== connection.relayId || rule.revision !== connection.relayRevision) throw new RelayError("Relay binding changed.", 409);
+        if (!connection.creatingSessionId || !await livePasswordSession(connection.creatingSessionId, owner.userId)) throw new RelayError("Relay binding changed.", 409);
         if (connection.creatingSessionId !== owner.sessionId) {
           await apiRelayControl("lease", { userId: owner.userId, sessionId: connection.creatingSessionId });
         }
         current.push(connection);
-      } catch { await apiRelayControl("disconnect", owner, { connectionId: connection.id }); }
+      } catch (error) {
+        // An unavailable DB or lease service cannot establish a revocation.
+        if (!(error instanceof RelayError)) throw error;
+        await apiRelayControl("disconnect", owner, { connectionId: connection.id });
+      }
     }
     return { userId: owner.userId, definitions: summaries, connections: current, serviceError: null };
   } catch { return { userId: owner.userId, definitions: summaries, connections: [], serviceError: "API relay service is unavailable. Connection status could not be confirmed." }; }

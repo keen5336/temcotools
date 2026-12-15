@@ -14,7 +14,7 @@ const validChallenge = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{4
 const send = (ws, message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); };
 const fault = (message, status = 400) => Object.assign(new Error(message), { status });
 
-export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigins = false, authorize, heartbeatMs = 10000, leaseMs = LEASE_MS, pairMs = 90000, maxConcurrent = MAX_CONCURRENT, maxQueue = MAX_QUEUE }) {
+export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigins = false, authorize, heartbeatMs = 10000, leaseMs = LEASE_MS, pairMs = 90000, maxConcurrent = MAX_CONCURRENT, maxQueue = MAX_QUEUE, queueMs = 60000 }) {
   const key = controlKey(secret);
   const tokens = new Map();
   const pendingChallenges = new Map();
@@ -33,7 +33,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
   const authorized = async (binding) => {
     if (typeof authorize !== "function") return !managedOrigins;
     try { return await authorize({ owner: binding.owner, relayId: binding.relayId, relayRevision: binding.relayRevision, origin: binding.origin, pathname: binding.pathname, ...(binding.requester ? { requester: binding.requester } : {}) }) === true; }
-    catch { return false; }
+    catch { return null; }
   };
   const json = (res, status, body) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); };
   const renew = (owner) => {
@@ -51,43 +51,79 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     if (!c || c.owner.userId !== owner.userId || !live(c.owner)) throw fault("API connection is unavailable.", 404);
     return c;
   };
+  // One WMS job per tab, at most two across all paired WMS tabs. Sleeping
+  // tabs awaiting an acknowledgement do not take up a warehouse slot.
+  const wmsSlots = new Set();
+  const releaseSlot = (job) => {
+    if (!wmsSlots.delete(job)) return;
+    queueMicrotask(() => {
+      for (const connection of connections.values()) if (connection.relayId === "wms") dispatch(connection);
+    });
+  };
   const complete = (c, id, result) => {
     const job = c.pending.get(id);
     if (!job) return;
     clearTimeout(job.timer);
     c.pending.delete(id);
+    releaseSlot(job);
     job.resolve(result);
-    dispatch(c);
+    if (c.relayId !== "wms" || !job.started) dispatch(c);
   };
-  const disconnect = (c, message = "API relay disconnected. Requests were not retried; check the external system before repeating an operation.") => {
+  const disconnect = (c, message = "API relay disconnected. Changes were not retried. Check unconfirmed changes before repeating an operation.") => {
     connections.delete(c.id);
     clearTimeout(c.identityTimer);
+    clearTimeout(c.authTimer);
     // Remove all jobs before resolving; none can be dispatched during teardown.
     const jobs = [...c.pending.values()];
     c.pending.clear();
-    for (const job of jobs) { clearTimeout(job.timer); job.resolve({ ok: false, error: message }); }
+    for (const job of jobs) { releaseSlot(job); clearTimeout(job.timer); job.resolve({ ok: false, error: message }); }
     c.ws.close(1000, "Relay ended");
   };
   const dispatch = async (c) => {
-    if (c.dispatching || !connections.has(c.id) || !c.ready || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
+    if (c.dispatching) { c.again = true; return; }
+    if (!connections.has(c.id) || !c.ready || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
     c.dispatching = true;
     try { for (const [requestId, job] of c.pending) {
-      if (job.started || [...c.pending.values()].filter((j) => j.started).length >= maxConcurrent) continue;
-      // Reauthorize when leaving the queue, so an admin change or disabled
-      // account invalidates work that was accepted under an older revision.
-      if (!await authorized(c)) { disconnect(c, "Relay configuration or account changed, or authorization is unavailable. Unsent queued work was cancelled; already-sent requests may have an uncertain outcome. Nothing was retried."); return; }
-      if (job.owner && !await authorized({ ...c, requester: job.owner })) { complete(c, requestId, { ok: false, error: "The requesting device was signed out or authorization is unavailable. Queued work was cancelled without sending." }); continue; }
+      const limit = c.relayId === "wms" ? 1 : maxConcurrent;
+      if (job.started || job.offered || c.authTimer) continue;
+      if ([...c.pending.values()].filter(j => j.started || j.offered).length >= limit) break;
+      // Browser network pongs can continue while JS is suspended. First ask the
+      // executor to acknowledge an empty offer. A late ack cannot revive expired work.
+      if (c.relayId === "wms" && wmsSlots.size >= 2) { job.ack = undefined; return; }
+      if (c.offers && !job.ack) {
+        job.offered = true;
+        send(c.ws, { type: "offer", requestId });
+        continue;
+      }
+      if (c.relayId === "wms") wmsSlots.add(job);
+      const ownerAllowed = await authorized(c);
+      const deviceAllowed = ownerAllowed && job.owner ? await authorized({ ...c, requester: job.owner }) : true;
       if (!connections.has(c.id) || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
+      if (ownerAllowed === false) { disconnect(c, "Relay configuration or account changed. Unsent queued work was cancelled; check already-sent changes before repeating them."); return; }
       if (!c.pending.has(requestId)) continue;
+      if (ownerAllowed === null || deviceAllowed === null) {
+        // Keep work unsent and retry the checks, never the operation itself.
+        releaseSlot(job);
+        if (job.authAttempts++ < 2) {
+          c.authTimer = setTimeout(() => { c.authTimer = undefined; dispatch(c); }, 300 * job.authAttempts);
+          return;
+        }
+        complete(c, requestId, { ok: false, error: "Temco authorization is unavailable. The request was not sent." });
+        continue;
+      }
+      if (!deviceAllowed) { complete(c, requestId, { ok: false, error: "The requesting device was signed out. Queued work was cancelled without sending." }); continue; }
       job.started = true;
       clearTimeout(job.timer);
       job.timer = setTimeout(() => {
         // A timed-out fetch may already have changed upstream state; never replay it.
         send(c.ws, { type: "cancel", requestId });
-        complete(c, requestId, { ok: false, error: "API request timed out. It was not retried; its outcome may be uncertain." });
+        complete(c, requestId, { ok: false, error: "API request timed out. Check any unconfirmed changes before repeating them." });
       }, job.request.timeoutMs + 1000);
-      send(c.ws, { type: "request", requestId, request: job.request });
-    } } finally { c.dispatching = false; }
+      send(c.ws, { type: "request", requestId, request: job.request, acceptedAt: job.ack });
+    } } finally {
+      c.dispatching = false;
+      if (c.again) { c.again = false; dispatch(c); }
+    }
   };
   const read = async (req) => {
     let bytes = 0;
@@ -165,7 +201,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
       const request = validateRequest(data.request);
       const requestId = randomUUID();
       const result = await new Promise((resolve) => {
-        c.pending.set(requestId, { owner, request, resolve, started: false, timer: setTimeout(() => complete(c, requestId, { ok: false, error: "API request expired in the queue without being sent." }), 60000) });
+        c.pending.set(requestId, { owner, request, resolve, started: false, authAttempts: 0, timer: setTimeout(() => complete(c, requestId, { ok: false, error: "API request expired without being sent. Bring the relay tab to the foreground and try again." }), queueMs) });
         dispatch(c);
         res.on("close", () => {
           if (res.writableEnded || !c.pending.has(requestId)) return;
@@ -211,8 +247,8 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         clearTimeout(timer);
         c = { id: randomUUID(), ws, owner: t.owner, origin: t.origin, pathname: t.pathname, relayId: t.relayId, relayRevision: t.relayRevision, identity: t.identity, subjectPath: t.subjectPath, ready: false, pending: new Map(), lastSeen: Date.now(), connectedAt: new Date().toISOString(), expires: Date.now() + 8 * 60 * 60 * 1000 };
         connections.set(c.id, c);
-        send(ws, { type: "paired", connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
-        c.identityTimer = setTimeout(() => disconnect(c, "API identity check timed out."), c.identity.timeoutMs + 1000);
+        send(ws, { type: "paired", offers: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
+        c.identityTimer = setTimeout(() => disconnect(c, "API identity check timed out."), 3 * c.identity.timeoutMs + 5000);
       };
       ws.on("error", () => {});
       ws.on("pong", () => { if (c) c.lastSeen = Date.now(); });
@@ -253,9 +289,18 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           if (m.type === "identity" && !c.ready) {
             if (typeof m.subject !== "string" || !m.subject || m.subject.length > 256) throw fault("API identity is missing.");
             c.subject = m.subject;
+            c.offers = m.offers === true;
             c.ready = true;
             clearTimeout(c.identityTimer);
             send(ws, { type: "ready", dmpUser: c.subject }); dispatch(c); return;
+          }
+          if (m.type === "accept" && c.offers) {
+            const job = c.pending.get(m.requestId);
+            if (!job?.offered || !Number.isSafeInteger(m.at) || m.at < 1) return;
+            job.offered = false;
+            job.ack = m.at;
+            dispatch(c);
+            return;
           }
           if (m.type === "identity-changed") { disconnect(c, "API account changed or signed out. Pair again."); return; }
           if (m.type !== "result") throw fault("Unknown message.");
@@ -267,7 +312,17 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           const bodyLimit = bodyEncoding === "base64" ? Math.ceil((baseLimit * 4) / 3) + 64 : baseLimit;
           if (m.ok !== true || !Number.isInteger(m.status) || m.status < 100 || m.status > 599 || typeof m.body !== "string" || bodyEncoding === null || (bodyEncoding === "base64" && job.request.responseType !== "base64") || Buffer.byteLength(m.body) > bodyLimit || m.subject !== c.subject) throw fault("Invalid API response.");
           // Identity responses are checked by the broker as well as the browser.
-          if (job.request.path === c.identity.path && subjectFromBody(m.body, c.subjectPath) !== c.subject) { disconnect(c, "API identity changed. Pair again."); return; }
+          if (job.request.path === c.identity.path) {
+            let current;
+            try {
+              if (m.status < 200 || m.status >= 300) throw new Error();
+              current = subjectFromBody(m.body, c.subjectPath);
+            } catch {
+              complete(c, m.requestId, { ok: false, error: "Could not confirm the external session. Try again." });
+              return;
+            }
+            if (current !== c.subject) { disconnect(c, "API identity changed. Pair again."); return; }
+          }
           complete(c, m.requestId, { ok: true, status: m.status, contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body, ...(bodyEncoding ? { bodyEncoding } : {}) });
         } catch { if (c) disconnect(c, "Invalid API relay message."); else ws.close(1008, "Invalid pairing"); }
       });
@@ -280,7 +335,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     for (const [challenge, p] of pendingChallenges) if (p.expires <= now || !live(p.owner)) clearChallenge(challenge, "Pairing expired.");
     for (const [id, expires] of leases) if (expires <= now) leases.delete(id);
     for (const c of connections.values()) {
-      if (!live(c.owner) || c.expires <= now || now - c.lastSeen > heartbeatMs * 3) disconnect(c, "Relay session expired. Pair again.");
+      if (!live(c.owner) || c.expires <= now || now - c.lastSeen > Math.max(heartbeatMs * 3, 120000)) disconnect(c, "Relay session expired. Pair again.");
       else c.ws.ping();
     }
   }, heartbeatMs);
@@ -300,7 +355,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const relay = createApiRelayServer({ secret, managedOrigins: true, authorize: async binding => {
     const url = new URL("/api/internal/relay-authorization", process.env.API_RELAY_APP_URL || "http://127.0.0.1:3000");
     const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Api-Relay-Key": controlKey(secret) }, body: JSON.stringify(binding), redirect: "error", signal: AbortSignal.timeout(5000) });
-    return response.ok && (await response.json()).ok === true;
+    if ([401, 403, 404, 409].includes(response.status)) return false;
+    if (!response.ok || (await response.json()).ok !== true) throw new Error("Authorization unavailable.");
+    return true;
   } });
   relay.server.listen(Number(process.env.API_RELAY_PORT || 3003), process.env.API_RELAY_HOST || "127.0.0.1", () => console.log("API relay listening"));
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { void relay.close().then(() => process.exit(0)); });

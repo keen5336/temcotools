@@ -165,7 +165,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     if (usesTemco(active)) {
       const connected = Boolean(getConnectionId());
       const pairing = ui.controls.firstElementChild.disabled && !connected;
-      note.textContent = connected ? "Connected to WMS. Keep this tab open." :
+      note.textContent = connected ? (/^Session /.test(ui.status.textContent) ? ui.status.textContent : "Connected to WMS. Keep this tab open.") :
         pairing || ui.status.textContent !== "Connect this signed-in tab to your Temco account."
           ? ui.status.textContent : "Connect this WMS tab to Temco to continue.";
       confirm.textContent = !connected ? "Connect WMS" : inventory ? "Review inventory update →" :

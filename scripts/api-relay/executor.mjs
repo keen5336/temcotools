@@ -1,3 +1,100 @@
+// The loader scopes this adapter to the managed WMS program. It never changes
+// window.fetch or the host site's own requests.
+const executorSignals = new WeakSet();
+const boardLifetime = new AbortController();
+let boardPending = 0;
+function retryDelay(headers) {
+  const value = headers.get("retry-after");
+  if (!value) return 0;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Math.max(0, ms || 0);
+}
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, ms);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+const wmsJsonReads = new Set([
+  "GET /PODWeb/OrderInquiry/GetOrders",
+  "POST /PODWeb/OrderInquiry/GetOrderDetails",
+  "GET /PODWeb/WarehouseOptions/GetWarehouseRoutes",
+  "POST /PODWeb/DeliveryPreparation/GetDeliveryRoutes",
+  "POST /PODWeb/DeliveryPreparation/GetDeliveryRouteDetailsTree",
+]);
+function mayRetryRead(relayId, request) {
+  if (relayId !== "wms") return ["GET", "HEAD"].includes(request.method);
+  const key = request.method + " " + request.path.split("?")[0];
+  return wmsJsonReads.has(key) || key === "POST /PODWeb/CustomReports/CustomReportRun" ||
+    /^GET \/PODWeb\/(CheckInOutDriver\/(CanDriverCheckInOut|GetCheckInOutDriver|CanPerformLoadCheckInOut|ShowDriverCheckInOutButton)|Report\/GetRouteLabelString)$/.test(key);
+}
+function checkDeadline(signal, deadline) {
+  signal.throwIfAborted();
+  if (Date.now() >= deadline) throw new Error("Request timed out. Bring the relay tab to the foreground.");
+}
+// Retries share one deadline. The caller supplies a fresh session check before
+// each brokered attempt. No mutation enters the retry path.
+async function runOperation(relayId, request, signal, deadline, before, send) {
+  const retryable = mayRetryRead(relayId, request);
+  const json = relayId === "wms" && wmsJsonReads.has(request.method + " " + request.path.split("?")[0]);
+  for (let attempt = 0; ; attempt++) {
+    checkDeadline(signal, deadline);
+    await before();
+    checkDeadline(signal, deadline);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const remaining = deadline - Date.now();
+    // Leave room for a second lookup if the first one stalls. A report can
+    // legitimately take the entire four minutes.
+    const budget = json && attempt === 0 ? Math.min(15000, remaining) : remaining;
+    const timer = setTimeout(abort, budget);
+    let result, failure;
+    try {
+      result = await send(controller);
+      checkDeadline(signal, deadline);
+      const transient = [408, 429, 500, 502, 503, 504].includes(result.status);
+      let invalid = false;
+      if (json && result.status >= 200 && result.status < 300) {
+        try { JSON.parse(result.body); } catch { invalid = true; }
+      }
+      if (!retryable || (!transient && !invalid)) return result;
+    } catch (error) {
+      if (!retryable || signal.aborted || error.permanent) throw error;
+      failure = error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    }
+    const delay = Math.max(result?.retryAfter || 0, 500 * 2 ** attempt);
+    if (attempt >= 2 || Date.now() + delay + 250 >= deadline) {
+      if (failure) throw failure;
+      return result;
+    }
+    await pause(delay, signal);
+  }
+}
+function createWmsFetch(native) {
+  // Board actions run locally, outside the broker. Serialize those separately
+  // from the single broker slot, including reading each response body.
+  let tail = Promise.resolve();
+  return (url, init = {}) => {
+    if (executorSignals.has(init.signal)) return native(url, init);
+    const request = { path: new URL(url, location.origin).pathname, method: init.method || "GET" };
+    const deadline = Date.now() + 30000;
+    const signal = init.signal ? AbortSignal.any([init.signal, boardLifetime.signal]) : boardLifetime.signal;
+    boardPending++;
+    const work = tail.then(() => runOperation("wms", request, signal, deadline, () => {}, async controller => {
+      const res = await native(url, { ...init, signal: controller.signal });
+      return { status: res.status, headers: res.headers, body: await res.text(), retryAfter: retryDelay(res.headers) };
+    }));
+    tail = work.catch(() => {}).finally(() => { boardPending--; });
+    return work.then(res => new Response([204, 205, 304].includes(res.status) ? null : res.body, res));
+  };
+}
+
 // Served as a classic script by the Next loader route. Keep every dependency
 // explicit in that route: no build-time bundle or external site-specific operation here.
 export function startDmpRelay(config) {
@@ -101,6 +198,7 @@ export function startDmpRelay(config) {
   function stop() {
     if (stopped) return;
     stopped = true;
+    boardLifetime.abort();
     cleanupWorkflow?.();
     generation++;
     clearPairWait();
@@ -111,6 +209,8 @@ export function startDmpRelay(config) {
     socket?.close(); popup?.close();
     window.removeEventListener("message", onPair);
     window.removeEventListener("pagehide", stop);
+    document.removeEventListener?.("visibilitychange", onVisible);
+    document.removeEventListener?.("resume", checkIdle);
     window.removeEventListener("mousemove", onDragMove);
     window.removeEventListener("mouseup", onDragEnd);
     window.removeEventListener("resize", onViewportResize);
@@ -119,6 +219,8 @@ export function startDmpRelay(config) {
     if (window.__temcoApiRelay?.stop === stop) delete window.__temcoApiRelay;
   }
   function fail(message) {
+    generation++;
+    identityPromise = undefined;
     readyConnection = undefined;
     say(message);
     clearPairWait();
@@ -145,8 +247,9 @@ export function startDmpRelay(config) {
     const url = new URL(descriptor.path, location.origin);
     if (url.origin !== location.origin) throw new Error("External site requests must stay on this site.");
     const limit = descriptor.maxResponseBytes || config.maxResponseBytes;
+    executorSignals.add(controller.signal);
     const response = await fetch(url.href, { method: descriptor.method, headers: descriptor.headers, body: descriptor.body, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", signal: controller.signal });
-    if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw new Error("External site response is too large."); }
+    if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw Object.assign(new Error("External site response is too large."), { permanent: true }); }
     const reader = response.body?.getReader();
     const contentType = response.headers.get("content-type") || "";
     if (descriptor.responseType === "base64") {
@@ -158,7 +261,7 @@ export function startDmpRelay(config) {
             const part = await reader.read();
             if (part.done) break;
             bytes += part.value.byteLength;
-            if (bytes > limit) { await reader.cancel(); throw new Error("External site response is too large."); }
+            if (bytes > limit) { await reader.cancel(); throw Object.assign(new Error("External site response is too large."), { permanent: true }); }
             chunks.push(part.value);
           }
         } finally { reader.releaseLock(); }
@@ -166,7 +269,7 @@ export function startDmpRelay(config) {
       const merged = new Uint8Array(bytes);
       let offset = 0;
       for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.byteLength; }
-      return { status: response.status, contentType, body: toBase64(merged), bodyEncoding: "base64" };
+      return { status: response.status, retryAfter: retryDelay(response.headers), contentType, body: toBase64(merged), bodyEncoding: "base64" };
     }
     const decoder = new TextDecoder();
     let body = "", bytes = 0;
@@ -176,58 +279,100 @@ export function startDmpRelay(config) {
           const part = await reader.read();
           if (part.done) break;
           bytes += part.value.byteLength;
-          if (bytes > limit) { await reader.cancel(); throw new Error("External site response is too large."); }
+          if (bytes > limit) { await reader.cancel(); throw Object.assign(new Error("External site response is too large."), { permanent: true }); }
           body += decoder.decode(part.value, { stream: true });
         }
         body += decoder.decode();
       } finally { reader.releaseLock(); }
     }
-    return { status: response.status, contentType, body };
+    return { status: response.status, retryAfter: retryDelay(response.headers), contentType, body };
   }
   function actualPage() {
     if (!config.allowedOrigins.includes(location.origin) || (config.pathPrefix && !relayPathMatches(location.pathname, config.pathPrefix))) throw new Error("This tab moved outside its configured relay site/path. Reconnect on an approved page.");
   }
+  const connectedText = () => `Connected as external account ${subject}. Keep this tab open.`;
+  let recovering = false;
   function identify() {
     if (identityPromise) return identityPromise;
     const version = generation;
+    const lifetime = new AbortController();
+    controllers.add(lifetime);
+    function endSession(message) {
+      if (version === generation) {
+        reply({ type: "identity-changed" });
+        fail(message);
+      }
+      throw new Error(message);
+    }
     identityPromise = (async () => {
-      const controller = new AbortController(); controllers.add(controller);
-      const timer = setTimeout(() => controller.abort(), identity.timeoutMs);
-      try {
-        const result = await perform(identity, controller);
-        if (result.status < 200 || result.status >= 300) throw new Error("External session ended.");
-        const current = subjectFromBody(result.body, subjectPath);
-        if (subject !== undefined && current !== subject) throw new Error("External account changed.");
-        return current;
-      } catch {
-        if (version === generation) {
-          reply({ type: "identity-changed" });
-          fail("External account changed or signed out. Connect again after signing in.");
+      for (let attempt = 0; attempt < 3; attempt++) {
+        lifetime.signal.throwIfAborted();
+        try { actualPage(); } catch (error) { endSession(error.message); }
+        const controller = new AbortController();
+        controllers.add(controller);
+        const timer = setTimeout(() => controller.abort(), identity.timeoutMs);
+        let result, current;
+        try {
+          result = await perform(identity, controller);
+          if (result.status >= 200 && result.status < 300) current = subjectFromBody(result.body, subjectPath);
+        } catch { /* Timeout, invalid JSON or a missing subject is inconclusive. */ }
+        finally { clearTimeout(timer); controllers.delete(controller); }
+        lifetime.signal.throwIfAborted();
+        if (version !== generation) throw new Error("Relay ended.");
+        if (result?.status === 401) endSession("External session ended. Sign in and connect again.");
+        // These managed programs substitute a placeholder when they cannot
+        // extract a username. Never downgrade a known account to that value.
+        const placeholder = config.relayId === "wms" ? "podweb-session" : config.relayId === "routeplanner" ? "rp-session" : null;
+        if (subject && current === placeholder && current !== subject) current = undefined;
+        if (current) {
+          if (subject !== undefined && current !== subject) endSession("External account changed. Connect again.");
+          if (recovering && readyConnection) say(connectedText());
+          recovering = false;
+          return current;
         }
-        throw new Error("External account changed or signed out.");
-      } finally { clearTimeout(timer); controllers.delete(controller); }
-    })().finally(() => { if (version === generation) identityPromise = undefined; });
+        recovering = true;
+        say("Session check delayed. Retrying automatically…");
+        const delay = Math.max(500 * 2 ** attempt, result?.retryAfter || 0);
+        if (attempt === 2 || delay > 10000) break;
+        await pause(delay, lifetime.signal);
+      }
+      say("Session unconfirmed. Open this tab and check your sign-in. The relay will check again.");
+      throw new Error("Could not verify the external session. Check the signed-in relay tab.");
+    })().finally(() => {
+      controllers.delete(lifetime);
+      if (version === generation) identityPromise = undefined;
+    });
     return identityPromise;
+  }
+  function checkIdle() {
+    if (readyConnection && !active.size && !boardPending && socket?.readyState === WebSocket.OPEN) void identify().catch(() => {});
+  }
+  function onVisible() {
+    if (document.visibilityState === "visible") checkIdle();
   }
   async function onRequest(message) {
     const version = generation;
     if (!subject || active.has(message.requestId)) return;
-    if (active.size >= config.maxConcurrent) { reply({ type: "result", requestId: message.requestId, ok: false, error: "External site relay is busy." }); return; }
+    if (active.size >= (config.relayId === "wms" ? 1 : config.maxConcurrent)) { reply({ type: "result", requestId: message.requestId, ok: false, error: "External site relay is busy." }); return; }
     const controller = new AbortController();
     active.set(message.requestId, controller); controllers.add(controller);
-    let timer;
+    let timer, uncertain = false;
     try {
       const request = validateRequest(message.request);
-      timer = setTimeout(() => controller.abort(), request.timeoutMs);
-      await identify(); controller.signal.throwIfAborted();
-      if (version !== generation) return;
-      const result = await perform(request, controller);
-      // Avoid returning a response from a different account if the external site changed
-      // sessions while the API request was in flight.
-      await identify(); controller.signal.throwIfAborted();
+      // Both timestamps come from this tab. A delayed JS timer must never
+      // allow a write to start after the tab wakes with stale buffered frames.
+      const deadline = (message.acceptedAt || Date.now()) + request.timeoutMs;
+      timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+      const result = await runOperation(config.relayId, request, controller.signal, deadline, identify, child => {
+        uncertain = !mayRetryRead(config.relayId, request);
+        return perform(request, child);
+      });
+      await identify();
+      checkDeadline(controller.signal, deadline);
       if (version === generation) reply({ type: "result", requestId: message.requestId, ok: true, subject, ...result });
     } catch (error) {
-      if (version === generation) reply({ type: "result", requestId: message.requestId, ok: false, error: error.name === "AbortError" ? "External site request cancelled or timed out; it was not retried." : error.message });
+      const reason = error.name === "AbortError" ? "External site request cancelled or timed out." : error.message;
+      if (version === generation) reply({ type: "result", requestId: message.requestId, ok: false, error: uncertain ? reason + " Change unconfirmed. Check the external site before repeating it." : reason });
     } finally { clearTimeout(timer); active.delete(message.requestId); controllers.delete(controller); }
   }
   async function handleSocketMessage(current, message) {
@@ -239,11 +384,13 @@ export function startDmpRelay(config) {
       const user = await identify();
       if (version !== generation) return;
       subject = user;
-      reply({ type: "identity", subject });
+      reply({ type: "identity", subject, offers: message.offers === true });
     } else if (message.type === "ready") {
       readyConnection = connectionId;
-      say(`Connected as external account ${subject}. Keep this tab open.`);
-      checkTimer = setInterval(() => { void identify().catch(() => {}); }, 15000);
+      say(connectedText());
+      checkTimer = setInterval(checkIdle, 15000);
+    } else if (message.type === "offer") {
+      reply({ type: "accept", requestId: message.requestId, at: Date.now() });
     } else if (message.type === "request") { void onRequest(message); }
     else if (message.type === "cancel") active.get(message.requestId)?.abort();
   }
@@ -280,7 +427,7 @@ export function startDmpRelay(config) {
     };
     current.onerror = () => { if (promoted && socket === current) fail("Cannot reach Temco API relay. Check your connection and the source page permissions."); };
     current.onclose = () => {
-      if (promoted && socket === current) { fail("Disconnected. Connect again to pair this tab; requests are never replayed."); return; }
+      if (promoted && socket === current) { fail("Connection lost. Connect again. Check any unconfirmed changes before repeating them."); return; }
       if (waitSocket === current) {
         waitSocket = undefined;
         if (!stopped && !socket && version === generation && Date.now() < waitDeadline) {
@@ -318,7 +465,7 @@ export function startDmpRelay(config) {
       catch { if (socket === current) fail("External site relay could not initialize. Connect again."); }
     };
     socket.onerror = () => { if (socket === current) fail("Cannot reach Temco API relay. Check your connection and the source page permissions."); };
-    socket.onclose = () => { if (socket === current) fail("Disconnected. Connect again to pair this tab; requests are never replayed."); };
+    socket.onclose = () => { if (socket === current) fail("Connection lost. Connect again. Check any unconfirmed changes before repeating them."); };
     say("Checking external session…");
   }
   connectButton.onclick = () => {
@@ -349,7 +496,9 @@ export function startDmpRelay(config) {
   stopButton.onclick = stop;
   window.addEventListener("message", onPair);
   window.addEventListener("pagehide", stop);
-  window.__temcoApiRelay = { stop, busy: () => active.size > 0 };
+  document.addEventListener?.("visibilitychange", onVisible);
+  document.addEventListener?.("resume", checkIdle);
+  window.__temcoApiRelay = { stop, busy: () => active.size > 0 || boardPending > 0 };
   const ui = { host, panel, box, header, status, controls, actions, say, stop };
   // Site programs populate the drawer synchronously after startDmpRelay returns.
   if (typeof mountTemcoWorkflow === "function") queueMicrotask(() => {

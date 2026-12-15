@@ -1,5 +1,6 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { NextRequest } from "next/server";
+import { RelayError } from "@/lib/api-relay/model";
 import { validateRelayBinding } from "@/lib/api-relay/definitions";
 import { relayBody, relayFailure, relayReply } from "@/lib/api-relay/http";
 
@@ -12,5 +13,5 @@ export async function POST(request: NextRequest) {
   try {
     await validateRelayBinding(await relayBody(request));
     return relayReply({ ok: true });
-  } catch (error) { return relayFailure(error); }
+  } catch (error) { return error instanceof RelayError ? relayFailure(error) : relayReply({ error: "Authorization unavailable." }, 503); }
 }

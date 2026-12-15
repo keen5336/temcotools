@@ -225,12 +225,16 @@ test("queued work rechecks policy after an admin revision change and is never se
   assert.ok(checks >= 3);
 });
 
-test("authorization outages fail closed before dispatch without retry", async t => {
+test("authorization outages block dispatch but leave the connection usable", async t => {
   let outage = false;
   const f = await fixture(t, { authorize: async () => { if (outage) throw new Error("offline"); return true; } });
   const client = await f.paired(); outage = true;
   assert.match((await f.request(client)).error, /authorization is unavailable/);
   assert.equal(client.messages.some(message => message.type === "request"), false);
+  outage = false;
+  const later = f.request(client);
+  f.respond(client, await client.next("request"));
+  assert.equal((await later).body, "done");
 });
 
 test("revoking a queued MCP requester cancels only its job, preserving the browser connection", async t => {
@@ -292,4 +296,62 @@ test("COOP challenge/verifier pairing connects automatically when waiting before
   wsBad.on("error", () => {});
   const badStatus = await new Promise(resolve => wsBad.on("unexpected-response", (_req, res) => { res.resume(); resolve(res.statusCode); wsBad.terminate(); }));
   assert.equal(badStatus, 403);
+});
+
+async function wmsClient(f, offers = true) {
+  const pair = await f.control("pair", alice, { origin, identity, subjectPath: "user.id", relayId: "wms", relayRevision: 10 });
+  const client = await f.connect(pair.token);
+  const result = await client.next("paired");
+  assert.equal(result.offers, true);
+  client.send({ type: "identity", subject: "test", offers });
+  await client.next("ready");
+  return { ...client, id: result.connectionId, subject: "test" };
+}
+
+test("an expired sleeping-tab offer cannot dispatch a stale request on wake", async t => {
+  const f = await fixture(t, { queueMs: 150 });
+  const c = await wmsClient(f);
+  const first = f.request(c);
+  const offer = await c.next("offer");
+  assert.equal(offer.request, undefined);
+  assert.match((await first).error, /without being sent/);
+  c.send({ type: "accept", requestId: offer.requestId, at: Date.now() });
+  const second = f.request(c, "/next");
+  const next = await c.next("offer");
+  c.send({ type: "accept", requestId: next.requestId, at: Date.now() });
+  const job = await c.next("request");
+  assert.equal(job.request.path, "/next");
+  f.respond(c, job);
+  assert.equal((await second).body, "done");
+});
+
+test("WMS serializes each tab and limits the broker to two active warehouse jobs", async t => {
+  const f = await fixture(t);
+  const [a,b,c] = await Promise.all([wmsClient(f,false),wmsClient(f,false),wmsClient(f,false)]);
+  const first = f.request(a), second = f.request(b);
+  const one = await a.next("request"), two = await b.next("request");
+  const third = f.request(c), fourth = f.request(a, "/later");
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(c.messages.length + a.messages.length, 0);
+  f.respond(b,two);
+  const three = await c.next("request");
+  assert.equal(a.messages.length, 0);
+  f.respond(a,one);
+  const four = await a.next("request");
+  f.respond(c,three); f.respond(a,four);
+  for (const result of await Promise.all([first,second,third,fourth])) assert.equal(result.ok, true);
+});
+
+test("temporary Temco authorization failure retries before one dispatch", async t => {
+  let transient = false;
+  const f = await fixture(t, { authorize: async () => {
+    if (transient) { transient = false; throw new Error("outage"); }
+    return true;
+  } });
+  const c = await wmsClient(f,false);
+  transient = true;
+  const result = f.request(c);
+  f.respond(c, await c.next("request"));
+  assert.equal((await result).ok, true);
+  assert.equal(c.messages.length, 0);
 });

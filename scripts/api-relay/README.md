@@ -94,7 +94,7 @@ site and current definition revision. Tokens appear only in postMessage and the
 first WebSocket frame, never a URL or browser storage.
 
 The shared provider checks status/renews its session lease every 10 seconds,
-independent of menu or page visibility. A lease lasts two minutes and each
+independent of menu or page visibility. A lease lasts 30 minutes and each
 connection lasts at most eight hours. Logout revokes that login's connections.
 Loss of all Temco tabs or background timer suspension can expire the lease.
 Unknown broker availability clears confirmed status rather than showing stale
@@ -103,16 +103,27 @@ connections as online.
 The broker obtains fresh authorization from the app before redeeming a managed
 pairing and before every job leaves its queue. Disabled/changed rules, inactive
 users, missing authorization or an authorization outage prevent dispatch. Work
-already sent may have affected the external system; it is never replayed.
+that may have changed the external system is never replayed.
 The external executor also checks the actual page origin/path before fetching
 and verifies upstream identity initially, periodically, and before/after calls.
 
-Four requests can run per tab, with at most 32 pending, bounded queue/request
+The broker runs one WMS job per tab and two across all WMS tabs. Local
+board actions have a separate serial queue per tab. Other relays allow four
+concurrent jobs per tab. Each tab has at most 32 pending jobs, bounded queue/request
 timeouts, cancellation, out-of-order IDs and 2 MiB text/JSON responses. Redirects
 and off-origin paths fail. Authentication cookies stay in their original tab.
 No request or response is persisted. Re-running the bookmark cannot replace an
 executor with in-flight work; it asks the operator to wait for the original
-result. Disconnects, timeouts and errors cause no automatic retry/reassignment.
+result. An unresponsive tab gets 60 seconds to acknowledge a queued offer.
+An expired offer cannot start work on wake. Keep the source and Temco tabs
+active in browser performance settings to reduce the chance of suspension.
+A discarded tab requires Connect Temco again.
+
+Transient session failures pause work and retry twice. Confirmed sign-out,
+account changes and revocations still close the connection. Only safe reads
+can retry after dispatch, up to twice within the original deadline. WMS uses
+an explicit list including order inquiry, route data and the inventory report.
+No work is reassigned to another tab. Verify uncertain edits in WMS.
 
 ## Local setup and future deployment
 
