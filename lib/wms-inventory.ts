@@ -49,6 +49,7 @@ export function inventorySupplement(row: {
 export type WmsInventoryBoard = {
   items: (WmsInventoryRecord & {
     supplement: ReturnType<typeof inventorySupplement>;
+    reverse?: { id: string; state: string; message: string; processedAt: string | null; reportNote: string | null } | null;
     firstSeenAt: string; lastSeenAt: string; updatedAt: string;
   })[];
   total: number;
@@ -69,6 +70,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
   source: "wms_relay" | "xlsx_upload";
   filename: string;
   syncedByUserId?: string;
+  reportStartedAt?: Date;
 }): Promise<WmsInventorySyncSummary> {
   const started = Date.now();
   const parsed = parseWmsInventoryWorkbook(options.buffer);
@@ -154,6 +156,27 @@ export async function syncWmsInventoryFromWorkbook(options: {
     include: { syncedByUser: { select: { displayName: true } } },
   });
 
+  // A regular full relay pull is independent evidence. Never infer customer
+  // delivery or physical removal from a missing LPN or the WMS reason code.
+  if (options.source === "wms_relay" && options.reportStartedAt) {
+    const pending = await prisma.wmsReverseLabel.findMany({
+      where: { processedAt: { lt: options.reportStartedAt }, reportSyncId: null },
+      select: { id: true, lpn: true, priorStatus: true, orderNumber: true, sku: true },
+    });
+    if (pending.length) {
+      const byLpn = new Map(parsed.items.map(r => [r.lpn, r]));
+      await prisma.$transaction(pending.map(record => {
+        const current = byLpn.get(record.lpn);
+        const reportNote = !current ? "Check WMS · absent from report"
+          : current.orderNumber !== record.orderNumber || current.sku !== record.sku ? "Check WMS · identity changed"
+          : current.status === record.priorStatus ? "Check WMS · status unchanged"
+          : "Report changed · " + record.priorStatus + " → " + current.status;
+        return prisma.wmsReverseLabel.updateMany({ where: { id: record.id, reportSyncId: null },
+          data: { reportNote, reportSyncId: sync.id } });
+      }));
+    }
+  }
+
   return {
     id: sync.id,
     source: sync.source,
@@ -191,6 +214,7 @@ export async function syncWmsInventoryViaRelay(options: {
   if (options.reportUid) input.reportUid = options.reportUid;
   if (options.filterSysId) input.filterSysId = options.filterSysId;
 
+  const reportStartedAt = new Date();
   const response = (await requestViaRelay(options.owner, selected.id, "custom_report_lpn", input)) as {
     ok?: boolean;
     status?: number;
@@ -223,6 +247,7 @@ export async function syncWmsInventoryViaRelay(options: {
     source: "wms_relay",
     filename: `WMS_LPN_Report_${stamp}.xlsx`,
     syncedByUserId: options.owner.userId,
+    reportStartedAt: !options.reportUid && !options.filterSysId ? reportStartedAt : undefined,
   });
 }
 
@@ -285,6 +310,20 @@ export async function queryWmsInventory(params: {
     take: pageSize,
   });
 
+  const labels = await prisma.wmsReverseLabel.findMany({
+    where: { activeLpn: { in: items.map(item => item.lpn) } },
+    select: { id: true, activeLpn: true, state: true, message: true, processedAt: true, reportNote: true, orderNumber: true, sku: true },
+  });
+  const byLpn = new Map(labels.map(label => [label.activeLpn, label]));
+  function reverseStatus(item: WmsInventoryRecord) {
+    const label = byLpn.get(item.lpn);
+    if (!label) return null;
+    const conflict = label.orderNumber !== item.orderNumber || label.sku !== item.sku;
+    return { id: label.id, state: conflict ? "blocked" : label.state,
+      message: conflict ? "Check reverse label · inventory changed" : label.message,
+      processedAt: label.processedAt?.toISOString() ?? null, reportNote: label.reportNote };
+  }
+
   const statusCounts = statusGroups.map((g) => ({ status: g.status || "(Blank)", count: g._count._all }));
   let totalAll = 0;
   let deliveredCount = 0;
@@ -321,6 +360,7 @@ export async function queryWmsInventory(params: {
       description: row.description,
       customerName: row.customerName,
       supplement: inventorySupplement(row),
+      reverse: reverseStatus(row),
       firstSeenAt: row.firstSeenAt.toISOString(),
       lastSeenAt: row.lastSeenAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),

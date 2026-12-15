@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useReverseLabels } from "./ReverseLabels";
 import { useExperience } from "@/components/ExperienceProvider";
 import type { WmsInventoryBoard, WmsInventorySyncSummary } from "@/lib/wms-inventory";
 
@@ -126,6 +127,8 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
     void fetchBoard();
   }, [fetchBoard]);
 
+  const reverse = useReverseLabels(() => void fetchBoard());
+
   const handleUpdateFromWms = async () => {
     if (syncing || !wmsConnection) return;
     setSyncSeconds(0);
@@ -181,6 +184,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
 
   return (
     <div className="space-y-5">
+      {reverse.dialog}
       {/* Top sync action bar */}
       <section className="card bg-base-100 shadow-sm border border-base-300">
         <div className="card-body p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -280,7 +284,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
         </div>
       </div>
 
-      {/* Filters + 8-column Inventory Table */}
+      {/* Inventory filters and actions */}
       <section className="card bg-base-100 shadow-sm border border-base-300">
         <div className="card-body p-4 space-y-4">
           <div className="flex flex-wrap items-end gap-3">
@@ -362,10 +366,12 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
             </button>
           </div>
 
+          {reverse.bar}
           <div className="overflow-x-auto max-h-[65vh]">
             <table className="table table-xs table-pin-rows">
               <thead>
                 <tr>
+                  <th>{reverse.checkbox(board.items, "Select this page")}</th>
                   <th>LPN</th>
                   <th>Status</th>
                   <th>Order Number</th>
@@ -374,13 +380,16 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
                   <th>Received Date</th>
                   <th>SKU</th>
                   <th>Description</th>
+                  <th className="sticky right-0 bg-base-100">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {board.items.map((row) => (
-                  <tr key={row.lpn}>
+                  <tr key={row.lpn} className={reverse.has(row) ? "bg-primary/10" : ""}>
+                    <td>{reverse.checkbox([row], "Select " + row.lpn)}</td>
                     <td className="whitespace-nowrap">
                       <strong className="font-mono">{row.lpn}</strong>
+                      {reverse.note(row)}
                       {row.supplement && <div className={row.supplement.conflict ? "text-error" : "text-base-content/70"}>
                         {row.supplement.source} · {row.supplement.pending ? "Awaiting report" : row.supplement.conflict
                           ? "Report differs from " + row.supplement.order + " / " + row.supplement.sku : "In report"}
@@ -411,11 +420,12 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
                     <td className="max-w-[360px] truncate" title={row.description}>
                       {row.description || "—"}
                     </td>
+                    <td className="sticky right-0 bg-base-100">{reverse.action(row)}</td>
                   </tr>
                 ))}
                 {board.items.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="text-center py-8 text-base-content/60">
+                    <td colSpan={10} className="text-center py-8 text-base-content/60">
                       {board.totalAll === 0
                         ? "No inventory loaded yet. Connect WMS and click Update Inventory above."
                         : "No LPNs match the current filters."}
@@ -481,6 +491,7 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
       setError(err instanceof Error ? err.message : "Unable to search inventory.");
     } finally { setLoading(false); }
   }
+  const reverse = useReverseLabels(() => { if (results) void search(results.page); });
   const sync = (results ?? initialBoard).latestSync;
   return <section className="space-y-4">
     <div><h1 className="text-2xl font-bold">Inventory Lookup</h1>
@@ -491,6 +502,8 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
       <button className="btn btn-primary" disabled={!input.trim() || loading}>{loading ? "Finding…" : "Find"}</button>
     </form>
     {error && <p role="alert">{error}</p>}
+    {reverse.dialog}
+    {reverse.bar}
     {results && <>
       <p className="text-sm" role="status">{results.total} matching LPNs</p>
       {results.items.map(row => <article key={row.lpn} className="space-y-1 rounded-xl border border-base-300 bg-base-100 p-3 text-sm break-words">
@@ -499,6 +512,11 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
         <p>{row.description}</p><p>Order {row.orderNumber || "—"} · SKU {row.sku || "—"}</p>
         <p>{[row.vendor, row.trackingNumber, row.receivedDate].filter(Boolean).join(" · ")}</p>
         {row.supplement && <p className="font-semibold">{row.supplement.conflict ? "Inventory conflict" : row.supplement.pending ? "Awaiting report" : "In report"}</p>}
+        {reverse.note(row)}
+        <div className="flex items-center justify-between gap-2 pt-2">
+          <label className="flex gap-2 items-center">{reverse.checkbox([row], "Select " + row.lpn)} Select</label>
+          {reverse.action(row)}
+        </div>
       </article>)}
       {results.pageCount > 1 && <div className="flex justify-between items-center">
         <button className="btn" disabled={results.page <= 1} onClick={() => void search(results.page - 1)}>Previous</button>

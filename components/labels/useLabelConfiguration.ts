@@ -23,7 +23,7 @@ interface OperatorConfiguration {
   templates: OperatorTemplate[];
 }
 
-export function useLabelConfiguration(kind: LabelTemplateKindValue) {
+export function useLabelConfiguration(kind: LabelTemplateKindValue | "reverse") {
   const relay = useLabelRelayPreference();
   const [configuration, setConfiguration] = useState<OperatorConfiguration>({ printers: [], templates: [] });
   const [printerId, setPrinterIdState] = useState("");
@@ -51,7 +51,10 @@ export function useLabelConfiguration(kind: LabelTemplateKindValue) {
     }
   }, [kind]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   const setPrinterId = useCallback((id: string) => {
     setPrinterIdState(id);

@@ -368,3 +368,19 @@ test("standalone WMS board retries reads serially and never retries a timed-out 
   await edit;
   assert.deepEqual(calls,[path,path,"/edit"]);
 });
+
+test("reverse label workbook uses a browser multipart boundary, warehouse 162 and no POST replay", async () => {
+  const { relayPayload, mayRetryRead } = vm.runInNewContext(executor + "\n({ relayPayload, mayRetryRead })",
+    { AbortController, atob, FormData, Blob });
+  const request = { path: "/PODWeb/ReverseLabeling/UploadMatchInventory", method: "POST",
+    headers: { "Content-Type": "application/x-temco-reverse-xlsx" }, body: btoa("PKtest") };
+  const result = relayPayload("wms", request);
+  assert.equal(result.headers["Content-Type"], undefined);
+  assert.equal(result.body.get("warehouseUid"), "162");
+  assert.equal(await result.body.get("file").text(), "PKtest");
+  assert.throws(() => relayPayload("dmp", request));
+  assert.throws(() => relayPayload("wms", { ...request, path: "/another" }));
+  for (const name of ["UploadMatchInventory", "MatchReturnInventory", "PrintLabelsReverseLabeling"]) {
+    assert.equal(mayRetryRead("wms", { ...request, path: "/PODWeb/ReverseLabeling/" + name }), false);
+  }
+});

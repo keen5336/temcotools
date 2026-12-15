@@ -36,13 +36,38 @@ export async function getRelayStatus(owner: RelayOwner): Promise<RelayStatus> {
 
 // Shared entry point for any authenticated Temco server page/route. Clients
 // select a connection and named operation; they never supply an arbitrary URL.
-export async function requestViaRelay(owner: RelayOwner, connectionId: string, operation: string, input: unknown = {}) {
+async function boundRelay(owner: RelayOwner, connectionId: string) {
   const connection = (await relayConnections(owner)).find(row => row.id === connectionId);
   if (!connection) throw new RelayError("Select one of your connected API relays.", 404);
   const definition = await validateRelayBinding({ ...connection, owner: { userId: owner.userId, sessionId: connection.creatingSessionId } });
   if (connection.creatingSessionId && connection.creatingSessionId !== owner.sessionId) {
     await apiRelayControl("lease", { userId: owner.userId, sessionId: connection.creatingSessionId });
   }
+  return { definition, connection };
+}
+
+export async function requestViaRelay(owner: RelayOwner, connectionId: string, operation: string, input: unknown = {}) {
+  const { definition } = await boundRelay(owner, connectionId);
   const request = buildRelayRequest(definition.operations, operation, input);
   return apiRelayControl("request", owner, { connectionId, request });
+}
+
+// These payloads are generated from warehouse records on the server. They are
+// never exposed as generic operations accepting arbitrary relay parameters.
+export async function reverseRelay(owner: RelayOwner, connectionId: string) {
+  const { definition, connection } = await boundRelay(owner, connectionId);
+  if (definition.id !== "wms" || !connection.ready || connection.sleeping) {
+    throw new RelayError("Open the signed-in WMS tab and run Connect Temco.", 409);
+  }
+  const operations = {
+    upload: ["UploadMatchInventory", "application/x-temco-reverse-xlsx"],
+    match: ["MatchReturnInventory", "application/json; charset=UTF-8"],
+    generate: ["PrintLabelsReverseLabeling", "application/x-www-form-urlencoded; charset=UTF-8"],
+  };
+  return (operation: keyof typeof operations, body: string) => {
+    const [name, type] = operations[operation];
+    const request = { method: "POST", path: "/PODWeb/ReverseLabeling/" + name, timeoutMs: 90000,
+      headers: { "Content-Type": type, "X-Requested-With": "XMLHttpRequest" }, body };
+    return apiRelayControl("request", owner, { connectionId, request });
+  };
 }

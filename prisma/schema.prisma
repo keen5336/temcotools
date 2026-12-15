@@ -866,3 +866,30 @@ model CrewScheduleEntry {
   @@index([workDate])
   @@index([rowId, workDate])
 }
+
+// A review is bound to one operator and relay tab. Claim activeLpn before the
+// first write so an ambiguous WMS response cannot cause a duplicate return.
+model WmsReverseLabel {
+  id              String   @id @default(cuid())
+  lpn             String
+  activeLpn       String?  @unique
+  orderNumber     String
+  sku             String
+  priorStatus     String
+  inventoryUpdatedAt DateTime
+  userId          String
+  connectionId    String
+  requestDate     String
+  state           String
+  wmsRow          Json
+  message         String
+  createdAt       DateTime @default(now())
+  approvedAt      DateTime?
+  processedAt     DateTime?
+  generatedAt     DateTime?
+  zpl             String?
+  reportSyncId    String?
+  reportNote      String?
+
+  @@index([state, createdAt])
+}

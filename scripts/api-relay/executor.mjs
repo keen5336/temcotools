@@ -24,6 +24,22 @@ const wmsJsonReads = new Set([
   "POST /PODWeb/DeliveryPreparation/GetDeliveryRoutes",
   "POST /PODWeb/DeliveryPreparation/GetDeliveryRouteDetailsTree",
 ]);
+// Preserve the string-only broker protocol. Only the reverse-label upload
+// needs a binary body. The browser supplies the multipart boundary.
+function relayPayload(relayId, request) {
+  const headers = { ...request.headers };
+  if (headers["Content-Type"] !== "application/x-temco-reverse-xlsx") return { headers, body: request.body };
+  if (relayId !== "wms" || request.method !== "POST" || request.path !== "/PODWeb/ReverseLabeling/UploadMatchInventory") {
+    throw new Error("Invalid reverse label destination.");
+  }
+  const bytes = Uint8Array.from(atob(request.body), ch => ch.charCodeAt(0));
+  if (bytes[0] !== 80 || bytes[1] !== 75) throw new Error("Expected a reverse label workbook.");
+  const body = new FormData();
+  body.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "Reverse Label.xlsx");
+  body.append("warehouseUid", "162");
+  delete headers["Content-Type"];
+  return { headers, body };
+}
 function mayRetryRead(relayId, request) {
   if (relayId !== "wms") return ["GET", "HEAD"].includes(request.method);
   const key = request.method + " " + request.path.split("?")[0];
@@ -76,7 +92,7 @@ async function runOperation(relayId, request, signal, deadline, before, send) {
     await pause(delay, signal);
   }
 }
-function createWmsFetch(native) {
+export function createWmsFetch(native) {
   // Board actions run locally, outside the broker. Serialize those separately
   // from the single broker slot, including reading each response body.
   let tail = Promise.resolve();
@@ -249,7 +265,7 @@ export function startDmpRelay(config) {
     if (url.origin !== location.origin) throw new Error("External site requests must stay on this site.");
     const limit = descriptor.maxResponseBytes || config.maxResponseBytes;
     executorSignals.add(controller.signal);
-    const response = await fetch(url.href, { method: descriptor.method, headers: descriptor.headers, body: descriptor.body, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", signal: controller.signal });
+    const response = await fetch(url.href, { method: descriptor.method, ...relayPayload(config.relayId, descriptor), credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", signal: controller.signal });
     if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw Object.assign(new Error("External site response is too large."), { permanent: true }); }
     const reader = response.body?.getReader();
     const contentType = response.headers.get("content-type") || "";
