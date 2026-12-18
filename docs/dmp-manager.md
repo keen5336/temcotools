@@ -4,7 +4,7 @@ DMP Manager is the delivery lookup step in the Inventory Audit roadmap. On deskt
 
 ## Using DMP Manager in production
 
-Use **Connect Temco** from a signed-in DMP tab, then open **DMP Manager** on the desktop dashboard. The production release uses current inventory, existing manifests and saved DMP observations. Open ASN discovery is available only on dev. Pick Waves, scanning and printing continue independently.
+Use **Connect Temco** from a signed-in DMP tab, then open **DMP Manager** on the desktop dashboard. The morning sync uses current inventory, open ASNs, manifests and saved DMP observations. Use Update Inventory first to refresh the LPN report and open ASNs together. Pick Waves, scanning and printing continue independently.
 
 ## Using the dev copy
 

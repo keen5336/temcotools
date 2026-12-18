@@ -23,7 +23,7 @@ export async function getFinalsBoard(id: string) {
   const orders = [...new Set(report.manifestSnapshot.items.map(item => item.customerOrderNumber).filter(Boolean))];
   const [inventory, sync, latest] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
-      where: { orderNumber: { in: orders, mode: "insensitive" } },
+      where: { OR: [{ asnOnly: false }, { asnOpen: true }], orderNumber: { in: orders, mode: "insensitive" } },
       orderBy: [{ receivedDate: "desc" }, { lpn: "asc" }],
       select: { lpn: true, orderNumber: true, sku: true, status: true, reportPending: true },
     }),

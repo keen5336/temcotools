@@ -408,7 +408,7 @@ async function matchInventory(items: FinalsManifestSourceItem[]) {
 
   const inventoryRows = orderNumbers.length
     ? await prisma.wmsInventoryItem.findMany({
-        where: { orderNumber: { in: orderNumbers, mode: "insensitive" } },
+        where: { OR: [{ asnOnly: false }, { asnOpen: true }], orderNumber: { in: orderNumbers, mode: "insensitive" } },
       })
     : [];
 

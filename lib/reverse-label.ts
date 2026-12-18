@@ -27,7 +27,7 @@ export async function reviewReverseLabels(operator: Operator, lpns: string[], ca
   const results = new Map<string, ReverseItem>();
   const candidates = inventory.filter(item => {
     const existing = previous.find(r => r.activeLpn === item.lpn);
-    const issue = !item.orderNumber.trim() || !item.sku.trim() ? "Missing order number or SKU"
+    const issue = item.asnOnly ? "Awaiting LPN report" : !item.orderNumber.trim() || !item.sku.trim() ? "Missing order number or SKU"
       : inventorySupplement(item)?.conflict || (existing && !sameItem(item, existing)) ? "Inventory identity conflict" : "";
     if (issue) results.set(item.lpn, { lpn: item.lpn, orderNumber: item.orderNumber, sku: item.sku,
       priorStatus: item.status, state: "blocked", message: issue });

@@ -647,6 +647,13 @@ model RouteManifestItem {
 }
 
 model WmsInventoryItem {
+  // Retain receiving evidence after a shipment closes or the report catches up.
+  asn            Json?
+  asnOnly        Boolean  @default(false)
+  asnOpen        Boolean  @default(false)
+  asnLastSeenAt  DateTime?
+
+  @@index([asnOpen, asnOnly])
   lpn            String   @id
   // Preserve the original addition even after the report supplies the current values.
   supplement     Json?
@@ -685,6 +692,7 @@ model FinalsLpnReview {
 }
 
 model WmsInventorySync {
+  asnSummary        Json?
   id                String   @id @default(cuid())
   source            String
   filename          String

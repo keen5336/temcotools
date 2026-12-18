@@ -24,7 +24,7 @@ function fixture(t, options = {}) {
   }
   let identity = "user-one";
   const location = { origin: "https://dmp.test", pathname: "/ops" };
-  const context = vm.createContext({ window, CSS: { supports: (_, value) => value === "red" }, document: { createElement: element, createTextNode: (s) => s, body: element("body") }, location, WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "test-nonce" }, alert: (s) => { throw new Error(s); }, setTimeout, clearTimeout, setInterval, clearInterval, fetch: async (url, options) => {
+  const context = vm.createContext({ window, CSS: { supports: (_, value) => value === "red" }, document: { createElement: element, createTextNode: (s) => s, body: element("body") }, location, WebSocket: Socket, URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "test-nonce" }, alert: (s) => { throw new Error(s); }, setTimeout, clearTimeout, setInterval, clearInterval, fetch: async (url, options) => {
     requests.push({ url, ...options });
     if (responses.has(new URL(url).pathname)) return responses.get(new URL(url).pathname)(options);
     if (new URL(url).pathname === "/identity/me") return new Response(JSON.stringify({ subject: identity }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -151,7 +151,7 @@ test("executor supports COOP challenge/verifier pairing without window.opener po
     window: windowObj,
     document: { createElement: element, createTextNode: (s) => s, body: element("body") },
     location: { origin: "https://wms.test", pathname: "/PODWeb/DeliveryPreparation" },
-    WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, btoa,
+    WebSocket: Socket, URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, btoa,
     crypto: globalThis.crypto,
     alert: (s) => { throw new Error(s); },
     setTimeout: fakeSetTimeout, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
@@ -262,7 +262,7 @@ test("executor streams binary responses as base64 with per-request maxResponseBy
     window: windowObj,
     document: { createElement: element, createTextNode: (s) => s, body: element("body") },
     location: { origin: "https://wms.test", pathname: "/PODWeb" },
-    WebSocket: Socket, URL, AbortController, TextEncoder, TextDecoder, btoa,
+    WebSocket: Socket, URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, btoa,
     crypto: { randomUUID: () => "bin-nonce" },
     alert: (s) => { throw new Error(s); },
     setTimeout, clearTimeout, setInterval, clearInterval,
@@ -383,4 +383,23 @@ test("reverse label workbook uses a browser multipart boundary, warehouse 162 an
   for (const name of ["UploadMatchInventory", "MatchReturnInventory", "PrintLabelsReverseLabeling"]) {
     assert.equal(mayRetryRead("wms", { ...request, path: "/PODWeb/ReverseLabeling/" + name }), false);
   }
+});
+
+test("WMS executor runs receiving during the LPN report and blocks unrelated work", async t => {
+  const f = fixture(t, { relayId: "wms" }), ws = await f.ready();
+  let finish;
+  const path = "/PODWeb/CustomReports/CustomReportRun";
+  f.responses.set(path, () => new Promise(resolve => { finish = resolve; }));
+  await ws.message({ type: "request", requestId: "report", request: { method: "POST", path,
+    responseType: "base64", body: "poCustomReportUid=16&filterSysID=5296" } });
+  await tick();
+  await ws.message({ type: "request", requestId: "asn", request: { path: "/PODWeb/Receiving/ShowReceivingDetailLpn" } });
+  await tick(); await tick();
+  assert.equal(ws.sent.find(m => m.requestId === "asn").ok, true);
+  await ws.message({ type: "request", requestId: "edit", request: { method: "POST", path: "/edit" } });
+  await tick();
+  assert.equal(ws.sent.find(m => m.requestId === "edit").ok, false);
+  assert.equal(f.requests.some(r => r.url.endsWith("/edit")), false);
+  finish(new Response("done"));
+  await tick();
 });

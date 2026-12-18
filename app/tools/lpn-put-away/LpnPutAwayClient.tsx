@@ -138,13 +138,13 @@ export default function LpnPutAwayClient({
       });
       const json = (await res.json()) as {
         ok?: boolean;
-        summary?: WmsInventorySyncSummary;
+        sync?: WmsInventorySyncSummary;
         error?: string;
       };
-      if (!res.ok || !json.ok || !json.summary) {
+      if (!res.ok || !json.ok || !json.sync) {
         throw new Error(json.error || "Failed to update WMS Inventory.");
       }
-      const s = json.summary;
+      const s = json.sync;
       setSyncMessage(
         `Inventory updated (${s.uniqueLpns.toLocaleString()} LPNs · +${s.insertedCount} new · ${s.updatedCount} updated in ${(s.durationMs / 1000).toFixed(1)}s).`,
       );

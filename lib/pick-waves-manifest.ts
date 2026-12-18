@@ -210,7 +210,7 @@ export async function createPickWaveFromManifest(options: {
   const orderNumbers = [...new Set(manifestItems.map((i) => i.customerOrderNumber).filter(Boolean))];
   const inventoryRows = orderNumbers.length
     ? await prisma.wmsInventoryItem.findMany({
-        where: { orderNumber: { in: orderNumbers, mode: "insensitive" } },
+        where: { OR: [{ asnOnly: false }, { asnOpen: true }], orderNumber: { in: orderNumbers, mode: "insensitive" } },
       })
     : [];
 

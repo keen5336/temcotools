@@ -27,6 +27,7 @@ export function useReverseLabels(refresh: () => void) {
     });
   }
   function checkbox(rows: Row[], label: string) {
+    rows = rows.filter(row => !row.asnOnly);
     const checked = !!rows.length && rows.every(has);
     const exceeds = selection.length + rows.filter(r => !has(r)).length > limit;
     return <input type="checkbox" className="checkbox checkbox-primary checkbox-sm" aria-label={label}
@@ -36,7 +37,7 @@ export function useReverseLabels(refresh: () => void) {
   }
   return {
     checkbox, has,
-    action: (row: Row) => <button className="btn btn-sm btn-outline whitespace-nowrap" onClick={() => open([row])}>
+    action: (row: Row) => row.asnOnly ? <span className="text-xs">Awaiting report</span> : <button className="btn btn-sm btn-outline whitespace-nowrap" onClick={() => open([row])}>
       {row.reverse?.state === "saved" ? "Print saved label" : row.reverse ? "View return" : "Reverse label"}
     </button>,
     note: (row: Row) => row.reverse && <div className="text-xs max-w-60 whitespace-normal mt-1">

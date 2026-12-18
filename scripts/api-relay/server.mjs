@@ -2,7 +2,24 @@ import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
+import { inventoryRead, inventoryPair, LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
+
+// Independent of app configuration and any programs restored in the dev snapshot.
+function copyLookup(connection, request) {
+  if (connection.relayId === "wms") return Boolean(inventoryRead(request));
+  if (connection.relayId !== "dmp" || request.method !== "GET" ||
+      request.responseType || Object.keys(request.headers).length) return false;
+  if (request.path === "/identity/me") return true;
+  const prefix = "/api/dashboard/v1/driversDeliveries?";
+  if (!request.path.startsWith(prefix)) return false;
+  const q = new URLSearchParams(request.path.slice(prefix.length));
+  if (q.size === 2) {
+    return q.get("LocationNumber") === "5288" && /^\d{2}\/\d{2}\/\d{4}$/.test(q.get("DeliveryDate") || "");
+  }
+  if (q.size !== 1) return false;
+  if (q.has("DeliveryID")) return /^(?=\d*[1-9])\d{1,32}$/.test(q.get("DeliveryID"));
+  return /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(q.get("OrderNumber") || q.get("MSNumber") || "");
+}
 
 export function controlKey(secret) {
   if (!secret || secret.length < 32) throw new Error("API relay requires a SESSION_SECRET of at least 32 characters.");
@@ -14,7 +31,7 @@ const validChallenge = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{4
 const send = (ws, message) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); };
 const fault = (message, status = 400) => Object.assign(new Error(message), { status });
 
-export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigins = false, authorize, heartbeatMs = 10000, leaseMs = LEASE_MS, pairMs = 90000, maxConcurrent = MAX_CONCURRENT, maxQueue = MAX_QUEUE, queueMs = 60000 }) {
+export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigins = false, inventoryOnly = false, authorize, heartbeatMs = 10000, leaseMs = LEASE_MS, pairMs = 90000, maxConcurrent = MAX_CONCURRENT, maxQueue = MAX_QUEUE, queueMs = 60000 }) {
   const key = controlKey(secret);
   const tokens = new Map();
   const pendingChallenges = new Map();
@@ -51,7 +68,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     if (!c || c.owner.userId !== owner.userId || !live(c.owner)) throw fault("API connection is unavailable.", 404);
     return c;
   };
-  // One WMS job per tab, at most two across all paired WMS tabs. Sleeping
+  // One WMS job per tab except a report + ASN pair, two across all tabs. Sleeping
   // tabs awaiting an acknowledgement do not take up a warehouse slot.
   const wmsSlots = new Set();
   const releaseSlot = (job) => {
@@ -84,9 +101,12 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
     if (c.sleepHash || !connections.has(c.id) || !c.ready || !live(c.owner) || c.ws.readyState !== WebSocket.OPEN) return;
     c.dispatching = true;
     try { for (const [requestId, job] of c.pending) {
-      const limit = c.relayId === "wms" ? 1 : maxConcurrent;
       if (job.started || job.offered || c.authTimer) continue;
-      if ([...c.pending.values()].filter(j => j.started || j.offered).length >= limit) break;
+      const busy = [...c.pending.values()].filter(j => j.started || j.offered);
+      if (c.relayId === "wms" && busy.length) {
+        if (!c.inventoryPair || busy.length > 1) break;
+        if (!inventoryPair(busy[0].request, job.request)) continue;
+      } else if (busy.length >= maxConcurrent) break;
       // Browser network pongs can continue while JS is suspended. First ask the
       // executor to acknowledge an empty offer. A late ack cannot revive expired work.
       if (c.relayId === "wms" && wmsSlots.size >= 2) { job.ack = undefined; return; }
@@ -175,6 +195,12 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         json(res, 200, { ok: true, expiresIn: pairMs / 1000 }); return;
       }
       if (action === "pair") {
+        if (inventoryOnly) {
+          const wms = data.relayId === "wms" && data.origin === "https://temco.podirect.descartes.com" && data.identity?.path === "/PODWeb/";
+          const dmp = data.relayId === "dmp" && data.origin === "https://dmp.extapps.homedepot.com" && data.identity?.path === "/identity/me";
+          if ((!wms && !dmp) || data.identity.method !== "GET" || data.subjectPath !== "subject" ||
+              Object.keys(data.identity.headers ?? {}).length) throw fault("This site is unavailable in Copy mode.", 403);
+        }
         let validOrigin = false;
         try { const url = new URL(data.origin); validOrigin = url.origin === data.origin && (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))); } catch { /* Refuse malformed origins. */ }
         if (!validOrigin || (!managedOrigins && !allowedOrigins.includes(data.origin))) throw fault("This relay origin is not configured.");
@@ -203,6 +229,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
       if (!c.ready) throw fault("API identity is still being checked.", 409);
       if (c.pending.size >= maxQueue) throw fault("API request queue is full.", 429);
       const request = validateRequest(data.request);
+      if (inventoryOnly && !copyLookup(c, request)) throw fault("Only approved reads are available in Copy mode.", 403);
       const requestId = randomUUID();
       const result = await new Promise((resolve) => {
         c.pending.set(requestId, { owner, request, resolve, started: false, authAttempts: 0, timer: setTimeout(() => complete(c, requestId, { ok: false, error: "API request expired without being sent. Bring the relay tab to the foreground and try again." }), queueMs) });
@@ -331,6 +358,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
             if (c.subject && m.subject !== c.subject) throw fault("External account changed.");
             c.subject = m.subject;
             c.offers = m.offers === true;
+            c.inventoryPair = m.inventoryPair === true;
             c.ready = true;
             clearTimeout(c.identityTimer);
             send(ws, { type: "ready", dmpUser: c.subject }); dispatch(c); return;
@@ -393,7 +421,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const secret = process.env.SESSION_SECRET;
-  const relay = createApiRelayServer({ secret, managedOrigins: true, authorize: async binding => {
+  const relay = createApiRelayServer({ secret, managedOrigins: true, inventoryOnly: process.env.TEMCO_DEV_MODE === "copy", authorize: async binding => {
     const url = new URL("/api/internal/relay-authorization", process.env.API_RELAY_APP_URL || "http://127.0.0.1:3000");
     const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Api-Relay-Key": controlKey(secret) }, body: JSON.stringify(binding), redirect: "error", signal: AbortSignal.timeout(5000) });
     if ([401, 403, 404, 409].includes(response.status)) return false;

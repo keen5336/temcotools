@@ -80,9 +80,9 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
   const [inventory, history, lastPartial] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
       where: {
-        OR: [{ reportPending: true }, { status: { not: "Delivered" } }],
+        OR: [{ asnOpen: true }, { reportPending: true }, { asnOnly: false, status: { not: "Delivered" } }],
       },
-      select: { orderNumber: true, firstSeenAt: true, reportPending: true },
+      select: { orderNumber: true, firstSeenAt: true, asnOpen: true, reportPending: true },
       orderBy: [{ firstSeenAt: "desc" }, { lpn: "asc" }],
     }),
     prisma.dmpDelivery.findMany({
@@ -154,9 +154,9 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
     if (
       !known.has(order) &&
       !included.has(order) &&
-      (item.reportPending || item.firstSeenAt.getTime() >= cutoff)
+      (item.asnOpen || item.reportPending || item.firstSeenAt.getTime() >= cutoff)
     ) {
-      add({ order, reason: "New inventory" });
+      add({ order, reason: item.asnOpen ? "Open ASN" : "New inventory" });
       included.add(order);
     }
   }

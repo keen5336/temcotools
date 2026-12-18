@@ -47,3 +47,20 @@ export function subjectFromBody(body, subjectPath) {
   if (!["string", "number"].includes(typeof value) || String(value).length === 0 || String(value).length > 256) throw new Error("Invalid External identity.");
   return String(value);
 }
+
+// Only the long-running LPN report may share a WMS tab with a receiving
+// lookup. Never overlap two reports, two lookups or a warehouse mutation.
+export function inventoryRead(request) {
+  const path = request.path.split("?")[0];
+  if (request.method === "GET" && /^\/PODWeb\/Receiving\/(GetReceivingTotals|GetReceivingDetails|ShowReceivingDetailLpn)$/.test(path)) return "asn";
+  if (request.method === "POST" && request.path === "/PODWeb/CustomReports/CustomReportRun" && request.responseType === "base64") {
+    const form = new URLSearchParams(request.body);
+    if ([...form].length === 2 && form.get("poCustomReportUid") === "16" && form.get("filterSysID") === "5296") return "report";
+  }
+  return null;
+}
+
+export function inventoryPair(first, second) {
+  const a = inventoryRead(first), b = inventoryRead(second);
+  return Boolean(a && b && a !== b);
+}

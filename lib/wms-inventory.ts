@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { pullInventory, type AsnUnit, type ReceivingSnapshot } from "./wms-receiving";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
@@ -16,7 +18,13 @@ export type { WmsInventoryRecord };
 
 const UPDATE_CHUNK = 1000;
 
+type AsnSummary = {
+  shipments: number; lpns: number; received: number; overlapping: number;
+  withSerial: number; moving: number; reportLpns: number;
+};
+
 export type WmsInventorySyncSummary = {
+  asnSummary?: AsnSummary | null;
   id: string;
   source: string;
   filename: string;
@@ -48,6 +56,8 @@ export function inventorySupplement(row: {
 
 export type WmsInventoryBoard = {
   items: (WmsInventoryRecord & {
+    asn: AsnUnit | null;
+    asnOnly: boolean; asnOpen: boolean; asnLastSeenAt: string | null;
     supplement: ReturnType<typeof inventorySupplement>;
     reverse?: { id: string; state: string; message: string; processedAt: string | null; reportNote: string | null } | null;
     firstSeenAt: string; lastSeenAt: string; updatedAt: string;
@@ -71,127 +81,148 @@ export async function syncWmsInventoryFromWorkbook(options: {
   filename: string;
   syncedByUserId?: string;
   reportStartedAt?: Date;
+  receiving?: ReceivingSnapshot;
 }): Promise<WmsInventorySyncSummary> {
-  const started = Date.now();
+  const started = options.reportStartedAt?.getTime() ?? Date.now();
   const parsed = parseWmsInventoryWorkbook(options.buffer);
-  const now = new Date();
+  const receiving = options.receiving;
+  const report = new Map(parsed.items.map(r => [r.lpn, r]));
+  const inbound = new Map(receiving?.items.map(r => [r.lpn, r]));
+  const summary = receiving && {
+    shipments: receiving.shipments, lpns: inbound.size, moving: receiving.moving,
+    received: receiving.items.filter(r => r.received).length,
+    overlapping: receiving.items.filter(r => report.has(r.lpn)).length,
+    withSerial: receiving.items.filter(r => r.serialNumber).length,
+    reportLpns: report.size,
+  };
 
-  const existingRows = await prisma.wmsInventoryItem.findMany({
-    select: {
-      lpn: true,
-      reportPending: true,
-      status: true,
-      orderNumber: true,
-      trackingNumber: true,
-      vendor: true,
-      receivedDate: true,
-      sku: true,
-      description: true,
-      customerName: true,
-    },
-  });
-
-  const existingByLpn = new Map<string, (typeof existingRows)[number]>();
-  for (const row of existingRows) existingByLpn.set(row.lpn, row);
-
-  const toInsert: WmsInventoryRecord[] = [];
-  const toUpdate: WmsInventoryRecord[] = [];
-  let unchangedCount = 0;
-
-  for (const item of parsed.items) {
-    const prev = existingByLpn.get(item.lpn);
-    if (!prev) {
-      toInsert.push(item);
-    } else if (prev.reportPending || !inventoryRecordsEqual(prev, item)) {
-      toUpdate.push(item);
-    } else {
-      unchangedCount++;
+  // The workbook, receiving evidence, label checks and freshness marker
+  // commit together. Never hold a database connection while waiting on WMS.
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(8110120)`;
+    if (options.reportStartedAt && await tx.wmsInventorySync.findFirst({
+      where: { createdAt: { gt: options.reportStartedAt } }, select: { id: true },
+    })) throw new RelayError("Another inventory sync completed during this pull. Refresh inventory.", 409);
+    const now = new Date();
+    const existingRows = await tx.wmsInventoryItem.findMany({
+      select: {
+        lpn: true, reportPending: true, status: true, orderNumber: true, trackingNumber: true,
+        vendor: true, receivedDate: true, sku: true, description: true, customerName: true,
+        asn: true, asnOnly: true, asnOpen: true,
+      },
+    });
+    const existing = new Map(existingRows.map(r => [r.lpn, r]));
+    const lpns = new Set([...report.keys(), ...inbound.keys()]);
+    let insertedCount = 0, updatedCount = 0;
+    const changes = [];
+    const seenAgain: string[] = [];
+    for (const lpn of lpns) {
+      const prev = existing.get(lpn);
+      const row = report.get(lpn);
+      const asn = inbound.get(lpn);
+      // Keep order inquiry supplements and report values independent from ASN
+      // metadata. A receipt scan alone never confirms a report row.
+      const asnOnly = !row && (!prev || prev.asnOnly);
+      const item = row ?? (!asnOnly && prev ? prev : {
+        lpn, status: asn!.received ? "ASN received" : "Inbound",
+        orderNumber: asn!.orderNumber || "", trackingNumber: asn!.trackingNumber || "",
+        vendor: asn!.shipper || "", sku: asn!.sku || "", description: asn!.description || "",
+        receivedDate: asn!.received ? asn!.scanDate || "" : "", customerName: "",
+      });
+      const changed = !prev || (row && prev.reportPending) || !inventoryRecordsEqual(prev, item) ||
+        (asn && (!prev.asnOpen || !isDeepStrictEqual(prev.asn, asn)));
+      if (!prev) insertedCount++;
+      else if (changed) updatedCount++;
+      if (asn && !changed) seenAgain.push(lpn);
+      if (changed) changes.push({ item, asn, asnOnly, reportPending: !row && (prev?.reportPending ?? true) });
     }
-  }
 
-  // A label can be added while a report is importing. Upsert new rows too so
-  // the report wins that race without discarding the original supplement.
-  const changes = [...toInsert, ...toUpdate];
-  for (let i = 0; i < changes.length; i += UPDATE_CHUNK) {
-    const chunk = changes.slice(i, i + UPDATE_CHUNK);
-    const values = chunk.map(
-      (item) =>
-        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor}, ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now}, ${now})`,
-    );
-    await prisma.$executeRaw(
-      Prisma.sql`
-        INSERT INTO "WmsInventoryItem" ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description", "customerName", "firstSeenAt", "lastSeenAt", "updatedAt")
+    for (let i = 0; i < changes.length; i += UPDATE_CHUNK) {
+      const values = changes.slice(i, i + UPDATE_CHUNK).map(({ item, asn, asnOnly, reportPending }) =>
+        Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor},
+          ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now}, ${now},
+          ${reportPending}, ${asnOnly}, ${asn ? JSON.stringify(asn) : null}::jsonb, ${!!asn}, ${asn ? now : null}::timestamp)`);
+      await tx.$executeRaw(Prisma.sql`
+        INSERT INTO "WmsInventoryItem" AS old
+          ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description",
+           "customerName", "firstSeenAt", "lastSeenAt", "updatedAt", "reportPending", "asnOnly", "asn", "asnOpen", "asnLastSeenAt")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("lpn") DO UPDATE SET
-          "reportPending" = false,
-          "status" = EXCLUDED."status",
-          "orderNumber" = EXCLUDED."orderNumber",
-          "trackingNumber" = EXCLUDED."trackingNumber",
-          "vendor" = EXCLUDED."vendor",
-          "receivedDate" = EXCLUDED."receivedDate",
-          "sku" = EXCLUDED."sku",
-          "description" = EXCLUDED."description",
-          "customerName" = EXCLUDED."customerName",
+          "reportPending" = EXCLUDED."reportPending",
+          "asnOnly" = EXCLUDED."asnOnly",
+          "asn" = COALESCE(EXCLUDED."asn", old."asn"),
+          "asnOpen" = EXCLUDED."asnOpen" OR old."asnOpen",
+          "asnLastSeenAt" = COALESCE(EXCLUDED."asnLastSeenAt", old."asnLastSeenAt"),
+          "status" = EXCLUDED."status", "orderNumber" = EXCLUDED."orderNumber",
+          "trackingNumber" = EXCLUDED."trackingNumber", "vendor" = EXCLUDED."vendor",
+          "receivedDate" = EXCLUDED."receivedDate", "sku" = EXCLUDED."sku",
+          "description" = EXCLUDED."description", "customerName" = EXCLUDED."customerName",
           "lastSeenAt" = EXCLUDED."lastSeenAt",
           "updatedAt" = EXCLUDED."updatedAt"
-      `,
-    );
-  }
-
-  const durationMs = Date.now() - started;
-  const sync = await prisma.wmsInventorySync.create({
-    data: {
-      source: options.source,
-      filename: options.filename.slice(0, 255),
-      totalRows: parsed.totalRows,
-      uniqueLpns: parsed.items.length,
-      insertedCount: toInsert.length,
-      updatedCount: toUpdate.length,
-      unchangedCount,
-      duplicateCount: parsed.duplicateCount,
-      skippedBlankCount: parsed.skippedBlankCount,
-      durationMs,
-      syncedByUserId: options.syncedByUserId ?? null,
-    },
-    include: { syncedByUser: { select: { displayName: true } } },
-  });
-
-  // A regular full relay pull is independent evidence. Never infer customer
-  // delivery or physical removal from a missing LPN or the WMS reason code.
-  if (options.source === "wms_relay" && options.reportStartedAt) {
-    const pending = await prisma.wmsReverseLabel.findMany({
-      where: { processedAt: { lt: options.reportStartedAt }, reportSyncId: null },
-      select: { id: true, lpn: true, priorStatus: true, orderNumber: true, sku: true },
-    });
-    if (pending.length) {
-      const byLpn = new Map(parsed.items.map(r => [r.lpn, r]));
-      await prisma.$transaction(pending.map(record => {
-        const current = byLpn.get(record.lpn);
-        const reportNote = !current ? "Check WMS · absent from report"
-          : current.orderNumber !== record.orderNumber || current.sku !== record.sku ? "Check WMS · identity changed"
-          : current.status === record.priorStatus ? "Check WMS · status unchanged"
-          : "Report changed · " + record.priorStatus + " → " + current.status;
-        return prisma.wmsReverseLabel.updateMany({ where: { id: record.id, reportSyncId: null },
-          data: { reportNote, reportSyncId: sync.id } });
-      }));
+        WHERE NOT EXCLUDED."asnOnly" OR old."asnOnly"
+      `);
     }
-  }
+    if (seenAgain.length) await tx.$executeRaw`
+      UPDATE "WmsInventoryItem" SET "asnLastSeenAt" = ${now}, "lastSeenAt" = ${now}
+      WHERE "lpn" IN (${Prisma.join(seenAgain)})`;
+    // Closing an ASN never implies delivery, cancellation or receipt. Historical
+    // ASN-only labels remain searchable without becoming available stock.
+    if (receiving) await tx.wmsInventoryItem.updateMany({
+      where: { asnOpen: true, asnLastSeenAt: { lt: now } }, data: { asnOpen: false },
+    });
+    const durationMs = Date.now() - started;
+    const sync = await tx.wmsInventorySync.create({
+      data: {
+        source: options.source,
+        filename: options.filename.slice(0, 255),
+        totalRows: parsed.totalRows,
+        uniqueLpns: lpns.size, asnSummary: summary,
+        insertedCount, updatedCount, unchangedCount: lpns.size - insertedCount - updatedCount,
+        duplicateCount: parsed.duplicateCount,
+        skippedBlankCount: parsed.skippedBlankCount,
+        durationMs,
+        syncedByUserId: options.syncedByUserId ?? null,
+      },
+      include: { syncedByUser: { select: { displayName: true } } },
+    });
 
-  return {
-    id: sync.id,
-    source: sync.source,
-    filename: sync.filename,
-    totalRows: sync.totalRows,
-    uniqueLpns: sync.uniqueLpns,
-    insertedCount: sync.insertedCount,
-    updatedCount: sync.updatedCount,
-    unchangedCount: sync.unchangedCount,
-    duplicateCount: sync.duplicateCount,
-    skippedBlankCount: sync.skippedBlankCount,
-    durationMs: sync.durationMs,
-    syncedBy: sync.syncedByUser?.displayName ?? null,
-    createdAt: sync.createdAt.toISOString(),
-  };
+    // A regular full relay pull is independent evidence. Never infer customer
+    // delivery or physical removal from a missing LPN or the WMS reason code.
+    if (options.source === "wms_relay" && options.reportStartedAt) {
+      const pending = await tx.wmsReverseLabel.findMany({
+        where: { processedAt: { lt: options.reportStartedAt }, reportSyncId: null },
+        select: { id: true, lpn: true, priorStatus: true, orderNumber: true, sku: true },
+      });
+      if (pending.length) {
+        const byLpn = new Map(parsed.items.map(r => [r.lpn, r]));
+        for (const record of pending) {
+          const current = byLpn.get(record.lpn);
+          const reportNote = !current ? "Check WMS · absent from report"
+            : current.orderNumber !== record.orderNumber || current.sku !== record.sku ? "Check WMS · identity changed"
+            : current.status === record.priorStatus ? "Check WMS · status unchanged"
+            : "Report changed · " + record.priorStatus + " → " + current.status;
+          await tx.wmsReverseLabel.updateMany({ where: { id: record.id, reportSyncId: null },
+            data: { reportNote, reportSyncId: sync.id } });
+        }
+      }
+    }
+
+    return {
+      asnSummary: summary, id: sync.id,
+      source: sync.source,
+      filename: sync.filename,
+      totalRows: sync.totalRows,
+      uniqueLpns: sync.uniqueLpns,
+      insertedCount: sync.insertedCount,
+      updatedCount: sync.updatedCount,
+      unchangedCount: sync.unchangedCount,
+      duplicateCount: sync.duplicateCount,
+      skippedBlankCount: sync.skippedBlankCount,
+      durationMs: sync.durationMs,
+      syncedBy: sync.syncedByUser?.displayName ?? null,
+      createdAt: sync.createdAt.toISOString(),
+    };
+  }, { timeout: 60000 });
 }
 
 export async function syncWmsInventoryViaRelay(options: {
@@ -200,6 +231,8 @@ export async function syncWmsInventoryViaRelay(options: {
   reportUid?: string;
   filterSysId?: string;
 }) {
+  if (process.env.TEMCO_DEV_MODE === "copy" && (options.reportUid || options.filterSysId))
+    throw new RelayError("Copy mode only supports the standard Shakopee inventory sync.", 403);
   const status = await getRelayStatus(options.owner);
   const wmsConnections = status.connections.filter((c) => c.relayId === "wms" && c.ready);
   const selected = options.connectionId
@@ -215,7 +248,12 @@ export async function syncWmsInventoryViaRelay(options: {
   if (options.filterSysId) input.filterSysId = options.filterSysId;
 
   const reportStartedAt = new Date();
-  const response = (await requestViaRelay(options.owner, selected.id, "custom_report_lpn", input)) as {
+  const report = () => requestViaRelay(options.owner, selected.id, "custom_report_lpn", input);
+  const full = !options.reportUid && !options.filterSysId;
+  const { workbook, receiving } = full
+    ? await pullInventory(report, (op, args) => requestViaRelay(options.owner, selected.id, op, args))
+    : { workbook: await report(), receiving: undefined };
+  const response = workbook as {
     ok?: boolean;
     status?: number;
     contentType?: string;
@@ -247,7 +285,7 @@ export async function syncWmsInventoryViaRelay(options: {
     source: "wms_relay",
     filename: `WMS_LPN_Report_${stamp}.xlsx`,
     syncedByUserId: options.owner.userId,
-    reportStartedAt: !options.reportUid && !options.filterSysId ? reportStartedAt : undefined,
+    reportStartedAt: full ? reportStartedAt : undefined, receiving,
   });
 }
 
@@ -257,6 +295,7 @@ export async function queryWmsInventory(params: {
   vendor?: string;
   hideDelivered?: boolean;
   pendingOnly?: boolean;
+  asnFilter?: string;
   page?: number;
   pageSize?: number;
 }): Promise<WmsInventoryBoard> {
@@ -267,7 +306,18 @@ export async function queryWmsInventory(params: {
   const vendorFilter = (params.vendor ?? "").trim();
   const hideDelivered = params.hideDelivered ?? true;
 
-  const where: Prisma.WmsInventoryItemWhereInput = {};
+  const current = { OR: [{ asnOnly: false }, { asnOpen: true }] };
+  const where: Prisma.WmsInventoryItemWhereInput = { AND: current };
+  if (params.asnFilter === "open") where.asnOpen = true;
+  if (params.asnFilter === "pending" || params.asnFilter === "received") {
+    where.asnOpen = true;
+    where.asn = { path: ["received"], equals: params.asnFilter === "received" };
+  }
+  if (params.asnFilter === "history") {
+    delete where.AND;
+    where.asnOpen = false;
+    where.asnLastSeenAt = { not: null };
+  }
   if (params.pendingOnly) where.reportPending = true;
   if (statusFilter && statusFilter !== "ALL") {
     where.status = statusFilter;
@@ -278,7 +328,20 @@ export async function queryWmsInventory(params: {
     where.vendor = vendorFilter;
   }
   if (search) {
+    // MSN is a manifest identifier. Match whole order/SKU pairs, never
+    // assign a shared stop number to an arbitrary physical unit.
+    const lines = search.length >= 4 ? await prisma.routeManifestItem.findMany({
+      where: { msnNumber: { equals: search, mode: "insensitive" }, isServiceOrAccessory: false },
+      select: { customerOrderNumber: true, sku: true, description: true }, distinct: ["customerOrderNumber", "sku", "description"], take: 100,
+    }) : [];
     where.OR = [
+      ...lines.filter(l => l.customerOrderNumber && l.sku).map(l => ({
+        orderNumber: { equals: l.customerOrderNumber, mode: "insensitive" as const },
+        sku: { in: [l.sku, l.description.trim().split(/\s+/)[0]].filter(Boolean), mode: "insensitive" as const },
+      })),
+      ...["serialNumber", "sscc", "billOfLading", "equipment", "carrier", "shipper", "shipperName"].map(key => ({
+        asn: { path: [key], string_contains: search, mode: "insensitive" as const },
+      })),
       { lpn: { contains: search, mode: "insensitive" } },
       { orderNumber: { contains: search, mode: "insensitive" } },
       { trackingNumber: { contains: search, mode: "insensitive" } },
@@ -291,8 +354,8 @@ export async function queryWmsInventory(params: {
 
   const [total, statusGroups, vendorGroups, recentSyncRows] = await Promise.all([
     prisma.wmsInventoryItem.count({ where }),
-    prisma.wmsInventoryItem.groupBy({ by: ["status"], _count: { _all: true }, orderBy: { _count: { lpn: "desc" } } }),
-    prisma.wmsInventoryItem.groupBy({ by: ["vendor"], orderBy: { vendor: "asc" } }),
+    prisma.wmsInventoryItem.groupBy({ where: current, by: ["status"], _count: { _all: true }, orderBy: { _count: { lpn: "desc" } } }),
+    prisma.wmsInventoryItem.groupBy({ where: current, by: ["vendor"], orderBy: { vendor: "asc" } }),
     prisma.wmsInventorySync.findMany({
       orderBy: { createdAt: "desc" },
       take: 10,
@@ -333,6 +396,7 @@ export async function queryWmsInventory(params: {
   }
 
   const recentSyncs: WmsInventorySyncSummary[] = recentSyncRows.map((s) => ({
+    asnSummary: s.asnSummary as AsnSummary | null,
     id: s.id,
     source: s.source,
     filename: s.filename,
@@ -359,6 +423,8 @@ export async function queryWmsInventory(params: {
       sku: row.sku,
       description: row.description,
       customerName: row.customerName,
+      asn: row.asn as AsnUnit | null, asnOnly: row.asnOnly, asnOpen: row.asnOpen,
+      asnLastSeenAt: row.asnLastSeenAt?.toISOString() ?? null,
       supplement: inventorySupplement(row),
       reverse: reverseStatus(row),
       firstSeenAt: row.firstSeenAt.toISOString(),

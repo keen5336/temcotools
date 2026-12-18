@@ -298,12 +298,12 @@ test("COOP challenge/verifier pairing connects automatically when waiting before
   assert.equal(badStatus, 403);
 });
 
-async function wmsClient(f, offers = true) {
+async function wmsClient(f, offers = true, inventoryPair = false) {
   const pair = await f.control("pair", alice, { origin, identity, subjectPath: "user.id", relayId: "wms", relayRevision: 10 });
   const client = await f.connect(pair.token);
   const result = await client.next("paired");
   assert.equal(result.offers, true);
-  client.send({ type: "identity", subject: "test", offers });
+  client.send({ type: "identity", subject: "test", offers, inventoryPair });
   await client.next("ready");
   return { ...client, id: result.connectionId, subject: "test" };
 }
@@ -402,4 +402,72 @@ test("a parked relay refuses the wrong secret, a different identity and replay",
   next.send({type:"identity",subject:"different"});
   await once(next.ws,"close");
   assert.equal((await f.control("connections")).connections.length,0);
+});
+
+test("one report overlaps receiving, with other WMS jobs held until both finish", async t => {
+  const f = await fixture(t), c = await wmsClient(f, false, true);
+  const report = f.control("request", alice, { connectionId: c.id, request: {
+    method: "POST", path: "/PODWeb/CustomReports/CustomReportRun", responseType: "base64",
+    body: "filterSysID=5296&poCustomReportUid=16",
+  } });
+  const one = await c.next("request");
+  const details = f.request(c, "/PODWeb/Receiving/GetReceivingDetails?status=Today");
+  const two = await c.next("request");
+  const unrelated = f.request(c, "/unrelated");
+  f.respond(c, two);
+  assert.equal((await details).ok, true);
+  const next = f.request(c, "/PODWeb/Receiving/ShowReceivingDetailLpn?shipmentImportUid=11");
+  const three = await c.next("request");
+  assert.match(three.request.path, /ShowReceiving/);
+  f.respond(c, one);
+  assert.equal((await report).ok, true);
+  f.respond(c, three);
+  f.respond(c, await c.next("request"));
+  assert.ok((await unrelated).ok && (await next).ok);
+});
+
+test("copy broker rejects other sites, other reports and WMS writes before dispatch", async t => {
+  const f = await fixture(t, { inventoryOnly: true, managedOrigins: true, authorize: async () => true });
+  const wms = "https://temco.podirect.descartes.com";
+  const spec = { origin: wms, relayId: "wms", identity: { path: "/PODWeb/", method: "GET" }, subjectPath: "subject" };
+  assert.equal((await f.control("pair", alice, { ...spec, origin })).status, 403);
+  const client = await f.connect((await f.control("pair", alice, spec)).token, wms);
+  const { connectionId } = await client.next("paired");
+  client.send({ type: "identity", subject: "test" });
+  await client.next("ready");
+  for (const request of [
+    { path: "/PODWeb/OrderInquiry/GetOrders" },
+    { method: "POST", path: "/PODWeb/ReverseLabeling/MatchReturnInventory" },
+    { method: "POST", path: "/PODWeb/CustomReports/CustomReportRun", body: "poCustomReportUid=2&filterSysID=5296", responseType: "base64" },
+  ]) assert.equal((await f.control("request", alice, { connectionId, request })).status, 403);
+  assert.equal(client.messages.length, 0);
+});
+
+test("dev copy binds DMP to its exact site, identity and approved read paths only", async t => {
+  const f = await fixture(t, { inventoryOnly:true, managedOrigins:true, authorize:async()=>true });
+  const spec = { relayId:"dmp", origin:"https://dmp.extapps.homedepot.com", subjectPath:"subject",
+    identity:{method:"GET",path:"/identity/me"} };
+  for (const override of [{origin}, {relayId:"wms"}, {identity:{method:"GET",path:"/anything"}}, {subjectPath:"user.id"}]) {
+    assert.equal((await f.control("pair",alice,{...spec,...override})).status,403);
+  }
+  const c = await f.connect((await f.control("pair",alice,spec)).token,spec.origin);
+  const {connectionId} = await c.next("paired");
+  c.send({type:"identity",subject:"test"});
+  await c.next("ready");
+  const base = "/api/dashboard/v1/driversDeliveries?";
+  for (const request of [
+    {path:"/PODWeb/Receiving/GetReceivingDetails"},
+    {path:base+"DeliveryID=123",method:"POST"}, {path:"/identity/me?account=x"},
+    {path:base+"DeliveryID=123&MSNumber=ABC"}, {path:base+"DeliveryID=0"},
+    {path:base+"DeliveryDate=12%2F17%2F2026&LocationNumber=1111"},
+    {path:base+"OrderNumber=ABC%26other%3D1"}, {path:base+"OrderNumber=A",headers:{"X-Other":"x"}},
+  ]) assert.equal((await f.control("request",alice,{connectionId,request})).status,403);
+  assert.equal(c.messages.length,0);
+  for (const path of ["/identity/me",base+"OrderNumber=H100-1",base+"MSNumber=A009",base+"DeliveryID=1",
+    base+"DeliveryDate=12%2F17%2F2026&LocationNumber=5288"]) {
+    const promise=f.request({id:connectionId},path);
+    const job=await c.next("request");
+    f.respond({...c,subject:"test"},job,'{"subject":"test"}');
+    assert.equal((await promise).ok,true);
+  }
 });

@@ -18,6 +18,8 @@ function pause(ms, signal) {
   });
 }
 const wmsJsonReads = new Set([
+  "GET /PODWeb/Receiving/GetReceivingTotals",
+  "GET /PODWeb/Receiving/GetReceivingDetails",
   "GET /PODWeb/OrderInquiry/GetOrders",
   "POST /PODWeb/OrderInquiry/GetOrderDetails",
   "GET /PODWeb/WarehouseOptions/GetWarehouseRoutes",
@@ -43,7 +45,7 @@ function relayPayload(relayId, request) {
 function mayRetryRead(relayId, request) {
   if (relayId !== "wms") return ["GET", "HEAD"].includes(request.method);
   const key = request.method + " " + request.path.split("?")[0];
-  return wmsJsonReads.has(key) || key === "POST /PODWeb/CustomReports/CustomReportRun" ||
+  return wmsJsonReads.has(key) || key === "GET /PODWeb/Receiving/ShowReceivingDetailLpn" || key === "POST /PODWeb/CustomReports/CustomReportRun" ||
     /^GET \/PODWeb\/(CheckInOutDriver\/(CanDriverCheckInOut|GetCheckInOutDriver|CanPerformLoadCheckInOut|ShowDriverCheckInOutButton)|Report\/GetRouteLabelString)$/.test(key);
 }
 function checkDeadline(signal, deadline) {
@@ -394,12 +396,16 @@ export function startDmpRelay(config) {
   async function onRequest(message) {
     const version = generation;
     if (!subject || active.has(message.requestId)) return;
-    if (active.size >= (config.relayId === "wms" ? 1 : config.maxConcurrent)) { reply({ type: "result", requestId: message.requestId, ok: false, error: "External site relay is busy." }); return; }
     const controller = new AbortController();
-    active.set(message.requestId, controller); controllers.add(controller);
     let timer, uncertain = false;
     try {
       const request = validateRequest(message.request);
+      const busy = config.relayId === "wms"
+        ? active.size > 1 || (active.size === 1 && !inventoryPair(active.values().next().value.request, request))
+        : active.size >= config.maxConcurrent;
+      if (busy) throw new Error("External site relay is busy.");
+      active.set(message.requestId, { controller, request });
+      controllers.add(controller);
       // Both timestamps come from this tab. A delayed JS timer must never
       // allow a write to start after the tab wakes with stale buffered frames.
       const deadline = (message.acceptedAt || Date.now()) + request.timeoutMs;
@@ -427,7 +433,7 @@ export function startDmpRelay(config) {
       const user = await identify();
       if (version !== generation) return;
       subject = user;
-      reply({ type: "identity", subject, offers: message.offers === true });
+      reply({ type: "identity", subject, offers: message.offers === true, inventoryPair: true });
     } else if (message.type === "ready") {
       readyConnection = connectionId;
       say(connectedText());
@@ -435,7 +441,7 @@ export function startDmpRelay(config) {
     } else if (message.type === "offer") {
       reply({ type: "accept", requestId: message.requestId, at: Date.now() });
     } else if (message.type === "request") { void onRequest(message); }
-    else if (message.type === "cancel") active.get(message.requestId)?.abort();
+    else if (message.type === "cancel") active.get(message.requestId)?.controller.abort();
   }
   function attemptPairWait(verifier, version) {
     waitTimer = undefined;
