@@ -217,7 +217,7 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                 </div>
                 {plan.mode === "morning" && (
                   <p>
-                    {plan.orders} candidate orders from manifests, inventory and prior deliveries. Inventory
+                    {plan.orders} candidate orders from manifests, physical inventory, WMS and prior deliveries. Inventory
                     sync · {plan.inventoryAt ? stamp(plan.inventoryAt) + " CT" : "none recorded"}.
                   </p>
                 )}

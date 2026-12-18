@@ -1,0 +1,35 @@
+import NavBar from "@/components/NavBar";
+import { requireAuth } from "@/lib/auth";
+import { auditHome, auditDetail } from "@/lib/property-audit";
+import { nextDispatchDate } from "@/lib/staging-review";
+import { notFound } from "next/navigation";
+import { RelayError } from "@/lib/api-relay/model";
+import { AuditHome, AuditWalk } from "@/components/inventory/PropertyAudit";
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
+  const session = await requireAuth();
+  const { id } = await searchParams;
+  const disabled = process.env.TEMCO_DEV_MODE === "live";
+  const data = disabled
+    ? null
+    : id
+      ? await auditDetail(id).catch((e) => {
+          if (e instanceof RelayError && e.status === 404) notFound();
+          throw e;
+        })
+      : await auditHome();
+  return (
+    <div className="min-h-screen bg-base-200">
+      <NavBar session={session} />
+      <main className="max-w-7xl mx-auto px-4 py-6">
+        {!data ? (
+          <p>Use production or the dev copy for Inventory Audit.</p>
+        ) : "runs" in data ? (
+          <AuditHome initial={JSON.parse(JSON.stringify(data))} tomorrow={nextDispatchDate()} />
+        ) : (
+          <AuditWalk initial={JSON.parse(JSON.stringify(data))} operator={session.displayName ?? "You"} />
+        )}
+      </main>
+    </div>
+  );
+}

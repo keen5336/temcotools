@@ -19,7 +19,7 @@ test("favorites stay scoped to the role and active task view", () => {
   const mobile = toolSections("user", ids, "mobile");
   assert.deepEqual(mobile.favorites.map(item => item.id), ["finals", "pick-waves", "mars"]);
   assert.equal(mobile.favorites[2].href, "/tools/mars/audit");
-  assert.deepEqual(mobile.remaining.map(item => item.id), ["scan-lists", "wms-inventory"]);
+  assert.deepEqual(mobile.remaining.map(item => item.id), ["property-audit", "scan-lists", "wms-inventory"]);
   const desktop = toolSections("admin", ids, "desktop");
   assert.deepEqual(desktop.favorites.map(item => item.id), ["labels", "finals", "pick-waves", "users", "mars"]);
   assert.equal(desktop.favorites.at(-1)?.href, "/tools/mars");

@@ -969,3 +969,78 @@ model DmpDelivery {
   @@index([orderNumber, day])
   @@index([day, outcome])
 }
+
+// Physical observations are independent of the WMS report, ASN and delivery projections.
+model PropertyUnit {
+  id             String   @id @default(uuid())
+  lpn            String   @unique
+  orderNumber    String
+  sku            String
+  serialNumber   String
+  trackingNumber String
+  firstSeenAt    DateTime
+  lastSeenAt     DateTime
+  lastAuditId    String
+  unverifiedSince DateTime?
+  lines          PropertyAuditLine[]
+  observations   PropertyObservation[]
+
+  @@index([orderNumber])
+}
+
+model PropertyAudit {
+  id            String   @id @default(uuid())
+  mode          String
+  active        String?  @unique
+  dispatchDate  String?
+  sourceWaveId  String?  @unique
+  sources       Json
+  startedAt     DateTime @default(now())
+  startedBy     String
+  finishedAt    DateTime?
+  finishedBy    String?
+  notes         String   @default("")
+  lines         PropertyAuditLine[]
+  observations  PropertyObservation[]
+
+  @@index([startedAt])
+}
+
+model PropertyAuditLine {
+  auditId        String
+  lpn            String
+  unitId         String?
+  expected       Boolean
+  previousSeenAt DateTime?
+  orderNumber    String
+  sku            String
+  serialNumber   String
+  trackingNumber String
+  wmsStatus      String
+  route          String   @default("")
+  lane           String   @default("")
+  delivery       String   @default("")
+  note           String   @default("")
+  audit          PropertyAudit @relation(fields: [auditId], references: [id], onDelete: Restrict)
+  unit           PropertyUnit? @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@id([auditId, lpn])
+  @@index([unitId])
+}
+
+model PropertyObservation {
+  id           String   @id @default(uuid())
+  auditId      String
+  unitId       String?
+  lpn          String?
+  value        String
+  source       String
+  sourceScanId String?  @unique
+  operatorId   String
+  observedAt   DateTime @default(now())
+  audit        PropertyAudit @relation(fields: [auditId], references: [id], onDelete: Restrict)
+  unit         PropertyUnit? @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@index([auditId, observedAt])
+  @@index([unitId, observedAt])
+}

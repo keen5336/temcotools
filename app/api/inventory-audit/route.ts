@@ -1,0 +1,76 @@
+import type { NextRequest } from "next/server";
+import { z } from "zod";
+import { Prisma } from "@prisma/client";
+import { relayBody, relayFailure, relayReply, relayUser } from "@/lib/api-relay/http";
+import { RelayError } from "@/lib/api-relay/model";
+import {
+  auditDetail,
+  auditNote,
+  beginAudit,
+  cancelEmpty,
+  finishAudit,
+  observe,
+  previewAudit,
+} from "@/lib/property-audit";
+
+const id = z.string().uuid();
+const value = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine((s) => !s.includes("\0"));
+const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("preview"), dispatch: z.string() }),
+  z.object({ action: z.literal("begin"), dispatch: z.string(), digest: z.string().length(64) }),
+  z.object({ action: z.literal("detail"), id }),
+  z.object({
+    action: z.literal("scan"),
+    id,
+    operationId: id,
+    value,
+    source: z.enum(["manual", "scanner", "camera"]),
+  }),
+  z.object({ action: z.literal("note"), id, lpn: value, note: z.string().trim().max(500) }),
+  z.object({
+    action: z.literal("finish"),
+    id,
+    count: z.number().int().positive(),
+    notes: z.string().trim().max(2000),
+  }),
+  z.object({ action: z.literal("cancel"), id }),
+]);
+
+export async function POST(request: NextRequest) {
+  try {
+    const { user } = await relayUser(request);
+    if (process.env.TEMCO_DEV_MODE === "live")
+      throw new RelayError("Open Inventory Audit in production or the dev copy.", 403);
+    const parsed = input.safeParse(await relayBody(request));
+    if (!parsed.success) throw new RelayError("Check the audit, date and scan value.");
+    const data = parsed.data;
+    switch (data.action) {
+      case "preview":
+        return relayReply(await previewAudit(data.dispatch));
+      case "begin":
+        return relayReply({ id: await beginAudit(data.dispatch, data.digest, user.id) });
+      case "scan":
+        return relayReply(await observe(data, user.id));
+      case "note":
+        await auditNote(data.id, data.lpn, data.note);
+        break;
+      case "finish":
+        await finishAudit(data.id, user.id, data.count, data.notes);
+        break;
+      case "cancel":
+        await cancelEmpty(data.id, user.id);
+        break;
+    }
+    return relayReply(await auditDetail(data.id));
+  } catch (error) {
+    if (error instanceof RelayError) return relayFailure(error);
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code))
+      return relayReply({ error: "Another operator updated the audit. Refresh to see their work." }, 409);
+    return relayReply({ error: "Unable to confirm the change. Refresh the audit to check saved progress." }, 503);
+  }
+}

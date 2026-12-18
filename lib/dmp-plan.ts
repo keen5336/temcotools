@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { prisma } from "./db/warehouse";
+import { shippingIdentifier } from "./scan-match";
 import { parseLookup } from "./dmp-core";
 import { physical, report, type Delivery, type Seed, type SyncPlan, type SyncTask } from "./dmp-deliveries";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
@@ -77,6 +78,18 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
           reason: "Manifest",
         });
       }
+  // A physical sighting remains relevant even if WMS reports delivery or drops the LPN.
+  const units = await prisma.propertyUnit.findMany({
+    select: { orderNumber: true, trackingNumber: true }, orderBy: { lpn: "asc" },
+  });
+  for (const unit of units) {
+    const tracking = unit.trackingNumber.trim().toUpperCase();
+    add({
+      order: unit.orderNumber,
+      ...(shippingIdentifier(tracking) === "MSN" ? { msn: tracking } : {}),
+      reason: "Physical inventory",
+    });
+  }
   const [inventory, history, lastPartial] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
       where: {
