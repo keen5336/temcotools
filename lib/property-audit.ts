@@ -2,7 +2,9 @@ import { Prisma, type PropertyUnit } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "./db/warehouse";
 import { parseLookup } from "./dmp-core";
-import type { SyncPlan } from "./dmp-deliveries";
+import { labelPlan } from "./property-label-plan";
+import type { AsnUnit } from "./wms-receiving";
+import type { Delivery, SyncPlan } from "./dmp-deliveries";
 import {
   isSameWarehouseDay,
   matchManifestItemsToInventory,
@@ -17,6 +19,7 @@ const normalize = (s: string) => s.trim().toUpperCase();
 const stamp = (d?: Date | null) => d?.toISOString() ?? null;
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const inventoryFields = {
+  asn: true,
   lpn: true,
   orderNumber: true,
   trackingNumber: true,
@@ -145,7 +148,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
         tx.dmpDelivery.findMany({
           where: { syncId: sources.dmpId!, orderNumber: { in: orders } },
-          select: { orderNumber: true, day: true, outcome: true },
+          select: { orderNumber: true, day: true, outcome: true, observation: true },
           orderBy: { day: "asc" },
         }),
       ]);
@@ -155,6 +158,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         if (!byLpn.has(u.lpn))
           candidates.push({
             ...identity(u),
+            asn: null,
             description: "",
             asnOnly: false,
             reportPending: false,
@@ -178,8 +182,10 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         : [];
       const lanes = new Map(assignments.map((a) => [normalize(a.routeCode), a.targetLane ?? ""]));
       const orderHistory = new Map<string, string[]>();
+      const evidence = new Map<string, Delivery[]>();
       for (const d of deliveries) {
         const key = normalize(d.orderNumber);
+        evidence.set(key, [...(evidence.get(key) ?? []), d.observation as Delivery]);
         orderHistory.set(key, [...(orderHistory.get(key) ?? []), d.day + " · " + (d.outcome || "Check DMP")]);
       }
       const run = await tx.propertyAudit.create({
@@ -218,6 +224,22 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         }
         lines.set(p.lpn, l);
       }
+      const prior = new Map(units.map((u) => [u.lpn, u.lastDeliveryDate]));
+      for (const l of lines.values()) {
+        const pick = l.route ? { dispatch, route: l.route, lane: l.lane ?? "" } : undefined;
+        const facts = labelPlan(
+          l,
+          evidence.get(normalize(l.orderNumber)) ?? [],
+          byLpn.get(l.lpn)?.asn as AsnUnit | null,
+          sources.day,
+          pick,
+          prior.get(l.lpn),
+        );
+        if (l.wmsStatus === "Identity conflict") {
+          l.labelKind = "hold";
+          l.labelReason = "Check unit identity";
+        } else Object.assign(l, facts);
+      }
       if (lines.size) await tx.propertyAuditLine.createMany({ data: [...lines.values()] });
       return run.id;
     },
@@ -254,7 +276,7 @@ export async function observe(input: Scan, actor: string) {
   const value = input.value.trim();
   const key = normalize(value);
   return prisma.$transaction(async (tx) => {
-    await lockOpen(tx, auditId);
+    const run = await lockOpen(tx, auditId);
     const previous = await tx.propertyObservation.findUnique({ where: { id: operationId } });
     if (
       previous &&
@@ -273,10 +295,32 @@ export async function observe(input: Scan, actor: string) {
     const now = new Date();
     if (item && !previous) {
       const receivedDate = extra ? receipt(extra) : (line?.receivedDate ?? null);
+      let facts;
+      if (extra) {
+        const rows = await tx.dmpDelivery.findMany({
+          where: { syncId: (run.sources as { dmpId: string }).dmpId, orderNumber: extra.orderNumber },
+          select: { observation: true },
+        });
+        facts = labelPlan(
+          extra,
+          rows.map((d) => d.observation as Delivery),
+          extra.asn as AsnUnit | null,
+          warehouseCalendarDay(run.startedAt),
+        );
+      }
+      const lastDeliveryDate = (line?.labelDate ?? facts?.labelDate) || undefined;
       const unit = await tx.propertyUnit.upsert({
         where: { lpn: key },
-        create: { ...identity(item), receivedDate, lastSeenAt: now, firstSeenAt: now, lastAuditId: auditId },
+        create: {
+          ...identity(item),
+          lastDeliveryDate,
+          receivedDate,
+          lastSeenAt: now,
+          firstSeenAt: now,
+          lastAuditId: auditId,
+        },
         update: {
+          lastDeliveryDate,
           receivedDate: receivedDate ?? undefined,
           lastSeenAt: now,
           lastAuditId: auditId,
@@ -290,6 +334,7 @@ export async function observe(input: Scan, actor: string) {
           data: {
             auditId,
             ...identity(item),
+            ...facts,
             receivedDate,
             unitId: unit.id,
             expected: false,

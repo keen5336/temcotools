@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import { usePropertyLabels } from "./PropertyLabels";
 import { daysSinceReceipt } from "@/lib/property-age";
 import { warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import Link from "next/link";
@@ -314,6 +315,8 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
 }
 
 function warning(l: Line) {
+  if (l.labelKind === "hold") return l.labelReason;
+  if (l.labelKind === "mars") return "Canceled · check MARS label";
   if (l.wmsStatus === "Identity conflict") return "Check identity";
   if (/cancel|delivered|conflict/i.test(l.delivery)) return "Review DMP order";
   if (l.wmsStatus.toLowerCase() === "delivered") return "WMS says delivered";
@@ -323,6 +326,7 @@ function warning(l: Line) {
 export function AuditWalk({ initial, operator }: { initial: Walk; operator: string }) {
   const { mobile } = useExperience();
   const [run, setRun] = useState(initial);
+  const labels = usePropertyLabels(run.id);
   const [filter, setFilter] = useState("All"),
     [query, search] = useState("");
   const [feedback, setFeedback] = useState<ScannerFeedback | null>(null);
@@ -365,7 +369,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
         sku: l.sku,
         order: l.orderNumber,
         tracking: l.trackingNumber,
-        serial: l.serialNumber,
+        serial: l.serialNumber || l.labelSerial,
         location: l.lane,
       })),
     [run.lines],
@@ -393,13 +397,27 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
         ? [
             l.orderNumber,
             l.sku,
-            issue ? "Check before staging" : l.route ? "Route " + l.route + " · " + (l.lane || "Check lane") : "",
+            l.labelKind === "mars"
+              ? "Manual MARS submission"
+              : issue
+                ? "Check before staging"
+                : l.route
+                  ? "Route " + l.route + " · " + (l.lane || "Check lane")
+                  : "",
             l.delivery,
           ]
             .filter(Boolean)
             .join(" · ")
         : "Check the physical label and rescan its LPN.",
     });
+    await labels.afterScan(
+      l?.lpn ?? "",
+      r.observation.id,
+      r.duplicate,
+      l?.labelKind ?? "",
+      l?.labelReason ?? "",
+      l?.labelDate ?? "",
+    );
   }
   async function action(action: string, fields: object = {}) {
     working(true);
@@ -462,7 +480,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             </p>
             <p className="text-sm opacity-75">
               WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · DMP {time(sources.dmpAt)} CT.
-              Lanes are proposed from saved rules. DMP outcomes apply to orders.
+              Lanes follow saved staging rules. Labels use item matches. DMP history shows the full order.
             </p>
             {!!sources.unmatchedLines && (
               <p className="alert alert-warning">{sources.unmatchedLines} manifest lines have no LPN match.</p>
@@ -471,6 +489,20 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
         )}
         {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
       </section>
+      {labels.dialog}
+      {mobile && open && (
+        <section className={panel}>
+          <div className="flex justify-between items-center gap-2">
+            <h2 className="font-semibold">Audit labels</h2>
+            {labels.toggle}
+          </div>
+          {labels.settings}
+          <p className="text-sm">
+            Print one label for staging, delivery changes or confirmed cancellations. MARS submission stays manual.
+          </p>
+          {labels.status}
+        </section>
+      )}
       {mobile && open && (
         <ScannerCapture
           title="Inventory Audit"
@@ -482,7 +514,9 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           count={seen.size}
           countLabel="units seen"
           onScan={scan}
-          enabled={!busy}
+          enabled={!busy && !labels.opened}
+          result={labels.status}
+          controls={labels.controls}
           feedback={feedback}
         />
       )}
@@ -548,6 +582,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                     l.orderNumber,
                     l.sku,
                     l.serialNumber,
+                    l.labelSerial,
                     l.trackingNumber,
                     l.lane,
                     l.route,
@@ -565,11 +600,12 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                         {l.orderNumber}
                         <br />
                         {l.trackingNumber}
+                        {open && o && <div className="mt-2">{labels.button(l.lpn)}</div>}
                       </td>
                       <td>
                         {l.sku}
                         <br />
-                        {l.serialNumber}
+                        {l.serialNumber || l.labelSerial}
                       </td>
                       <td>
                         <Receipt date={l.receivedDate} asOf={auditDay} />

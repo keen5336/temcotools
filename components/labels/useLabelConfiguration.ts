@@ -23,7 +23,7 @@ interface OperatorConfiguration {
   templates: OperatorTemplate[];
 }
 
-export function useLabelConfiguration(kind: LabelTemplateKindValue | "reverse") {
+export function useLabelConfiguration(kind: LabelTemplateKindValue | "reverse" | "property") {
   const relay = useLabelRelayPreference();
   const [configuration, setConfiguration] = useState<OperatorConfiguration>({ printers: [], templates: [] });
   const [printerId, setPrinterIdState] = useState("");
@@ -41,8 +41,9 @@ export function useLabelConfiguration(kind: LabelTemplateKindValue | "reverse") 
       const next = data as OperatorConfiguration;
       setConfiguration(next);
       const savedPrinter = localStorage.getItem(`label-config.${kind}.printer`) ?? "";
+      const preferred = savedPrinter || (kind === "property" ? localStorage.getItem("label-config.pick_wave.printer") : "");
       const savedTemplate = localStorage.getItem(`label-config.${kind}.template`) ?? "";
-      setPrinterIdState(next.printers.some((item) => item.id === savedPrinter) ? savedPrinter : (next.printers[0]?.id ?? ""));
+      setPrinterIdState(next.printers.some((item) => item.id === preferred) && preferred ? preferred : (kind === "property" ? "" : next.printers[0]?.id ?? ""));
       setTemplateIdState(next.templates.some((item) => item.id === savedTemplate) ? savedTemplate : (next.templates.find((item) => item.isDefault)?.id ?? next.templates[0]?.id ?? ""));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load label configuration.");

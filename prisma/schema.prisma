@@ -972,6 +972,7 @@ model DmpDelivery {
 
 // Physical observations are independent of the WMS report, ASN and delivery projections.
 model PropertyUnit {
+  lastDeliveryDate String?
   id             String   @id @default(uuid())
   lpn            String   @unique
   orderNumber    String
@@ -1008,6 +1009,10 @@ model PropertyAudit {
 }
 
 model PropertyAuditLine {
+  labelDate      String   @default("")
+  labelKind      String   @default("")
+  labelReason    String   @default("")
+  labelSerial    String   @default("")
   auditId        String
   lpn            String
   unitId         String?
@@ -1045,4 +1050,26 @@ model PropertyObservation {
 
   @@index([auditId, observedAt])
   @@index([unitId, observedAt])
+}
+
+// A reservation survives a dropped browser response. Never retry an uncertain delivery automatically.
+model PropertyLabelJob {
+  id            String    @id @default(uuid())
+  lpn           String
+  auditId       String?
+  observationId String?
+  operatorId    String
+  printerId     String
+  kind          String
+  deliveryDate  String
+  lane          String
+  route         String
+  automatic     Boolean
+  test          Boolean
+  status        String    @default("pending")
+  createdAt     DateTime  @default(now())
+  finishedAt    DateTime?
+
+  @@index([lpn, createdAt])
+  @@index([auditId, lpn])
 }

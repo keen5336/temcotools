@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "./db/warehouse";
+import { RelayError } from "./api-relay/model";
+import { parseLookup } from "./dmp-core";
+import { warehouseCalendarDay } from "./pick-waves-manifest-core";
+import type { Delivery } from "./dmp-deliveries";
+import type { AsnUnit } from "./wms-receiving";
+import { labelPlan } from "./property-label-plan";
+import {
+  drawing,
+  labelNames,
+  renderPropertyLabel,
+  selectedData,
+  type LabelPreview,
+  type LabelRequest,
+  type LabelKind,
+  type PrintSelection,
+} from "./property-label";
+
+type Tx = Prisma.TransactionClient;
+async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelPreview> {
+  const { lpn, auditId, observationId } = req;
+  const [row, active, last] = await Promise.all([
+    tx.wmsInventoryItem.findUnique({ where: { lpn } }),
+    tx.propertyAuditLine.findFirst({
+      where: { lpn, audit: { active: "warehouse", mode: "walk" } },
+      include: { audit: { select: { startedAt: true } } },
+    }),
+    tx.propertyLabelJob.findFirst({ where: { lpn, test: false }, orderBy: { createdAt: "desc" } }),
+  ]);
+  if (auditId && active?.auditId !== auditId) throw new RelayError("Audit changed. Refresh the audit.", 409);
+  if (observationId) {
+    const scan = await tx.propertyObservation.findUnique({ where: { id: observationId } });
+    if (!auditId || !scan || scan.auditId !== auditId || scan.lpn !== lpn || scan.operatorId !== operator)
+      throw new RelayError("Check the saved scan.", 409);
+  }
+  const item = active ?? row;
+  if (!item || (!auditId && !row)) throw new RelayError("This LPN is no longer available.", 404);
+  if (
+    active &&
+    (active.wmsStatus === "Identity conflict" ||
+      (row && (row.orderNumber !== active.orderNumber || row.sku !== active.sku)))
+  )
+    throw new RelayError("Unit identity changed. Review the order and SKU before printing.", 409);
+  const today = warehouseCalendarDay();
+  const facts =
+    active ??
+    labelPlan(
+      item,
+      (
+        await tx.dmpDelivery.findMany({
+          where: { orderNumber: item.orderNumber },
+          select: { observation: true },
+        })
+      ).map((r) => r.observation as Delivery),
+      row?.asn as AsnUnit | null,
+      today,
+    );
+  const data = {
+    lpn,
+    orderNumber: item.orderNumber,
+    sku: item.sku,
+    trackingNumber: item.trackingNumber,
+    customerName: row?.customerName || "",
+    description: row?.description || "",
+    serialNumber: facts.labelSerial || item.serialNumber,
+    deliveryDate: facts.labelDate,
+    lane: active?.lane || "",
+    route: active?.route || "",
+  };
+  if (facts.labelKind === "mars") {
+    const otherUnit = { lpn: { not: lpn }, orderNumber: item.orderNumber, sku: item.sku };
+    // The same order and model can identify both an original and a replacement.
+    const competing = await tx.wmsInventoryItem.findFirst({
+      where: {
+        ...otherUnit,
+        OR: [
+          ...(item.trackingNumber ? [{ trackingNumber: item.trackingNumber }] : []),
+          ...(data.serialNumber ? [{ serialNumber: data.serialNumber }] : []),
+        ],
+      },
+      select: { lpn: true },
+    });
+    if (competing) {
+      facts.labelKind = "hold";
+      facts.labelReason = "Multiple LPNs match. Verify before moving to MARS.";
+    }
+  }
+  const stale = !!active && warehouseCalendarDay(active.audit.startedAt) !== today;
+  const hold = stale || facts.labelKind === "hold";
+  let reason = stale ? "Audit is from a previous day. Review current data." : facts.labelReason;
+  let suggested: LabelKind | null = hold
+    ? null
+    : facts.labelKind === "pick"
+      ? "pick"
+      : facts.labelKind === "mars"
+        ? "mars"
+        : facts.labelKind === "standard"
+          ? "standard"
+          : null;
+  if (
+    !hold &&
+    !suggested &&
+    active &&
+    data.deliveryDate &&
+    last &&
+    (last.deliveryDate !== data.deliveryDate || last.kind !== "standard")
+  ) {
+    suggested = "standard";
+    reason = "Update the delivery or routing label";
+  }
+  let history = "";
+  if (last) {
+    history =
+      (last.status === "sent" ? "Sent" : "Check printer") +
+      " · " +
+      labelNames[last.kind as LabelKind] +
+      " · " +
+      last.createdAt.toLocaleString("en-US", { timeZone: "America/Chicago" }) +
+      " CT";
+    if (last.status !== "sent") {
+      suggested = null;
+      reason = "Previous print unconfirmed. Check the printer before reprinting.";
+    } else if (
+      suggested &&
+      last.kind === suggested &&
+      last.deliveryDate === data.deliveryDate &&
+      last.route === data.route &&
+      last.lane === data.lane
+    ) {
+      suggested = null;
+      reason = "Label already sent";
+    }
+  }
+  try {
+    drawing(data, "standard", false);
+  } catch {
+    throw new RelayError("Check the LPN. It cannot safely fit the barcode.");
+  }
+  const revision = createHash("sha256")
+    .update(JSON.stringify([data, active?.auditId, facts.labelKind, hold, last?.id, last?.status]))
+    .digest("hex");
+  return {
+    data,
+    history,
+    suggested,
+    reason,
+    hold,
+    revision,
+    operational: facts.labelKind === "mars" ? "mars" : facts.labelKind === "pick" ? "pick" : "standard",
+    canPrint: !process.env.TEMCO_DEV_MODE,
+  };
+}
+
+export function previewPropertyLabel(req: LabelRequest, operator: string) {
+  return prisma.$transaction((tx) => plan(tx, req, operator));
+}
+type Options = { printerId: string; selection?: PrintSelection; revision?: string };
+export async function reservePropertyLabel(req: LabelRequest, operator: string, options: Options) {
+  const automatic = !!req.observationId;
+  if (process.env.TEMCO_DEV_MODE) throw new RelayError("Dev is preview only.", 403);
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${req.lpn}, 7124))`;
+    const preview = await plan(tx, req, operator);
+    const { data, suggested, reason } = preview;
+    let selection: PrintSelection;
+    if (automatic) {
+      if (!suggested) return { message: reason || "No label needed" };
+      if (await tx.propertyLabelJob.findFirst({ where: { auditId: req.auditId, lpn: req.lpn, test: false } }))
+        return { message: "Already printed or awaiting confirmation" };
+      selection = { kind: suggested, test: false, date: "", lane: "" };
+    } else {
+      if (!options.selection || options.revision !== preview.revision)
+        throw new RelayError("Label changed. Reopen to review.", 409);
+      selection = options.selection;
+    }
+    const { kind, test } = selection;
+    if (!test && (preview.hold || kind !== preview.operational))
+      throw new RelayError("Use the recommended label or a marked test print.", 409);
+    const unit = selectedData(data, selection);
+    if (unit.deliveryDate && !parseLookup("date", unit.deliveryDate)) throw new RelayError("Check delivery date.");
+    if (kind === "pick" && (!unit.deliveryDate || !/^STG-\d{1,2}-[A-E]$/.test(unit.lane)))
+      throw new RelayError("Check the date and staging lane.");
+    const printer = await tx.labelPrinter.findFirst({
+      where: { id: options.printerId, isActive: true },
+      select: { id: true, name: true, endpoint: true, contentType: true },
+    });
+    if (!printer) throw new RelayError("Select an active printer.");
+    const zpl = renderPropertyLabel(unit, kind, test);
+    const job = await tx.propertyLabelJob.create({
+      data: {
+        operatorId: operator,
+        printerId: printer.id,
+        lpn: req.lpn,
+        auditId: req.auditId,
+        observationId: req.observationId,
+        kind,
+        automatic,
+        test,
+        deliveryDate: unit.deliveryDate,
+        lane: unit.lane,
+        route: unit.route,
+      },
+    });
+    return { id: job.id, zpl, printer, message: labelNames[kind] };
+  });
+}
+export async function finishPropertyLabel(id: string, operatorId: string, status: "uncertain" | "sent") {
+  const result = await prisma.propertyLabelJob.updateMany({
+    where: { id, operatorId, status: "pending" },
+    data: { status, finishedAt: new Date() },
+  });
+  if (!result.count) throw new RelayError("Check print history before trying again.", 409);
+}

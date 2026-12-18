@@ -118,7 +118,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
         removedCount: 0,
         movedCount: 0,
         changedCount: 0,
-        routesJson: [],
+        routesJson: [{ routeCode: "SH01", driverName: "Fixture", totalDistance: 123 }],
         items: {
           create: {
             rowIndex: 0,
@@ -137,6 +137,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
         },
       },
     });
+    const { reservePropertyLabel, finishPropertyLabel, previewPropertyLabel } = await import(
+      "./property-label-jobs"
+    );
+    const printer = await prisma.labelPrinter.create({
+      data: { name: "Simulated", endpoint: "https://printer.invalid" },
+    });
+    const printerId = printer.id;
+    await prisma.stagingLaneRule.create({ data: { lane: "STG-10-A", door: 10, letter: "A" } });
     const plan = await makePlan(dispatch, "morning", 25);
     assert.ok(plan.seeds.some((s) => s.order === "ORDER2" && s.reason === "Physical inventory"));
     assert.equal((await previewAudit(dispatch)).dmpReady, false);
@@ -145,6 +153,28 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     });
     assert.equal((await previewAudit(dispatch)).dmpReady, false);
     await prisma.dmpSync.update({ where: { id: dmp.id }, data: { phase: "complete" } });
+    const delivery = {
+      id: "d",
+      order: "ORDER2",
+      day: dispatch,
+      scheduled: dispatch,
+      proposed: "",
+      outcome: "Order processed",
+      events: [],
+      conflict: false,
+      lines: [{ id: "1", number: "1", sku: "ITEM2", model: "ITEM2", quantity: 1, serial: "1234562", msn: "" }],
+    };
+    await prisma.dmpDelivery.create({
+      data: {
+        referenceId: "d",
+        orderNumber: "ORDER2",
+        day: dispatch,
+        outcome: delivery.outcome,
+        observation: delivery,
+        syncId: dmp.id,
+        checkedAt: new Date(),
+      },
+    });
     const review = await previewAudit(dispatch);
     assert.ok(review.ready);
     await assert.rejects(beginAudit(dispatch, "changed", actor));
@@ -155,6 +185,31 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const op = randomUUID();
     const first = await record("LPN1", op);
     assert.equal(first.line?.route, "SH01");
+    assert.equal(first.line?.labelKind, "pick");
+    const auto = { lpn: "LPN1", auditId: id, observationId: op };
+    const preview = await previewPropertyLabel({ lpn: auto.lpn }, actor);
+    assert.equal(preview.data.lane, "STG-10-A");
+    const sample = await reservePropertyLabel({ lpn: auto.lpn }, actor, {
+      printerId,
+      revision: preview.revision,
+      selection: { test: true, kind: "mars", date: "", lane: "" },
+    });
+    assert.ok(sample.id);
+    await finishPropertyLabel(sample.id, actor, "sent");
+    await assert.rejects(reservePropertyLabel(auto, "other", { printerId }));
+    const tickets = await Promise.all([1, 2].map(() => reservePropertyLabel(auto, actor, { printerId })));
+    assert.equal(tickets.filter((t) => t.id).length, 1);
+    const ticket = tickets.find((t) => t.id)!;
+    assert.match(ticket.zpl!, /\^FD>:LPN1/);
+    await assert.rejects(finishPropertyLabel(ticket.id!, "other", "sent"));
+    await finishPropertyLabel(ticket.id!, actor, "sent");
+    await assert.rejects(
+      reservePropertyLabel({ lpn: auto.lpn }, actor, {
+        printerId,
+        revision: preview.revision,
+        selection: { test: false, kind: "pick", date: "", lane: "" },
+      }),
+    );
     assert.equal((await record("LPN1", op)).observation.id, first.observation.id);
     await assert.rejects(record("OTHER", op));
     assert.equal((await record("LPN1")).duplicate, true);
@@ -169,13 +224,46 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince);
     const again = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
     assert.equal((await auditDetail(again)).lines.filter((l) => l.expected).length, 3);
-    await observe({ value: "LPN2", operationId: randomUUID(), source: "manual", id: again }, actor);
+    assert.equal((await previewPropertyLabel({ lpn: auto.lpn, auditId: again }, actor)).suggested, null);
+    const observationId = randomUUID();
+    await observe({ value: "LPN2", operationId: observationId, source: "manual", id: again }, actor);
+    assert.equal(
+      (await prisma.propertyUnit.findUniqueOrThrow({ where: { lpn: "LPN2" } })).lastDeliveryDate,
+      dispatch,
+    );
     await finishAudit(again, actor, 1, "");
     assert.equal((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince, null);
     assert.equal((await auditDetail(id)).observations.length, 5);
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN3")?.receivedDate, null);
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN1")?.receivedDate, "2026-11-03");
     assert.equal((await auditDetail(imported.id)).lines[0].receivedDate, "2026-11-01");
+    const moved = { ...delivery, day: "2099-01-01", scheduled: "2099-01-01" };
+    await prisma.dmpDelivery.update({ where: { referenceId: "d" }, data: { observation: moved, day: moved.day } });
+    const movedAudit = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
+    const change = { lpn: "LPN2", auditId: movedAudit, observationId: randomUUID() };
+    await observe(
+      { value: change.lpn, operationId: change.observationId, source: "manual", id: movedAudit },
+      actor,
+    );
+    const replacement = await reservePropertyLabel(change, actor, { printerId });
+    assert.ok(replacement.id);
+    assert.equal(replacement.message, "Standard");
+    await finishPropertyLabel(replacement.id, actor, "sent");
+    await finishAudit(movedAudit, actor, 1, "");
+    const cancelled = { ...delivery, outcome: "Cancelled" };
+    await prisma.dmpDelivery.update({
+      where: { referenceId: "d" },
+      data: { observation: cancelled, outcome: cancelled.outcome, day: dispatch },
+    });
+    const third = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
+    const request = { lpn: "LPN2", auditId: third, observationId: randomUUID() };
+    await observe({ value: request.lpn, operationId: request.observationId, source: "scanner", id: third }, actor);
+    const mars = await reservePropertyLabel(request, actor, { printerId });
+    assert.ok(mars.id);
+    assert.equal(mars.message, "Send to MARS");
+    await finishPropertyLabel(mars.id, actor, "uncertain");
+    assert.equal((await reservePropertyLabel(request, actor, { printerId })).id, undefined);
+    await finishAudit(third, actor, 1, "");
     assert.equal(await prisma.pickWave.count(), 1);
     assert.equal(await prisma.pickWaveScan.count(), 4);
     assert.equal(await prisma.wmsInventoryItem.count(), 3);

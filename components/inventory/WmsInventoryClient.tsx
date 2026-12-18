@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { normalized } from "@/lib/scan-match";
 import type { InventoryScan } from "@/lib/inventory-scan";
 import ScannerCapture from "@/components/scanner/ScannerCapture";
+import { usePropertyLabels } from "./PropertyLabels";
 import { useReverseLabels } from "./ReverseLabels";
 import { useExperience } from "@/components/ExperienceProvider";
 import type { WmsInventoryBoard, WmsInventorySyncSummary } from "@/lib/wms-inventory";
@@ -170,6 +171,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
     void fetchBoard();
   }, [fetchBoard]);
 
+  const labels = usePropertyLabels();
   const reverse = useReverseLabels(() => void fetchBoard());
 
   const asn = board.latestSync?.asnSummary;
@@ -230,6 +232,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
 
   return (
     <div className="space-y-5">
+      {labels.dialog}
       {reverse.dialog}
       {/* Top sync action bar */}
       <section className="card bg-base-100 shadow-sm border border-base-300">
@@ -483,7 +486,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
                     <td className="max-w-[360px] truncate" title={row.description}>
                       {row.description || "—"}
                     </td>
-                    <td className="sticky right-0 bg-base-100">{reverse.action(row)}</td>
+                    <td className="sticky right-0 bg-base-100"><div className="flex flex-wrap gap-1">{labels.button(row.lpn)}{reverse.action(row)}</div></td>
                   </tr>
                 ))}
                 {board.items.length === 0 && (
@@ -572,6 +575,7 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
     }
     return data.choices;
   }
+  const labels = usePropertyLabels();
   const reverse = useReverseLabels(() => { if (results) void search(results.page); });
   const sync = (results ?? initialBoard).latestSync;
   return <section className="space-y-4">
@@ -582,7 +586,7 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
         ref={field} value={input} readOnly={loading} onChange={e => { setInput(e.target.value); setResults(null); setError(""); }}/>
       <button className="btn btn-primary" disabled={!input.trim() || loading}>{loading ? "Finding…" : "Find"}</button>
     </form>
-    <ScannerCapture lookupLabel={lookupLabel} title="Inventory lookup" startLabel="Scan a label" action="Find"
+    <ScannerCapture enabled={!labels.opened} lookupLabel={lookupLabel} title="Inventory lookup" startLabel="Scan a label" action="Find"
       description="Scan an LPN or use the camera to read a serial number, MSN or order."
       manualPlaceholder="LPN, serial, MSN or order" count={results?.total || 0} countLabel="results"
       onScan={async value => { setInput(value); await search(1, value); }}
@@ -591,8 +595,10 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
       result={results?.items.map(row => <div key={row.lpn} className="border-b border-slate-600 py-2 break-words">
         <strong>{row.lpn} · {row.status}</strong><p>{row.sku} · {row.orderNumber}</p>
         <SerialDetails row={row}/><p>{row.description}</p>
+        {labels.button(row.lpn)}
       </div>)} />
     {error && <p role="alert">{error}</p>}
+    {labels.dialog}
     {reverse.dialog}
     {reverse.bar}
     {results && <>
@@ -605,6 +611,7 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
         <SerialDetails row={row}/>
         <AsnDetails row={row}/>
         {row.supplement && <p className="font-semibold">{row.supplement.conflict ? "Inventory conflict" : row.supplement.pending ? "Awaiting report" : "In report"}</p>}
+        {labels.button(row.lpn)}
         {reverse.note(row)}
         <div className="flex items-center justify-between gap-2 pt-2">
           <label className="flex gap-2 items-center">{reverse.checkbox([row], "Select " + row.lpn)} Select</label>
