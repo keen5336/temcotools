@@ -1,3 +1,4 @@
+import { marsScanTargets } from "@/lib/scan-targets";
 import { DesktopOnly } from "@/components/ExperienceProvider";
 import NavBar from "@/components/NavBar";
 import MarsAuditClient from "@/components/mars/MarsAuditClient";
@@ -18,7 +19,7 @@ export default async function MarsAuditPage() {
           Review submitted audits and generate discrepancy reports.
         </p>
         <MarsNav /></DesktopOnly>
-        <MarsAuditClient initialHistory={auditHistory} />
+        <MarsAuditClient targets={await marsScanTargets()} initialHistory={auditHistory} />
       </main>
     </div>
   );

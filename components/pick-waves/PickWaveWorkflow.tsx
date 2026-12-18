@@ -36,6 +36,7 @@ function SyncReceipt({ sync }: { sync: WmsInventorySyncSummary }) {
   return <div className="tf-notice tf-good" role="status">
     <strong>✓ Inventory updated · {centralTime(sync.createdAt)} CT</strong>
     <p>{sync.uniqueLpns.toLocaleString()} LPNs · {sync.insertedCount.toLocaleString()} new · {sync.updatedCount.toLocaleString()} updated · {sync.unchangedCount.toLocaleString()} unchanged</p>
+    {sync.asnSummary && <p>{sync.asnSummary.shipments} open shipments · {sync.asnSummary.lpns} ASN units · {sync.asnSummary.overlapping} also in the report</p>}
   </div>;
 }
 
@@ -236,8 +237,8 @@ export default function PickWaveWorkflow({ initialDate, today, tomorrow, initial
               <button className="tf-primary" onClick={() => start("wave")}>Create Pick Wave →</button>
             </div>
           </> : <>
-            <h2>Refresh the Shakopee LPN report</h2>
-            <p className="tf-muted">TemcoTools will download the report from this WMS connection and update Inventory Manager for pick waves, put-away and finals. WMS records stay unchanged.</p>
+            <h2>Refresh inventory and incoming shipments</h2>
+            <p className="tf-muted">TemcoTools will download the LPN report and open ASNs from this WMS connection and update Inventory Manager for pick waves, put-away and finals. WMS records stay unchanged.</p>
             {connection && <p className="tf-notice tf-good">✓ WMS connected {connection.dmpUser && "· " + connection.dmpUser}</p>}
             {inventoryButton}
           </>}

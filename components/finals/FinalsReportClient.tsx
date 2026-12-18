@@ -61,7 +61,7 @@ export default function FinalsReportClient({
         if (item.removedInAmendment !== null) return false;
         if (statusFilter === "remaining" && item.finalizedAt) return false;
         if (statusFilter === "finalized" && !item.finalizedAt) return false;
-        if (statusFilter === "scanned" && item.finalizedMethod !== "scan") return false;
+        if (statusFilter === "scanned" && item.finalizedMethod !== "scan" && item.finalizedMethod !== "camera") return false;
         if (statusFilter === "manual_ui" && item.finalizedMethod !== "manual_ui") return false;
       }
       if (laneFilter !== "ALL" && item.lane !== laneFilter) return false;
@@ -571,6 +571,8 @@ export default function FinalsReportClient({
                           <span className="badge badge-xs badge-warning" title={item.manualNote || "Marked via UI"}>
                             Manual (UI)
                           </span>
+                        ) : item.finalizedMethod === "camera" ? (
+                          <span className="badge badge-sm badge-info">Camera OCR</span>
                         ) : item.finalizedMethod === "scan" ? (
                           <span className="badge badge-xs badge-success">Scanned</span>
                         ) : (
@@ -699,7 +701,7 @@ export default function FinalsReportClient({
                             selectedItem.finalizedMethod === "manual_ui" ? "badge-warning" : "badge-success"
                           }`}
                         >
-                          {selectedItem.finalizedMethod === "manual_ui" ? "Manual (UI)" : "Scanned"}
+                          {selectedItem.finalizedMethod === "manual_ui" ? "Manual (UI)" : selectedItem.finalizedMethod === "camera" ? "Camera OCR" : "Scanned"}
                         </span>
                         {selectedItem.finalizedBy || ""}
                       </div>

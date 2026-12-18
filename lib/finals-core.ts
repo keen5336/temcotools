@@ -24,7 +24,8 @@ export const finalsScanSchema = z
   .object({
     scannedValue: z.string().trim().min(1).max(500),
     lane: z.string().trim().max(80).optional(),
-    source: z.enum(["scanner", "manual"]).optional(),
+    itemId: z.string().trim().min(1).max(128).optional(),
+    source: z.enum(["scanner", "manual", "camera"]).optional(),
   })
   .strict();
 
@@ -82,7 +83,7 @@ export type BuiltFinalsResult = {
   }[];
 };
 
-export type FinalsMethod = "scan" | "manual_ui";
+export type FinalsMethod = "scan" | "manual_ui" | "camera";
 
 export type FinalsItemLike = {
   id: string;
@@ -528,7 +529,7 @@ export function finalsItemsToCsv(items: readonly FinalsItemLike[]): string {
     const method =
       item.finalizedMethod === "manual_ui"
         ? "Manual (UI)"
-        : item.finalizedMethod === "scan"
+        : item.finalizedMethod === "camera" ? "Camera OCR" : item.finalizedMethod === "scan"
           ? "Scanned"
           : "";
     const amend =

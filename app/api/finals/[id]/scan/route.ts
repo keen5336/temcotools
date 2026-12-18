@@ -26,6 +26,7 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
       scannedValue: parsed.data.scannedValue,
       lane: parsed.data.lane,
       source: parsed.data.source,
+      itemId: parsed.data.itemId,
       userId: session.userId,
     });
     return NextResponse.json({ ok: true, result });

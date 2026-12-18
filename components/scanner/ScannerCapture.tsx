@@ -1,9 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { directMatch, findScanChoices, labelTokens, normalized, shippingIdentifier, type CaptureSource, type ScanChoice, type ScanTarget } from "@/lib/scan-match";
+import { createPortal } from "react-dom";
+import type { OcrMode } from "@/lib/ocr-frame";
+import { labelReader } from "./label-reader";
+import ScannerMenu from "./ScannerMenu";
+import LabelEditor from "./LabelEditor";
+import CameraCapture from "./CameraCapture";
+import { useCaptureDebug } from "./useCaptureDebug";
 
-export type ScannerCaptureSource = "scanner" | "manual";
-
+export type ScannerCaptureSource = CaptureSource;
 export interface ScannerFeedback {
   tone: "success" | "warning" | "error" | "info";
   title: string;
@@ -14,7 +21,11 @@ export interface ScannerFeedback {
 interface ScannerCaptureProps {
   title: string;
   description: string;
-  onScan: (value: string, source: ScannerCaptureSource) => void | Promise<void>;
+  onScan: (value: string, source: CaptureSource, itemId?: string) => void | Promise<void>;
+  targets?: ScanTarget[];
+  // Read-only lookup displays a unique result itself. Scans that write
+  // records still require the operator to confirm camera choices.
+  lookupLabel?: (values: string[], signal: AbortSignal) => Promise<ScanChoice[]>;
   enabled?: boolean;
   disabledReason?: string;
   autoActivate?: boolean;
@@ -25,330 +36,378 @@ interface ScannerCaptureProps {
   feedback?: ScannerFeedback | null;
   result?: React.ReactNode;
   controls?: React.ReactNode;
+  action?: string;
 }
 
-interface QueuedScan {
-  value: string;
-  source: ScannerCaptureSource;
+type Reading = { value: string; source: CaptureSource; itemId?: string };
+type Review = { source: CaptureSource; choices: ScanChoice[]; values: string[]; text?: string; photo?: HTMLCanvasElement; barcodeOnly?: boolean };
+const areaKey = "temco.camera.area";
+const ocrKey = "temco.camera.ocr";
+function savedOcr(): OcrMode {
+  try { return localStorage.getItem(ocrKey) === "remote" ? "remote" : "local"; }
+  catch { return "local"; }
+}
+const modes = ["scanner", "manual", "camera"] as const;
+const names = { scanner: "Scanner", manual: "Manual", camera: "Camera OCR" };
+const tones = { success: "border-emerald-500 bg-emerald-950", warning: "border-amber-400 bg-amber-950",
+  error: "border-rose-400 bg-rose-950", info: "border-sky-500 bg-sky-950" };
+
+async function readBarcodeText(engine: ReturnType<typeof labelReader>, image: HTMLCanvasElement, singleLine: boolean) {
+  const started = performance.now();
+  let jpeg: Blob | undefined;
+  const text = await engine.readText(image, singleLine, blob => { jpeg = blob; });
+  return { text, jpeg, elapsedMs: Math.round(performance.now() - started) };
 }
 
 export default function ScannerCapture({
-  title,
-  description,
-  onScan,
-  enabled = true,
-  disabledReason,
-  autoActivate = false,
-  startLabel = "Enter Scanning Mode",
-  manualPlaceholder = "Enter a barcode value",
-  count = 0,
-  countLabel = "captured",
-  feedback,
-  result,
-  controls,
+  title, description, onScan, targets, lookupLabel, action = "Use", enabled = true, disabledReason, autoActivate = false,
+  startLabel = "Start scanning", manualPlaceholder = "Enter label ID", count = 0,
+  countLabel = "captured", feedback, result, controls,
 }: ScannerCaptureProps) {
-  const [active, setActive] = useState(() => autoActivate && enabled);
-  const [armed, setArmed] = useState(true);
-  const [manualOpen, setManualOpen] = useState(false);
-  const [manualValue, setManualValue] = useState("");
+  const debug = useCaptureDebug();
+  const [active, setActive] = useState(autoActivate && enabled);
+  const [mode, setMode] = useState<CaptureSource>("scanner");
+  const [singleLine, setSingleLine] = useState(false);
+  const [ocr, setOcr] = useState<OcrMode>(savedOcr);
+  const [settings, setSettings] = useState(false);
+  const [stored, setStored] = useState(true);
+  const [readingText, setReadingText] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [manual, setManual] = useState("");
   const [buffer, setBuffer] = useState("");
-  const [lastCaptured, setLastCaptured] = useState("");
+  const [review, setReview] = useState<Review | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [visibleChoices, setVisibleChoices] = useState(20);
+  const [completed, setCompleted] = useState(false);
+  const [error, setError] = useState("");
   const [processing, setProcessing] = useState(false);
-  const [queueDepth, setQueueDepth] = useState(0);
-  const [captureError, setCaptureError] = useState("");
-  const [pageActive, setPageActive] = useState(true);
-
-  const bufferRef = useRef("");
-  const queueRef = useRef<QueuedScan[]>([]);
-  const processingRef = useRef(false);
-  const manualInputRef = useRef<HTMLInputElement | null>(null);
-
-  const drainQueue = useCallback(async () => {
-    if (processingRef.current) return;
-    processingRef.current = true;
-    setProcessing(true);
-
-    try {
-      while (queueRef.current.length) {
-        const next = queueRef.current.shift();
-        setQueueDepth(queueRef.current.length);
-        if (!next) continue;
-        try {
-          await onScan(next.value, next.source);
-        } catch (error) {
-          setCaptureError(error instanceof Error ? error.message : "The scan could not be processed.");
-        }
-      }
-    } finally {
-      processingRef.current = false;
-      setProcessing(false);
+  const [queued, setQueued] = useState(0);
+  const queue = useRef<Reading[]>([]);
+  const saving = useRef(false);
+  const deciding = useRef(false);
+  const keys = useRef("");
+  const field = useRef<HTMLInputElement>(null);
+  const reader = useRef<ReturnType<typeof labelReader> | null>(null);
+  const acquire = useCallback(() => {
+    if (reader.current?.mode !== ocr) {
+      reader.current?.stop();
+      reader.current = labelReader(ocr);
     }
-  }, [onScan]);
-
-  const enqueueScan = useCallback((rawValue: string, source: ScannerCaptureSource) => {
-    const value = rawValue.trim();
-    if (!value || !enabled) return;
-    setCaptureError("");
-    setLastCaptured(value);
-    queueRef.current.push({ value, source });
-    setQueueDepth(queueRef.current.length);
-    if (navigator.vibrate) navigator.vibrate(55);
-    void drainQueue();
-  }, [drainQueue, enabled]);
-
+    return reader.current;
+  }, [ocr]);
+  const release = useCallback((engine: ReturnType<typeof labelReader>) => {
+    if (reader.current === engine) {
+      engine.stop();
+      reader.current = null;
+    }
+  }, []);
   useEffect(() => {
-    if (!active || !enabled || manualOpen) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (!armed || event.repeat) return;
-
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        const value = bufferRef.current;
-        bufferRef.current = "";
-        setBuffer("");
-        enqueueScan(value, "scanner");
-        return;
-      }
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        bufferRef.current = "";
-        setBuffer("");
-        return;
-      }
-
-      if (event.key === "Backspace") {
-        event.preventDefault();
-        const next = bufferRef.current.slice(0, -1);
-        bufferRef.current = next;
-        setBuffer(next);
-        return;
-      }
-
-      if (
-        event.key.length === 1 &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        const next = bufferRef.current + event.key;
-        bufferRef.current = next;
-        setBuffer(next);
-      }
+    if (active && enabled && !paused && mode === "camera") {
+      return () => {
+        reader.current?.stop();
+        reader.current = null;
+      };
     }
-
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [active, armed, enabled, enqueueScan, manualOpen]);
-
+  }, [active, enabled, paused, mode]);
+  const submit = useRef(onScan);
+  useEffect(() => { submit.current = onScan; }, [onScan]);
   useEffect(() => {
     if (!active) return;
-    const previousOverflow = document.body.style.overflow;
+    const restore = requestAnimationFrame(() => {
+      try {
+        const saved = localStorage.getItem("temco.capture");
+        setMode(modes.find(m => m === saved) || "scanner");
+        setOcr(savedOcr());
+        setSingleLine(localStorage.getItem(areaKey) === "line");
+      } catch { /* Storage is optional. */ }
+    });
+    const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     (document.activeElement as HTMLElement | null)?.blur();
-
-    function updatePageState() {
-      setPageActive(document.visibilityState === "visible" && document.hasFocus());
+    function hide() {
+      keys.current = ""; setBuffer("");
+      setSettings(false); setPaused(true);
     }
-
-    document.addEventListener("visibilitychange", updatePageState);
-    window.addEventListener("focus", updatePageState);
-    window.addEventListener("blur", updatePageState);
-    updatePageState();
-
+    function visibility() { if (document.hidden) hide(); }
+    window.addEventListener("pagehide", hide);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener("visibilitychange", updatePageState);
-      window.removeEventListener("focus", updatePageState);
-      window.removeEventListener("blur", updatePageState);
+      cancelAnimationFrame(restore);
+      document.body.style.overflow = previous;
+      window.removeEventListener("pagehide", hide);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [active]);
 
+  function reset() {
+    setEditing(null);
+    setVisibleChoices(20);
+    keys.current = ""; setBuffer(""); setReview(null); deciding.current = false;
+    setCompleted(false); setError(""); setManual("");
+  }
+  function switchMode(next: CaptureSource) {
+    setSettings(false);
+    if (mode !== next) { reset(); setPaused(false); setMode(next); }
+    try { localStorage.setItem("temco.capture", next); } catch { /* optional */ }
+  }
   useEffect(() => {
-    if (!manualOpen) return;
-    const timeout = window.setTimeout(() => manualInputRef.current?.focus(), 0);
-    return () => window.clearTimeout(timeout);
-  }, [manualOpen]);
+    if (active && !paused && !settings && !review && mode === "manual") field.current?.focus();
+  }, [mode, active, paused, review, settings]);
 
-  function beginScanning() {
-    if (!enabled) return;
-    setActive(true);
-    setArmed(true);
-    setManualOpen(false);
-    setCaptureError("");
-    bufferRef.current = "";
-    setBuffer("");
+  const enqueue = useCallback(async (reading: Reading) => {
+    queue.current.push(reading);
+    setQueued(queue.current.length);
+    if (saving.current) return;
+    saving.current = true;
+    setProcessing(true);
+    while (queue.current.length) {
+      const next = queue.current.shift()!;
+      setQueued(queue.current.length);
+      setError("");
+      try {
+        await submit.current(next.value, next.source, next.itemId);
+        navigator.vibrate?.(40);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not save this scan.");
+      }
+    }
+    saving.current = false;
+    setProcessing(false);
+  }, []);
+
+  const readValue = useCallback((raw: string, source: "scanner" | "manual") => {
+    const value = raw.trim();
+    if (!value || deciding.current || !enabled) return;
+    const choices = findScanChoices(targets || [], [value]);
+    if (choices.length && !directMatch(choices, value)) {
+      deciding.current = true;
+      setReview({ source, choices, values: [value] });
+    } else {
+      void enqueue({ source, value: choices[0]?.value ?? value, itemId: choices[0]?.id });
+    }
+  }, [targets, enabled, enqueue]);
+
+  useEffect(() => {
+    if (!active || mode !== "scanner" || settings || paused || !enabled) return;
+    function keydown(event: KeyboardEvent) {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!["Enter", "Escape", "Backspace"].includes(event.key) && event.key.length !== 1) return;
+      event.preventDefault(); event.stopPropagation();
+      if (deciding.current) return;
+      if (event.key === "Enter" || event.key === "Escape") {
+        const value = keys.current;
+        keys.current = ""; setBuffer("");
+        if (event.key === "Enter") readValue(value, "scanner");
+        return;
+      }
+      keys.current = event.key === "Backspace" ? keys.current.slice(0, -1) : keys.current + event.key;
+      setBuffer(keys.current);
+    }
+    function clear() { keys.current = ""; setBuffer(""); }
+    window.addEventListener("keydown", keydown, true);
+    window.addEventListener("blur", clear);
+    return () => { window.removeEventListener("keydown", keydown, true); window.removeEventListener("blur", clear); };
+  }, [active, mode, paused, enabled, readValue, settings]);
+
+  async function cameraRead(text: string, codes: string[], signal: AbortSignal, photo: HTMLCanvasElement, barcodeOnly = false) {
+    const values = labelTokens(text, codes, singleLine, targets);
+    if (lookupLabel) {
+      // A known LPN barcode is enough. For any other barcode, include the
+      // printed identifiers in the same lookup automatically.
+      if (barcodeOnly && !codes.some(code => shippingIdentifier(normalized(code)) === "LPN")) return false;
+      const choices = await lookupLabel(values, signal);
+      if (signal.aborted) return true;
+      if (choices.length === 1) {
+        reset();
+        setCompleted(true);
+        return true;
+      }
+      if (barcodeOnly) return false;
+      deciding.current = true;
+      setReview({ source: "camera", choices, values, text, photo });
+      return true;
+    }
+    return reviewCapture(text, codes, values, photo, barcodeOnly);
   }
-
-  function exitScanning() {
-    setActive(false);
-    setManualOpen(false);
-    bufferRef.current = "";
-    setBuffer("");
+  function reviewCapture(text: string, codes: string[], values: string[], photo: HTMLCanvasElement, barcodeOnly = false) {
+    const choices = findScanChoices(targets || [], values);
+    // Skip OCR for a known unit barcode. A random carton SKU should
+    // still let us read the serial or LPN printed alongside it.
+    if (barcodeOnly && targets && !choices.some(c => c.kind !== "Row" &&
+        codes.some(code => code.toUpperCase() === c.value.toUpperCase()))) return false;
+    deciding.current = true;
+    setReview({ source: "camera", choices, values, text, photo, barcodeOnly });
+    return true;
   }
-
-  function toggleArmed() {
-    setArmed((current) => !current);
-    bufferRef.current = "";
-    setBuffer("");
-    window.setTimeout(() => (document.activeElement as HTMLElement | null)?.blur(), 0);
+  async function readPrintedText() {
+    if (!review?.barcodeOnly || !review.photo || readingText) return;
+    const engine = acquire();
+    setReadingText(true);
+    setError("");
+    try {
+      const { text, jpeg, elapsedMs } = await readBarcodeText(engine, review.photo, singleLine);
+      if (reader.current === engine && debug.save) await debug.save({
+        image: review.photo, jpeg, mode: ocr, focus: singleLine ? "line" : "whole", capture: "printed text",
+        source: "barcode frame", result: text, elapsedMs,
+      });
+      if (reader.current === engine) {
+        reviewCapture(text, review.values, labelTokens(text, review.values, singleLine, targets), review.photo);
+      }
+    } catch (e) {
+      if (reader.current === engine) {
+        release(engine);
+        setError(e instanceof Error ? e.message : "Could not read this frame.");
+      }
+    } finally { setReadingText(false); }
   }
-
-  function submitManual(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    enqueueScan(manualValue, "manual");
-    setManualValue("");
-    setManualOpen(false);
-    window.setTimeout(() => (document.activeElement as HTMLElement | null)?.blur(), 0);
+  async function correctLabel(value: string, signal: AbortSignal) {
+    if (!review || !enabled) return;
+    if (!lookupLabel) {
+      reset();
+      setCompleted(true);
+      readValue(value, "manual");
+      return;
+    }
+    const choices = await lookupLabel([value], signal);
+    if (signal.aborted) return;
+    if (!choices.length) return "No match. Check the ID and try again.";
+    if (choices.length === 1) {
+      reset();
+      setCompleted(true);
+    } else {
+      setEditing(null);
+      setReview({ ...review, choices, values: [value] });
+    }
   }
+  function saveCamera(next: OcrMode, line: boolean) {
+    setOcr(next);
+    setSingleLine(line);
+    try {
+      localStorage.setItem(ocrKey, next);
+      localStorage.setItem(areaKey, line ? "line" : "whole");
+      setStored(true);
+    }
+    catch { setStored(false); }
+  }
+  function confirm(value: string, id?: string) {
+    if (!review || !deciding.current || saving.current || readingText || !enabled) return;
+    const source = review.source;
+    reset(); setCompleted(source === "camera");
+    void enqueue({ value, source, itemId: id });
+  }
+  if (!active) return <section className="rounded-2xl border border-base-300 bg-base-100 p-4 space-y-2">
+    <h3 className="font-bold">{title}</h3>
+    <p className="text-sm">{enabled ? description : disabledReason}</p>
+    <button type="button" className="btn btn-primary w-full" disabled={!enabled}
+      onClick={() => { reset(); setSettings(false); setOcr(savedOcr()); setActive(true); setPaused(false); }}>{startLabel}</button>
+  </section>;
 
-  const effectiveFeedback = captureError
-    ? { tone: "error" as const, title: "Scan failed", detail: captureError, value: lastCaptured }
-    : feedback;
-  const toneClass = effectiveFeedback
-    ? {
-        success: "border-emerald-400 bg-emerald-950/70",
-        warning: "border-amber-400 bg-amber-950/70",
-        error: "border-rose-400 bg-rose-950/70",
-        info: "border-sky-400 bg-sky-950/70",
-      }[effectiveFeedback.tone]
-    : "border-emerald-500 bg-emerald-950/60";
-
-  return (
-    <>
-      <section className="rounded-2xl border-2 border-slate-700 bg-slate-950 text-slate-100 p-4 sm:p-5 shadow-lg">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className={`size-3 rounded-full ${enabled ? "bg-emerald-400" : "bg-slate-500"}`} />
-              <h3 className="text-lg font-bold">{title}</h3>
-            </div>
-            <p className="text-sm text-slate-300 mt-1">{enabled ? description : disabledReason}</p>
+  const locked = processing || readingText || debug.busy || !enabled;
+  const camera = mode === "camera";
+  const shownCount = lookupLabel && review ? review.choices.length : count;
+  if (typeof document === "undefined") return null;
+  if (enabled && !paused && editing !== null && review?.photo) {
+    return createPortal(<div className="fixed inset-0 z-[120] bg-slate-950 text-slate-100" data-testid="scanner-mode">
+      <LabelEditor photo={review.photo} original={editing} action={action} placeholder={manualPlaceholder}
+        cancel={() => setEditing(null)} submit={correctLabel}/>
+    </div>, document.body);
+  }
+  // Keep the scanner out of cards and tables with inherited sizing, clipping or transforms.
+  return createPortal(<div className="fixed inset-0 z-[120] h-[100dvh] text-base bg-slate-950 text-slate-100 overflow-y-auto" data-testid="scanner-mode">
+    <div className={"flex flex-col gap-1 h-full min-h-[240px] max-w-2xl mx-auto px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-[max(0.25rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] " +
+      (camera && !review && !completed ? "landscape:max-w-5xl" : "")}>
+      <header className="flex gap-2 items-center">
+        <button type="button" className="btn btn-sm btn-ghost px-2" disabled={processing} onClick={() => { debug.stop(); reset(); setActive(false); }}>← Exit</button>
+        <div className="min-w-0 flex-1 text-center">
+          <h1 className="font-bold truncate">{title}</h1>
+          <p className="text-xs text-slate-300">{shownCount} {lookupLabel && shownCount === 1 ? "result" : countLabel}</p>
+        </div>
+        <ScannerMenu label="Scanner settings" open={settings} disabled={locked} setOpen={next => {
+          keys.current = ""; setBuffer(""); setSettings(next);
+        }} icon={<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9"/>
+            <circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>
+          </svg>}>
+          <div role="group" aria-label="Input mode" className="space-y-1">
+            {modes.map(m => <button key={m} type="button" aria-pressed={mode === m} disabled={locked}
+              className="flex w-full items-center justify-between min-h-12 rounded-xl px-3 font-semibold hover:bg-slate-800 aria-pressed:bg-sky-300 aria-pressed:text-slate-950"
+              onClick={() => switchMode(m)}>{names[m]}{mode === m && <span aria-hidden="true">✓</span>}</button>)}
           </div>
-          <button
-            type="button"
-            className="btn btn-success btn-lg"
-            disabled={!enabled}
-            onClick={beginScanning}
-          >
-            {startLabel}
-          </button>
-        </div>
-      </section>
+          {debug.controls && <details className="mt-2 border-t border-slate-700 text-sm">
+            <summary className="cursor-pointer p-3 text-slate-300">Dev diagnostics</summary>
+            {debug.controls}
+          </details>}
+        </ScannerMenu>
+        <button className="btn btn-sm btn-ghost text-sky-300" disabled={processing || settings}
+          onClick={() => { keys.current = ""; setBuffer(""); setPaused(!paused); }}>{paused ? "Resume" : "Pause"}</button>
+      </header>
 
-      {active ? (
-        <div className="fixed inset-0 z-[100] h-[100dvh] w-full max-w-[100vw] overflow-x-hidden overflow-y-hidden bg-slate-950 text-slate-100" data-testid="scanner-mode">
-          <header className="h-14 w-full min-w-0 overflow-hidden border-b border-slate-700 bg-slate-900 px-1.5 sm:px-4 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 sm:gap-3">
-            <button type="button" className="btn btn-sm btn-ghost px-2 text-slate-200" onClick={exitScanning} disabled={processing || queueDepth > 0}>
-              ← Exit
+      {debug.banner}
+      {!enabled ? <p role="status">{disabledReason}</p> : paused ? <div className="flex-1 grid place-items-center"><button className="btn btn-success btn-lg" onClick={() => setPaused(false)}>Resume {names[mode]}</button></div> :
+      review ? <>
+        <section className="overflow-y-auto flex-1 space-y-2 min-h-0" aria-live="polite">
+          {review.barcodeOnly && <div className="flex flex-wrap gap-2 justify-between items-center">
+            <p className="text-sm text-sky-300">Barcode detected</p>
+            <button type="button" className="btn btn-sm" disabled={locked} onClick={readPrintedText}>
+              {readingText ? "Reading…" : "Read printed text"}
             </button>
-            <div className="min-w-0 text-center">
-              <h1 className="font-bold truncate">{title}</h1>
-              <p className="text-[10px] uppercase tracking-[0.18em] text-slate-400">
-                {pageActive && armed ? "Scanner on" : "Paused"}
-              </p>
-            </div>
-            <button
-              type="button"
-              className={`btn btn-sm px-2 ${armed ? "btn-error btn-outline" : "btn-success"}`}
-              onClick={toggleArmed}
-            >
-              {armed ? "Pause" : "Resume"}
-            </button>
-          </header>
-
-          <main className="h-[calc(100dvh-3.5rem)] min-h-0 w-full min-w-0 max-w-full overflow-x-hidden p-2 sm:p-4 grid grid-rows-[auto_minmax(0,1fr)_auto] gap-2 sm:gap-4">
-            <section className={`rounded-2xl border-2 p-3 sm:p-5 ${
-              !pageActive || !armed ? "border-rose-400 bg-rose-950/70" : toneClass
-            } min-w-0 max-w-full overflow-hidden`} aria-live="polite">
-              <div className="flex min-w-0 max-w-full items-start justify-between gap-2 sm:gap-4">
-                <div className="min-w-0">
-                  <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.18em] opacity-75">
-                    {!pageActive
-                      ? "Page is not active — scans cannot be received"
-                      : !armed
-                        ? "Scanner paused"
-                        : processing
-                          ? queueDepth
-                            ? `Processing · ${queueDepth} queued`
-                            : "Processing scan"
-                          : effectiveFeedback?.title ?? "Scanner armed"}
-                  </p>
-                  <p className="text-2xl sm:text-5xl font-black leading-tight break-all mt-1">
-                    {buffer || effectiveFeedback?.value || lastCaptured || "READY"}
-                  </p>
-                  <p className="text-xs sm:text-sm opacity-80 mt-1 break-words">
-                    {!pageActive || !armed
-                      ? "Resume this screen before continuing."
-                      : effectiveFeedback?.detail ?? "Scan a barcode to continue."}
-                  </p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <div className="text-3xl sm:text-6xl font-black">{count}</div>
-                  <div className="text-[10px] uppercase opacity-70">{countLabel}</div>
-                </div>
-              </div>
-            </section>
-
-            <section className="min-h-0 min-w-0 max-w-full rounded-2xl border border-slate-700 bg-slate-900 overflow-x-hidden overflow-y-auto p-3 sm:p-5">
-              {result ?? (
-                <div className="h-full min-h-32 grid place-items-center text-center text-slate-400">
-                  <div>
-                    <p className="text-2xl font-bold text-slate-200">Ready for the first scan</p>
-                    <p className="text-sm mt-2">Scan an item or use Manual Entry.</p>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            <footer className="min-w-0 max-w-full overflow-hidden rounded-xl border border-slate-700 bg-slate-900 p-2 flex items-center justify-between gap-2">
-              <div className="text-xs text-slate-200 min-w-0 truncate">
-                {processing || queueDepth ? "Saving scans…" : controls ?? "Ready for scanner input"}
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline shrink-0"
-                onClick={() => setManualOpen(true)}
-                disabled={processing}
-              >
-                Manual Entry
-              </button>
-            </footer>
-          </main>
-
-          {manualOpen ? (
-            <div className="fixed inset-0 z-[110] max-w-[100vw] overflow-x-hidden bg-black/70 p-3 grid place-items-center">
-              <form className="card min-w-0 w-full max-w-lg bg-base-100 text-base-content shadow-2xl" onSubmit={submitManual}>
-                <div className="card-body gap-4">
-                  <div>
-                    <h2 className="card-title">Manual Entry</h2>
-                    <p className="text-sm text-base-content/70">The keyboard is expected only in this mode.</p>
-                  </div>
-                  <input
-                    ref={manualInputRef}
-                    type="text"
-                    value={manualValue}
-                    onChange={(event) => setManualValue(event.target.value)}
-                    placeholder={manualPlaceholder}
-                    className="input input-bordered input-lg w-full min-w-0 text-xl font-bold"
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                  />
-                  <div className="card-actions justify-end">
-                    <button type="button" className="btn btn-ghost" onClick={() => setManualOpen(false)}>Cancel</button>
-                    <button type="submit" className="btn btn-primary" disabled={!manualValue.trim()}>Submit</button>
-                  </div>
-                </div>
-              </form>
-            </div>
-          ) : null}
+          </div>}
+          {error && <p role="alert" className="text-amber-300">{error}</p>}
+          {camera && !lookupLabel && review.text && !!review.choices.length && !!review.values.length &&
+            <p className="text-sky-200 text-sm break-words">Read from label · {review.values.slice(0, 5).join(" · ")}</p>}
+          <h2 className="font-bold text-lg">{camera && !review.values.length ? "No readable ID" :
+            review.choices.length > 1 ? "Which unit is this?" :
+            review.choices.length ? "Check the unit" : targets || lookupLabel ? "No matching unit" : "Choose the value to use"}</h2>
+          {camera && review.choices.length > 0 && review.choices.every(c => c.evidence.every(e => e.startsWith("SKU "))) &&
+            <p className="text-amber-300 text-sm">Only the model matched. Check the unit or read its serial number.</p>}
+          {review.choices.slice(0, visibleChoices).map(c => <button key={c.id} disabled={locked} onClick={() => confirm(c.value, c.id)}
+            className="block text-left w-full p-3 rounded-xl border border-slate-600 bg-slate-900 break-words">
+            <span className="text-xs text-sky-300">{c.evidence.join(" · ")}</span>
+            <strong className="block text-lg">{c.kind} {c.value}</strong>
+            <span className="block">{[c.sku, c.order, c.location].filter(Boolean).join(" · ")}</span>
+            {c.serial && <span className="block text-sm">S/N {c.serial}</span>}
+            <span className="block text-sm text-slate-300">{c.detail}</span>
+            <span className="block mt-2 font-semibold text-emerald-300">{action} this {c.kind === "Request" ? "request" : "unit"} →</span>
+          </button>)}
+          {review.choices.length > visibleChoices && <button type="button" className="btn btn-outline w-full"
+            onClick={() => setVisibleChoices(n => n + 20)}>Show more matches</button>}
+          {!review.choices.length && !review.values.length && <>
+            <p>Check the photo and type the ID, or try again with at least 6 letters or digits in view.</p>
+            <button type="button" className="btn w-full" disabled={locked} onClick={() => setEditing("")}>Edit manually</button>
+          </>}
+          {!review.choices.length && review.values.map(v => <div key={v} className="flex gap-2">
+            {!targets && !lookupLabel && <button disabled={locked} className="btn min-w-0 flex-1 h-auto min-h-12 break-all text-base"
+              onClick={() => confirm(v)}>{action} {v}</button>}
+            {(lookupLabel || targets || review.text) && <button disabled={locked} aria-label={`Edit ${v}`}
+              className={"btn min-h-12 h-auto break-all " + (targets || lookupLabel ? "w-full text-base" : "")}
+              onClick={() => setEditing(v)}>Edit{targets || lookupLabel ? " " + v : ""}</button>}
+          </div>)}
+          {review.text && (!lookupLabel || !review.choices.length) && <details><summary className="cursor-pointer text-sm p-2">Text on label</summary>
+            <p className="text-sm whitespace-pre-wrap break-all">{review.text}</p></details>}
+        </section>
+        <button type="button" className="btn btn-lg btn-outline w-full" disabled={locked} onClick={reset}>{camera ? "Read again" : "Cancel"}</button>
+      </> : camera && !completed ? <CameraCapture saveSample={debug.save} ocr={ocr} acquire={acquire} release={release} onRead={cameraRead} lookup={!!lookupLabel}
+        singleLine={singleLine} stored={stored} chooseOcr={next => saveCamera(next, singleLine)} chooseArea={line => saveCamera(ocr, line)}/> :
+      <>
+        {mode === "manual" && <form className="flex gap-2" onSubmit={e => {
+          e.preventDefault(); if (!locked) { readValue(manual, "manual"); setManual(""); field.current?.focus(); }
+        }}>
+          <input type="text" inputMode="text" autoComplete="off" autoCorrect="off" spellCheck={false} ref={field} value={manual}
+            onChange={e => setManual(e.target.value)} placeholder={manualPlaceholder} aria-label={manualPlaceholder}
+            className="input input-lg flex-1 min-w-0 text-base-content" />
+          <button className="btn btn-success btn-lg" disabled={locked || !manual.trim()}>{action}</button>
+        </form>}
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-2">
+          <section role="status" className={"p-3 rounded-xl border break-words " + tones[error ? "error" : feedback?.tone || "info"]}>
+            <p className="font-bold">{processing ? "Saving…" + (queued ? " · " + queued + " queued" : "") : error || feedback?.title || (mode === "manual" ? "Enter a label ID" : "Ready for scanner")}</p>
+            {!error && <p className="text-xl font-bold break-all">{buffer || feedback?.value}</p>}
+            {!error && <p className="text-sm">{feedback?.detail || (!feedback && description)}</p>}
+          </section>
+          {!error && result && <section className="p-3 bg-slate-900 rounded-xl">{result}</section>}
         </div>
-      ) : null}
-    </>
-  );
+        {camera && <button className="btn btn-success btn-lg w-full" disabled={locked} onClick={reset}>Next label</button>}
+      </>}
+      {controls && !review && !paused && (!camera || completed) && <footer className="shrink-0 px-1">{controls}</footer>}
+    </div>
+  </div>, document.body);
 }

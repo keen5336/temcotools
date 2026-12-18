@@ -1,4 +1,5 @@
 "use client";
+import type { ScanTarget } from "@/lib/scan-match";
 
 import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
@@ -8,6 +9,7 @@ import type { SubmittedAuditSessionSummary } from "@/lib/mars/audit";
 import ScannerCapture from "@/components/scanner/ScannerCapture";
 
 interface MarsAuditClientProps {
+  targets: ScanTarget[];
   initialHistory: SubmittedAuditSessionSummary[];
 }
 
@@ -27,7 +29,7 @@ interface LocalAuditScan {
 const DRAFT_STORAGE_KEY = "mars_audit_local_draft_v1";
 const DEVICE_STORAGE_KEY = "mars_audit_device_id_v1";
 
-export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps) {
+export default function MarsAuditClient({ targets, initialHistory }: MarsAuditClientProps) {
   const { mobile } = useExperience();
   const router = useRouter();
   const [draft, setDraft] = useState<LocalAuditDraft | null>(null);
@@ -272,7 +274,7 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
             </div>
           </div>
 
-          {draft ? <ScannerCapture title="MARS Audit Scanning" description="Capture request numbers continuously without opening the keyboard." onScan={handleSubmitScan} enabled={!isPending} autoActivate count={summary.totalScans} countLabel="scans" feedback={lastScanned ? { tone: lastScanned.duplicate ? "warning" : "success", title: lastScanned.duplicate ? "Duplicate captured" : "Captured locally", value: lastScanned.value, detail: lastScanned.duplicate ? "Already present in this audit." : "Stored on this device." } : null} result={lastScanned ? <div className="grid h-full place-items-center text-center"><div><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Most Recent Scan</p><p className="text-6xl sm:text-8xl font-black break-all mt-3">{lastScanned.value}</p><p className="mt-3 text-slate-300">{lastScanned.duplicate ? "Duplicate in this local audit draft." : "Stored locally on this device."}</p></div></div> : undefined} /> : null}
+          {draft ? <ScannerCapture targets={targets} action="Record" manualPlaceholder="Request, serial or order" title="MARS Audit Scanning" description="Capture request numbers continuously without opening the keyboard." onScan={handleSubmitScan} enabled={!isPending} autoActivate count={summary.totalScans} countLabel="scans" feedback={lastScanned ? { tone: lastScanned.duplicate ? "warning" : "success", title: lastScanned.duplicate ? "Duplicate captured" : "Captured locally", value: lastScanned.value, detail: lastScanned.duplicate ? "Already present in this audit." : "Stored on this device." } : null} result={lastScanned ? <div className="grid h-full place-items-center text-center"><div><p className="text-xs uppercase tracking-[0.2em] text-slate-400">Most Recent Scan</p><p className="text-6xl sm:text-8xl font-black break-all mt-3">{lastScanned.value}</p><p className="mt-3 text-slate-300">{lastScanned.duplicate ? "Duplicate in this local audit draft." : "Stored locally on this device."}</p></div></div> : undefined} /> : null}
 
           {lastScanned && (
             <div className={`rounded-2xl border p-5 ${lastScanned.duplicate ? "border-warning/40 bg-warning/10" : "border-success/40 bg-success/10"}`}>
@@ -302,7 +304,7 @@ export default function MarsAuditClient({ initialHistory }: MarsAuditClientProps
             </p>
           </div>
 
-          <ScannerCapture title="Quick Sighting" description="Scan one or more request numbers without starting a full audit." onScan={handleQuickSighting} enabled={!isPending} startLabel="Enter Quick Sighting Mode" count={lastSighted ? 1 : 0} countLabel="last sighting" feedback={lastSighted ? { tone: "success", title: "Sighting recorded", value: lastSighted.unit.requestNumber, detail: `Seen ${formatDate(lastSighted.seenAt)}` } : null} result={lastSighted ? <div><p className="text-5xl font-black break-all">{lastSighted.unit.requestNumber}</p><p className="mt-3 text-slate-300">H# {lastSighted.unit.orderNumber ?? "—"} · {lastSighted.unit.vendor ?? "—"} · Serial {lastSighted.unit.serialNumber ?? "—"}</p></div> : undefined} />
+          <ScannerCapture targets={targets} action="Record" manualPlaceholder="Request, serial or order" title="Quick Sighting" description="Scan one or more request numbers without starting a full audit." onScan={handleQuickSighting} enabled={!isPending} startLabel="Enter Quick Sighting Mode" count={lastSighted ? 1 : 0} countLabel="last sighting" feedback={lastSighted ? { tone: "success", title: "Sighting recorded", value: lastSighted.unit.requestNumber, detail: `Seen ${formatDate(lastSighted.seenAt)}` } : null} result={lastSighted ? <div><p className="text-5xl font-black break-all">{lastSighted.unit.requestNumber}</p><p className="mt-3 text-slate-300">H# {lastSighted.unit.orderNumber ?? "—"} · {lastSighted.unit.vendor ?? "—"} · Serial {lastSighted.unit.serialNumber ?? "—"}</p></div> : undefined} />
 
           {lastSighted ? (
             <div className="rounded-2xl border border-info/30 bg-info/10 p-4 text-sm">

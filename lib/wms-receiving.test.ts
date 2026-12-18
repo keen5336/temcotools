@@ -144,6 +144,32 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     await syncWmsInventoryFromWorkbook({ ...source, buffer: workbook("ONE", "TWO") });
     const two = (await queryWmsInventory({ search: "TWO" })).items[0];
     assert.deepEqual([two.asnOnly, two.supplement?.pending, two.asn?.serialNumber], [false, false, "SER"]);
+    const { withScanAliases } = await import("./scan-targets");
+    const { findScanChoices } = await import("./scan-match");
+    const serialReport = (serial: string, order = "ORDER") => {
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet([
+        { LPN: "ONE", Status: "Delivered", "Order Number": order, SKU: "SKU", "Serial Number": serial },
+        { LPN: "TWO", Status: "Placing", "Order Number": "ORDER", SKU: "SKU", "Serial Number": "TD2557" },
+      ]), "Report");
+      return syncWmsInventoryFromWorkbook({ ...source, buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }) });
+    };
+    await serialReport("TD-255705");
+    const lookup = (search: string) => queryWmsInventory({ search, hideDelivered: false });
+    const found = await lookup("td 255705G");
+    assert.deepEqual(found.items.map(r => [r.lpn, r.serialNumber, r.ignoredSerialSuffix, r.asn?.serialNumber]),
+      [["ONE", "TD-255705", "G", "SER"]]);
+    assert.equal((await queryWmsInventory({ search: "TD255705G" })).total, 0);
+    assert.equal((await serialReport("")).unchangedCount, 2);
+    const target = { id: "1", value: "ONE", kind: "LPN" as const, sku: "SKU", order: "ORDER" };
+    const aliases = await withScanAliases([target, { ...target, id: "2", sku: "OTHER" }], null);
+    for (const code of ["TD255705G", "SER"]) {
+      assert.deepEqual(findScanChoices(aliases, [code]).map(r => r.id), ["1"]);
+    }
+    assert.equal((await serialReport("TD2557")).updatedCount, 1);
+    assert.equal((await lookup("TD2557X")).total, 2);
+    await serialReport("", "DIFFERENT");
+    assert.equal((await lookup("TD2557X")).total, 1);
     await assert.rejects(syncWmsInventoryFromWorkbook({ ...source, receiving, reportStartedAt: new Date(0) }), /Another/);
     assert.equal((await queryWmsInventory({ asnFilter: "open" })).total, 0);
   } finally {

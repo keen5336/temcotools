@@ -1,3 +1,4 @@
+import { normalized, serialSearchKeys, shippingIdentifier } from "./scan-match";
 import { isDeepStrictEqual } from "node:util";
 import { pullInventory, type AsnUnit, type ReceivingSnapshot } from "./wms-receiving";
 import { Prisma } from "@prisma/client";
@@ -56,6 +57,7 @@ export function inventorySupplement(row: {
 
 export type WmsInventoryBoard = {
   items: (WmsInventoryRecord & {
+    ignoredSerialSuffix?: string;
     asn: AsnUnit | null;
     asnOnly: boolean; asnOpen: boolean; asnLastSeenAt: string | null;
     supplement: ReturnType<typeof inventorySupplement>;
@@ -106,7 +108,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
     const now = new Date();
     const existingRows = await tx.wmsInventoryItem.findMany({
       select: {
-        lpn: true, reportPending: true, status: true, orderNumber: true, trackingNumber: true,
+        lpn: true, serialNumber: true, reportPending: true, status: true, orderNumber: true, trackingNumber: true,
         vendor: true, receivedDate: true, sku: true, description: true, customerName: true,
         asn: true, asnOnly: true, asnOpen: true,
       },
@@ -120,6 +122,10 @@ export async function syncWmsInventoryFromWorkbook(options: {
       const prev = existing.get(lpn);
       const row = report.get(lpn);
       const asn = inbound.get(lpn);
+      if (row && !row.serialNumber && prev?.serialNumber &&
+          row.orderNumber === prev.orderNumber && row.sku === prev.sku) {
+        row.serialNumber = prev.serialNumber;
+      }
       // Keep order inquiry supplements and report values independent from ASN
       // metadata. A receipt scan alone never confirms a report row.
       const asnOnly = !row && (!prev || prev.asnOnly);
@@ -127,7 +133,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
         lpn, status: asn!.received ? "ASN received" : "Inbound",
         orderNumber: asn!.orderNumber || "", trackingNumber: asn!.trackingNumber || "",
         vendor: asn!.shipper || "", sku: asn!.sku || "", description: asn!.description || "",
-        receivedDate: asn!.received ? asn!.scanDate || "" : "", customerName: "",
+        serialNumber: "", receivedDate: asn!.received ? asn!.scanDate || "" : "", customerName: "",
       });
       const changed = !prev || (row && prev.reportPending) || !inventoryRecordsEqual(prev, item) ||
         (asn && (!prev.asnOpen || !isDeepStrictEqual(prev.asn, asn)));
@@ -140,12 +146,12 @@ export async function syncWmsInventoryFromWorkbook(options: {
     for (let i = 0; i < changes.length; i += UPDATE_CHUNK) {
       const values = changes.slice(i, i + UPDATE_CHUNK).map(({ item, asn, asnOnly, reportPending }) =>
         Prisma.sql`(${item.lpn}, ${item.status}, ${item.orderNumber}, ${item.trackingNumber}, ${item.vendor},
-          ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${now}, ${now}, ${now},
+          ${item.receivedDate}, ${item.sku}, ${item.description}, ${item.customerName ?? ""}, ${item.serialNumber ?? ""}, ${now}, ${now}, ${now},
           ${reportPending}, ${asnOnly}, ${asn ? JSON.stringify(asn) : null}::jsonb, ${!!asn}, ${asn ? now : null}::timestamp)`);
       await tx.$executeRaw(Prisma.sql`
         INSERT INTO "WmsInventoryItem" AS old
           ("lpn", "status", "orderNumber", "trackingNumber", "vendor", "receivedDate", "sku", "description",
-           "customerName", "firstSeenAt", "lastSeenAt", "updatedAt", "reportPending", "asnOnly", "asn", "asnOpen", "asnLastSeenAt")
+           "customerName", "serialNumber", "firstSeenAt", "lastSeenAt", "updatedAt", "reportPending", "asnOnly", "asn", "asnOpen", "asnLastSeenAt")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("lpn") DO UPDATE SET
           "reportPending" = EXCLUDED."reportPending",
@@ -157,6 +163,7 @@ export async function syncWmsInventoryFromWorkbook(options: {
           "trackingNumber" = EXCLUDED."trackingNumber", "vendor" = EXCLUDED."vendor",
           "receivedDate" = EXCLUDED."receivedDate", "sku" = EXCLUDED."sku",
           "description" = EXCLUDED."description", "customerName" = EXCLUDED."customerName",
+          "serialNumber" = EXCLUDED."serialNumber",
           "lastSeenAt" = EXCLUDED."lastSeenAt",
           "updatedAt" = EXCLUDED."updatedAt"
         WHERE NOT EXCLUDED."asnOnly" OR old."asnOnly"
@@ -289,7 +296,34 @@ export async function syncWmsInventoryViaRelay(options: {
   });
 }
 
+// Probe the two expression indexes in one round trip. Keep all units at
+// the longest complete serial, even if a filter will hide one of them.
+export async function inventorySerialRows(keys: string[]) {
+  if (!keys.length) return [];
+  return prisma.$queryRaw<{ lpn: string; key: string }[]>`
+    SELECT "lpn", upper(regexp_replace("serialNumber", '[[:space:]-]', '', 'g')) AS key
+    FROM "WmsInventoryItem"
+    WHERE "serialNumber" <> '' AND upper(regexp_replace("serialNumber", '[[:space:]-]', '', 'g')) IN (${Prisma.join(keys)})
+    UNION ALL
+    SELECT "lpn", upper(regexp_replace("asn"->>'serialNumber', '[[:space:]-]', '', 'g')) AS key
+    FROM "WmsInventoryItem"
+    WHERE "asn" IS NOT NULL AND upper(regexp_replace("asn"->>'serialNumber', '[[:space:]-]', '', 'g')) IN (${Prisma.join(keys)})`;
+}
+
+async function inventorySerialMatch(search: string) {
+  const keys = serialSearchKeys(search);
+  if (!keys.length || keys[0].length < 6) return null;
+  const matches = await inventorySerialRows(keys);
+  const best = keys.find(k => matches.some(m => m.key === k));
+  if (!best) return null;
+  return {
+    lpns: [...new Set(matches.filter(m => m.key === best).map(m => m.lpn))],
+    suffix: keys[0].slice(best.length),
+  };
+}
+
 export async function queryWmsInventory(params: {
+  exactLpn?: string;
   search?: string;
   status?: string;
   vendor?: string;
@@ -327,21 +361,33 @@ export async function queryWmsInventory(params: {
   if (vendorFilter && vendorFilter !== "ALL") {
     where.vendor = vendorFilter;
   }
-  if (search) {
+  let ignoredSerialSuffix: string | undefined;
+  const key = normalized(search);
+  const identifier = shippingIdentifier(key);
+  if (params.exactLpn) {
+    where.lpn = params.exactLpn;
+  } else if (identifier === "LPN") {
+    where.lpn = key.startsWith("00") ? [key.slice(0, 2), key.slice(2, 6), key.slice(6)].join("-") : key;
+  } else if (search) {
     // MSN is a manifest identifier. Match whole order/SKU pairs, never
     // assign a shared stop number to an arbitrary physical unit.
-    const lines = search.length >= 4 ? await prisma.routeManifestItem.findMany({
-      where: { msnNumber: { equals: search, mode: "insensitive" }, isServiceOrAccessory: false },
-      select: { customerOrderNumber: true, sku: true, description: true }, distinct: ["customerOrderNumber", "sku", "description"], take: 100,
-    }) : [];
+    const [serial, lines] = await Promise.all([
+      inventorySerialMatch(search),
+      search.length >= 4 ? prisma.routeManifestItem.findMany({
+        where: { msnNumber: { equals: identifier === "MSN" ? key : search, mode: "insensitive" }, isServiceOrAccessory: false },
+        select: { customerOrderNumber: true, sku: true, description: true }, distinct: ["customerOrderNumber", "sku", "description"], take: 100,
+      }) : [],
+    ]);
+    const manifestMatches = lines.filter(l => l.customerOrderNumber && l.sku).map(l => ({
+      orderNumber: { equals: l.customerOrderNumber, mode: "insensitive" as const },
+      sku: { in: [l.sku, l.description.trim().split(/\s+/)[0]].filter(Boolean), mode: "insensitive" as const },
+    }));
     where.OR = [
-      ...lines.filter(l => l.customerOrderNumber && l.sku).map(l => ({
-        orderNumber: { equals: l.customerOrderNumber, mode: "insensitive" as const },
-        sku: { in: [l.sku, l.description.trim().split(/\s+/)[0]].filter(Boolean), mode: "insensitive" as const },
-      })),
+      ...manifestMatches,
       ...["serialNumber", "sscc", "billOfLading", "equipment", "carrier", "shipper", "shipperName"].map(key => ({
         asn: { path: [key], string_contains: search, mode: "insensitive" as const },
       })),
+      { serialNumber: { contains: search, mode: "insensitive" } },
       { lpn: { contains: search, mode: "insensitive" } },
       { orderNumber: { contains: search, mode: "insensitive" } },
       { trackingNumber: { contains: search, mode: "insensitive" } },
@@ -350,6 +396,22 @@ export async function queryWmsInventory(params: {
       { description: { contains: search, mode: "insensitive" } },
       { customerName: { contains: search, mode: "insensitive" } },
     ];
+    if (identifier === "MSN") {
+      where.OR = [...manifestMatches, { trackingNumber: { equals: key, mode: "insensitive" } }];
+    } else if (serial) {
+      // An exact order, model or tracking number takes priority over
+      // removing a suffix. Preserve ordinary text search in that case.
+      const other = serial.suffix && (lines.length || await prisma.wmsInventoryItem.findFirst({
+        where: { OR: ["lpn", "orderNumber", "sku", "trackingNumber"].map(field => ({
+          [field]: { equals: search, mode: "insensitive" },
+        })) }, select: { lpn: true },
+      }));
+      if (!other) {
+        delete where.OR;
+        where.lpn = { in: serial.lpns };
+        ignoredSerialSuffix = serial.suffix || undefined;
+      }
+    }
   }
 
   const [total, statusGroups, vendorGroups, recentSyncRows] = await Promise.all([
@@ -415,6 +477,7 @@ export async function queryWmsInventory(params: {
   return {
     items: items.map((row) => ({
       lpn: row.lpn,
+      serialNumber: row.serialNumber, ignoredSerialSuffix,
       status: row.status,
       orderNumber: row.orderNumber,
       trackingNumber: row.trackingNumber,

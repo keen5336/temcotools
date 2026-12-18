@@ -1,4 +1,5 @@
 "use client";
+import type { ScanTarget } from "@/lib/scan-match";
 
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
@@ -24,7 +25,7 @@ interface ScanResult { matched: boolean; alreadyScanned: boolean; item: PickWave
 
 const AUTO_PRINT_STORAGE = "pick-wave.autoPrint";
 
-export default function PickWaveWorkspaceClient({ initialWave, locations }: { initialWave: PickWaveDetail; locations: string[] }) {
+export default function PickWaveWorkspaceClient({ initialWave, locations, targets }: { targets: ScanTarget[]; initialWave: PickWaveDetail; locations: string[] }) {
   const { mobile } = useExperience();
   const [wave, setWave] = useState(initialWave);
   const labels = useLabelConfiguration("pick_wave");
@@ -58,16 +59,17 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
     ? wave.routeMappings.find((mapping) => mapping.routeNumber.toLowerCase() === selectedItem.routeNumber?.toLowerCase())?.stagingLocation ?? null
     : null;
 
-  async function handleScan(value: string) {
-    if (!value || busy || wave.archivedAt) return;
+  async function handleScan(value: string, _source: string, itemId?: string) {
+    if (!value || wave.archivedAt) return;
     setBusy(true); setMessage(null);
     try {
       const response = await fetch(`/api/pick-waves/${encodeURIComponent(wave.id)}/scan`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scannedValue: value }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scannedValue: value, itemId }),
       });
       const payload = await response.json() as { ok: true; result: ScanResult } | { ok: false; error: string };
       if (!response.ok || !payload.ok) throw new Error("error" in payload ? payload.error : "Scan failed.");
       const result = payload.result;
+      if (result.item) result.item.serialNumber ??= targets.find(t => t.id === result.item?.id)?.serial ?? null;
       setLastResult(result);
       setWave((current) => ({
         ...current,
@@ -174,7 +176,8 @@ export default function PickWaveWorkspaceClient({ initialWave, locations }: { in
         <p>{scannedCount} of {wave.items.length} picked · {wave.items.length - scannedCount} left</p>
         <progress className="progress progress-success" value={scannedCount} max={wave.items.length || 1}/>
       </div>
-      <ScannerCapture title={wave.name} description="Scan an LPN, serial, tracking, order or part number."
+      <ScannerCapture title={wave.name} targets={targets} action="Pick" manualPlaceholder="LPN, serial, MSN or order"
+        description="Use an LPN, serial, MSN, tracking number, order or SKU."
         startLabel="Scan items" onScan={handleScan} autoActivate={scannedCount < wave.items.length}
         enabled={!wave.archivedAt} disabledReason="This wave is archived."
         count={scannedCount} countLabel={"of " + wave.items.length} controls={autoPrintControl}

@@ -127,7 +127,7 @@ export function matchManifestItemsToInventory(
           contact: cleanOptional(m.clientName),
           orderNumber: cleanOptional(m.customerOrderNumber),
           lpn: cleanOptional(inv.lpn),
-          serialNumber: null,
+          serialNumber: cleanOptional(inv.serialNumber ?? ""),
           trackingNumber: cleanOptional(inv.trackingNumber) ?? cleanOptional(m.dwoNumber),
           partNumber: cleanOptional(inv.sku) ?? cleanOptional(m.sku),
           description: cleanOptional(inv.description) ?? cleanOptional(m.description),

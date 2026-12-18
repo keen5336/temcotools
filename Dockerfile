@@ -34,6 +34,7 @@ CMD ["node", "node_modules/prisma/build/index.js", "migrate", "deploy"]
 
 # Production image, copy all the files and run next
 FROM base AS runner
+RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
 WORKDIR /app
 
 ARG VCS_REF=unknown

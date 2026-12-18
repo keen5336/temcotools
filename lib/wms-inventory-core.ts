@@ -13,6 +13,7 @@ export type WmsInventoryRecord = {
   status: string;
   orderNumber: string;
   trackingNumber: string;
+  serialNumber?: string;
   vendor: string;
   receivedDate: string;
   sku: string;
@@ -40,8 +41,15 @@ function cleanCell(raw: unknown): string {
   return String(raw).replace(/\s+/g, " ").trim();
 }
 
+function reportSerial(raw: unknown): string {
+  const serial = cleanCell(raw);
+  // WMS exports these placeholders on hundreds of unrelated units.
+  return /^(?:NON?SERIAL|NA|NONE|NULL)$/i.test(serial.replace(/[\s/-]/g, "")) ? "" : serial;
+}
+
 const COLUMN_ALIASES = {
   lpn: ["lpn"],
+  serialNumber: ["serialnumber", "serialno", "serial", "sn"],
   status: ["status"],
   orderNumber: ["ordernumber", "orderno", "order"],
   trackingNumber: ["trackingnumber", "trackingno", "tracking"],
@@ -67,6 +75,7 @@ function resolveColumns(sampleRow: Record<string, unknown>) {
   };
   const cols = {
     lpn: pick(COLUMN_ALIASES.lpn),
+    serialNumber: pick(COLUMN_ALIASES.serialNumber),
     status: pick(COLUMN_ALIASES.status),
     orderNumber: pick(COLUMN_ALIASES.orderNumber),
     trackingNumber: pick(COLUMN_ALIASES.trackingNumber),
@@ -101,6 +110,7 @@ export function parseWmsInventoryRows(rows: Record<string, unknown>[]): ParsedWm
     }
     const next: WmsInventoryRecord = {
       lpn,
+      serialNumber: cols.serialNumber ? reportSerial(row[cols.serialNumber]) : "",
       status: cleanCell(row[cols.status!]),
       orderNumber: cols.orderNumber ? cleanCell(row[cols.orderNumber]) : "",
       trackingNumber: cols.trackingNumber ? cleanCell(row[cols.trackingNumber]) : "",
@@ -118,6 +128,7 @@ export function parseWmsInventoryRows(rows: Record<string, unknown>[]): ParsedWm
       // blank Received Date and one with the date populated), preferring non-empty values.
       byLpn.set(lpn, {
         lpn,
+        serialNumber: next.serialNumber || existing.serialNumber || "",
         status: next.status || existing.status,
         orderNumber: next.orderNumber || existing.orderNumber,
         trackingNumber: next.trackingNumber || existing.trackingNumber,
@@ -159,12 +170,27 @@ export function parseWmsInventoryWorkbook(buffer: Buffer | ArrayBuffer | Uint8Ar
   if (!sheetName) {
     throw new WmsInventoryValidationError("The WMS LPN report spreadsheet has no worksheets.");
   }
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[sheetName], { defval: "" });
+  const sheet = workbook.Sheets[sheetName];
+  // Keep leading zeros on numeric serial cells with an Excel format mask.
+  const range = XLSX.utils.decode_range(sheet["!ref"] || "A1");
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const header = sheet[XLSX.utils.encode_cell({ r: range.s.r, c })];
+    if (!COLUMN_ALIASES.serialNumber.some(name => name === normHeader(header?.v))) continue;
+    for (let r = range.s.r + 1; r <= range.e.r; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      if (cell?.t === "n" && /^0[0-9]+$/.test(cell.w)) {
+        cell.t = "s";
+        cell.v = cell.w;
+      }
+    }
+  }
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
   return parseWmsInventoryRows(rows);
 }
 
 export function inventoryRecordsEqual(a: WmsInventoryRecord, b: WmsInventoryRecord): boolean {
   return (
+    (a.serialNumber ?? "") === (b.serialNumber ?? "") &&
     a.status === b.status &&
     a.orderNumber === b.orderNumber &&
     a.trackingNumber === b.trackingNumber &&

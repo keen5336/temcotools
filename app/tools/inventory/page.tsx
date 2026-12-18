@@ -14,7 +14,8 @@ export default async function InventoryManagerPage() {
       <main className="max-w-[1500px] mx-auto px-4 py-8">
         <DesktopOnly><h1 className="text-2xl font-semibold mb-1">Inventory Manager</h1>
         <p className="text-base-content/70 mb-6">
-          Running WMS LPN inventory list and status pulled directly from WMS Custom Reports.
+          WMS inventory and incoming shipments, matched by LPN.
+          {process.env.TEMCO_DEV_MODE === "copy" && <a href="/configuration#relays" className="link ml-2">Connect Temco Dev</a>}
         </p></DesktopOnly>
         <WmsInventoryClient initialBoard={initialBoard} />
       </main>

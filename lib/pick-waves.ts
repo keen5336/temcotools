@@ -193,7 +193,7 @@ export async function getPickWave(id: string) {
   return prisma.pickWave.findUnique({
     where: { id },
     select: {
-      id: true, name: true, sourceFilename: true, createdAt: true, updatedAt: true, archivedAt: true,
+      id: true, name: true, manifestSnapshotId: true, sourceFilename: true, createdAt: true, updatedAt: true, archivedAt: true,
       createdByUser: { select: { displayName: true } },
       routeMappings: { orderBy: { routeNumber: "asc" }, select: { routeNumber: true, stagingLocation: true } },
       _count: { select: { scans: true } },
@@ -277,7 +277,7 @@ export async function replacePickWaveRoutes(id: string, inputs: PickWaveRouteInp
   return routeMappings;
 }
 
-export async function scanPickWave(options: { id: string; scannedValue: string; userId: string }) {
+export async function scanPickWave(options: { id: string; itemId?: string; scannedValue: string; userId: string }) {
   const scannedValue = options.scannedValue.trim();
   if (!scannedValue) throw new PickWaveValidationError("Scan a barcode value first.");
   if (scannedValue.length > 500) throw new PickWaveValidationError("The scanned value is too long.");
@@ -289,12 +289,17 @@ export async function scanPickWave(options: { id: string; scannedValue: string; 
 
     const identifierWhere: Prisma.PickWaveItemWhereInput = {
       pickWaveId: options.id,
+      ...(options.itemId ? { id: options.itemId } : {}),
       OR: ["lpn", "serialNumber", "trackingNumber", "orderNumber", "partNumber"].map((field) => ({
         [field]: { equals: scannedValue, mode: "insensitive" },
       })),
     };
     const candidates = await tx.pickWaveItem.findMany({ where: identifierWhere, orderBy: { rowNumber: "asc" } });
-    const item = candidates.find((candidate) => !candidate.scannedAt) ?? candidates[0] ?? null;
+    if (options.itemId && !candidates.length) throw new PickWaveValidationError("This item changed. Reload the pick wave.");
+    const exact = candidates.filter(c => c.lpn?.toUpperCase() === scannedValue.toUpperCase());
+    const matches = exact.length ? exact : candidates;
+    if (matches.length > 1) throw new PickWaveValidationError("Multiple units match. Choose a unit or scan its LPN.");
+    const item = matches[0] ?? null;
     const alreadyScanned = Boolean(item?.scannedAt);
     if (item && !alreadyScanned) {
       await tx.pickWaveItem.update({ where: { id: item.id }, data: { scannedAt: new Date() } });

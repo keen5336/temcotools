@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { normalized } from "@/lib/scan-match";
+import type { InventoryScan } from "@/lib/inventory-scan";
+import ScannerCapture from "@/components/scanner/ScannerCapture";
 import { useReverseLabels } from "./ReverseLabels";
 import { useExperience } from "@/components/ExperienceProvider";
 import type { WmsInventoryBoard, WmsInventorySyncSummary } from "@/lib/wms-inventory";
@@ -25,6 +28,43 @@ function formatDateTime(iso: string) {
   }
 }
 
+function SerialDetails({ row }: { row: WmsInventoryBoard["items"][number] }) {
+  const report = row.serialNumber;
+  const asn = row.asn?.serialNumber;
+  if (!report && !asn) return null;
+  const conflict = report && asn && normalized(report) !== normalized(asn);
+  return <div className="text-sm">
+    <div className="font-mono">S/N {report || asn}</div>
+    {conflict && <div className="font-semibold">Check serial · ASN shows {asn}</div>}
+    {row.ignoredSerialSuffix && <div className="font-semibold">Check label · ignored suffix {row.ignoredSerialSuffix}</div>}
+  </div>;
+}
+
+function AsnDetails({ row }: { row: WmsInventoryBoard["items"][number] }) {
+  const a = row.asn;
+  if (!a) return null;
+  const conflict = (a.orderNumber && row.orderNumber && a.orderNumber.toUpperCase() !== row.orderNumber.toUpperCase()) ||
+    (a.sku && row.sku && a.sku.toUpperCase() !== row.sku.toUpperCase());
+  return <details className="text-xs mt-1 whitespace-normal min-w-44">
+    <summary className="cursor-pointer text-primary">
+      {row.asnOpen ? a.received ? "ASN · Received" : "ASN · Awaiting receipt" : "Past ASN"}
+      {row.asnOpen && !a.received && a.eta && " · ETA " + a.eta}
+      {conflict && <span className="text-error"> · Check order / SKU</span>}
+    </summary>
+    <div className="space-y-1 py-2">
+      <p>Shipment {a.shipmentImportUid} · {a.shipmentStatus}</p>
+      <p>{[a.shipperName || a.shipper, a.carrier, a.equipment, a.liveDrop].filter(Boolean).join(" · ")}</p>
+      {a.billOfLading && <p>BOL {a.billOfLading}</p>}
+      {a.sscc && <p>SSCC {a.sscc}</p>}
+      <p>Truck ETA {a.eta || "unknown"}</p>
+      <p>WMS appointment {a.appointmentDate || "unknown"}</p>
+      <p>{a.status} {a.scanDate} {a.scanTime?.slice(0, 8)}</p>
+      {conflict && <p>ASN order {a.orderNumber} · SKU {a.sku}</p>}
+      {row.asnLastSeenAt && <p>Last seen in receiving {formatDateTime(row.asnLastSeenAt)}</p>}
+    </div>
+  </details>;
+}
+
 export default function WmsInventoryClient({ initialBoard }: { initialBoard: WmsInventoryBoard }) {
   const { mobile } = useExperience();
   return mobile ? <InventoryLookup initialBoard={initialBoard}/> : <DesktopInventory initialBoard={initialBoard}/>;
@@ -36,10 +76,12 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [vendorFilter, setVendorFilter] = useState("ALL");
+  const [asnFilter, setAsnFilter] = useState("all");
   const [pendingOnly, setPendingOnly] = useState(false);
   const [hideDelivered, setHideDelivered] = useState(true);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncSeconds, setSyncSeconds] = useState(0);
   const [wmsConnection, setWmsConnection] = useState<RelayConnection | null>(null);
@@ -101,6 +143,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
           search,
           status: statusFilter,
           vendor: vendorFilter,
+          asn: asnFilter,
           pendingOnly: String(pendingOnly),
           hideDelivered: hideDelivered ? "true" : "false",
           page: String(targetPage),
@@ -116,7 +159,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
         setLoading(false);
       }
     },
-    [hideDelivered, pendingOnly, page, search, statusFilter, vendorFilter],
+    [asnFilter, hideDelivered, pendingOnly, page, search, statusFilter, vendorFilter],
   );
 
   useEffect(() => {
@@ -129,6 +172,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
 
   const reverse = useReverseLabels(() => void fetchBoard());
 
+  const asn = board.latestSync?.asnSummary;
   const handleUpdateFromWms = async () => {
     if (syncing || !wmsConnection) return;
     setSyncSeconds(0);
@@ -163,6 +207,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
     setError("");
     setMessage("");
     try {
+      setUploading(true);
       const form = new FormData();
       form.append("file", file);
       const res = await fetch("/api/wms-inventory/upload", { method: "POST", body: form });
@@ -178,6 +223,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
       setError(err instanceof Error ? err.message : "Failed to upload LPN report.");
     } finally {
       setSyncing(false);
+      setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
@@ -209,9 +255,13 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
               </p>
             ) : (
               <p className="text-xs text-base-content/70">
-                Connect WMS and click Update Inventory to pull the latest LPN report.
+                Connect WMS to sync the LPN report and incoming shipments.
               </p>
             )}
+            {asn && <p className="text-sm">
+              {asn.shipments} open shipments · {asn.lpns} ASN units · {asn.lpns - asn.received} awaiting receipt · {asn.overlapping} also in the report · {asn.withSerial} with serials
+            </p>}
+            {board.latestSync && !asn && <p className="text-xs">Report only · Receiving data was not refreshed.</p>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -224,7 +274,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
               {syncing ? (
                 <>
                   <span className="loading loading-spinner loading-xs" />
-                  Updating from WMS… ({syncSeconds}s)
+                  {uploading ? "Importing report" : "Syncing LPN report and ASNs"}… ({syncSeconds}s)
                 </>
               ) : (
                 "Update Inventory"
@@ -267,7 +317,7 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
       {/* Summary stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="stat bg-base-100 rounded-box border border-base-300 py-3 px-4">
-          <div className="stat-title text-xs">Active (Non-Delivered)</div>
+          <div className="stat-title text-xs">Active incl. inbound</div>
           <div className="stat-value text-2xl">{board.activeCount.toLocaleString()}</div>
         </div>
         <div className="stat bg-base-100 rounded-box border border-base-300 py-3 px-4">
@@ -293,12 +343,23 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
               <input
                 type="text"
                 className="input input-bordered input-sm w-full"
-                placeholder="LPN, Order #, Tracking #, SKU, Vendor, Description…"
+                placeholder="LPN, serial, order, SKU, BOL, tracking…"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
               />
             </label>
 
+            <label className="form-control">
+              <span className="label-text text-xs mb-1">Receiving</span>
+              <select className="select select-bordered select-sm" value={asnFilter}
+                onChange={e => { setAsnFilter(e.target.value); setPage(1); }}>
+                <option value="all">Current inventory</option>
+                <option value="open">All open ASNs</option>
+                <option value="pending">Awaiting receipt</option>
+                <option value="received">Received on open ASNs</option>
+                <option value="history">Past ASNs</option>
+              </select>
+            </label>
             <label className="form-control w-48">
               <span className="label-text text-xs mb-1">Status</span>
               <select
@@ -389,6 +450,8 @@ function DesktopInventory({ initialBoard }: { initialBoard: WmsInventoryBoard })
                     <td>{reverse.checkbox([row], "Select " + row.lpn)}</td>
                     <td className="whitespace-nowrap">
                       <strong className="font-mono">{row.lpn}</strong>
+                      <SerialDetails row={row}/>
+                      <AsnDetails row={row}/>
                       {reverse.note(row)}
                       {row.supplement && <div className={row.supplement.conflict ? "text-error" : "text-base-content/70"}>
                         {row.supplement.source} · {row.supplement.pending ? "Awaiting report" : row.supplement.conflict
@@ -475,21 +538,39 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const field = useRef<HTMLInputElement>(null);
-  async function search(page: number) {
-    if (!input.trim() || loading) return;
+  async function search(page: number, value = input) {
+    if (!value.trim()) return;
     setLoading(true);
     setError("");
     setResults(null);
     try {
-      const params = new URLSearchParams({ search: input.trim(), hideDelivered: "false", page: String(page), pageSize: "20" });
+      const params = new URLSearchParams({ search: value.trim(), hideDelivered: "false", page: String(page), pageSize: "20" });
       const res = await fetch("/api/wms-inventory?" + params, { cache: "no-store" });
       const data = await res.json();
       if (!res.ok || !data.ok || !data.board) throw new Error(data.error || "Lookup failed.");
       setResults(data.board);
-      field.current?.select();
+      if (field.current === document.activeElement) field.current?.select();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to search inventory.");
     } finally { setLoading(false); }
+  }
+  async function lookupLabel(values: string[], signal: AbortSignal) {
+    setResults(null);
+    setInput("");
+    setError("");
+    if (!values.length) return [];
+    const response = await fetch("/api/wms-inventory/scan", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values }), signal, cache: "no-store",
+    });
+    const data: InventoryScan & { error?: string } = await response.json();
+    if (!response.ok || !Array.isArray(data.choices)) throw Error(data.error || "Inventory lookup failed.");
+    if (data.choices.length === 1 && !signal.aborted) {
+      if (!data.board || data.board.items.length !== 1) throw Error("Inventory changed. Read the label again.");
+      setInput(data.choices[0].value);
+      setResults(data.board);
+    }
+    return data.choices;
   }
   const reverse = useReverseLabels(() => { if (results) void search(results.page); });
   const sync = (results ?? initialBoard).latestSync;
@@ -497,10 +578,20 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
     <div><h1 className="text-2xl font-bold">Inventory Lookup</h1>
       <p className="text-sm text-base-content/70">{sync ? "Last synced " + formatDateTime(sync.createdAt) : "No inventory sync yet"}</p></div>
     <form onSubmit={e => { e.preventDefault(); void search(1); }} className="flex gap-2">
-      <input className="input min-w-0 flex-1" type="search" aria-label="LPN, order or SKU" placeholder="LPN, order or SKU"
+      <input className="input min-w-0 flex-1" type="search" aria-label="LPN, serial, order or SKU" placeholder="LPN, serial, order or SKU"
         ref={field} value={input} readOnly={loading} onChange={e => { setInput(e.target.value); setResults(null); setError(""); }}/>
       <button className="btn btn-primary" disabled={!input.trim() || loading}>{loading ? "Finding…" : "Find"}</button>
     </form>
+    <ScannerCapture lookupLabel={lookupLabel} title="Inventory lookup" startLabel="Scan a label" action="Find"
+      description="Scan an LPN or use the camera to read a serial number, MSN or order."
+      manualPlaceholder="LPN, serial, MSN or order" count={results?.total || 0} countLabel="results"
+      onScan={async value => { setInput(value); await search(1, value); }}
+      feedback={error ? { tone: "error", title: error } : results ? { tone: results.total ? "success" : "warning",
+        title: results.total === 1 ? "Item found" : results.total ? "Inventory matches" : "No match", value: results.total === 1 && input === results.items[0]?.lpn ? undefined : input } : null}
+      result={results?.items.map(row => <div key={row.lpn} className="border-b border-slate-600 py-2 break-words">
+        <strong>{row.lpn} · {row.status}</strong><p>{row.sku} · {row.orderNumber}</p>
+        <SerialDetails row={row}/><p>{row.description}</p>
+      </div>)} />
     {error && <p role="alert">{error}</p>}
     {reverse.dialog}
     {reverse.bar}
@@ -511,6 +602,8 @@ function InventoryLookup({ initialBoard }: { initialBoard: WmsInventoryBoard }) 
           <span className="badge badge-neutral">{row.status}</span></div>
         <p>{row.description}</p><p>Order {row.orderNumber || "—"} · SKU {row.sku || "—"}</p>
         <p>{[row.vendor, row.trackingNumber, row.receivedDate].filter(Boolean).join(" · ")}</p>
+        <SerialDetails row={row}/>
+        <AsnDetails row={row}/>
         {row.supplement && <p className="font-semibold">{row.supplement.conflict ? "Inventory conflict" : row.supplement.pending ? "Awaiting report" : "In report"}</p>}
         {reverse.note(row)}
         <div className="flex items-center justify-between gap-2 pt-2">

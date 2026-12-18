@@ -69,7 +69,7 @@ function RouteList({ route, href, board, stock, saved, gapsOnly }: {
                 {line.reportPending && <div className="fb-warning">Order Inquiry · Awaiting report</div>}
               </td>
               <td>{!item ? "Needs LPN" : !item.finalizedAt ? "Remaining" : <>
-                <strong>{item.finalizedMethod === "manual_ui" ? "Manual (UI)" : "Scanned"}</strong>
+                <strong>{item.finalizedMethod === "manual_ui" ? "Manual (UI)" : item.finalizedMethod === "camera" ? "Camera OCR" : "Scanned"}</strong>
                 <div className="tf-muted">{centralTime(item.finalizedAt)}</div>
               </>}</td>
             </tr>

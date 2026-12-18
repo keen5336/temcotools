@@ -212,7 +212,7 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
             </div>
 
             {!draft.closedAt ? (
-              <ScannerCapture
+              <ScannerCapture action="Add"
                 title={draft.name}
                 description="Scan continuously without focusing a text field. The keyboard stays hidden."
                 onScan={handleScan}
@@ -220,7 +220,7 @@ export default function ScanListsClient({ initialLists }: { initialLists: ScanLi
                 count={draft.scans.length}
                 countLabel="scans"
                 feedback={lastScan ? { tone: "success", title: "Captured", value: lastScan.value, detail: `Saved locally ${formatDate(lastScan.scannedAt)}` } : null}
-                result={lastScan ? <div><p className="text-xs uppercase tracking-[0.2em] text-slate-400 mb-2">Last Scan</p><p className="text-5xl sm:text-7xl font-black break-all">{lastScan.value}</p><div className="mt-5 max-h-48 overflow-auto"><table className="table table-sm text-slate-100"><tbody>{draft.scans.slice(0, 8).map((scan, index) => <tr key={scan.id}><td>{draft.scans.length - index}</td><td className="font-semibold break-all">{scan.value}</td></tr>)}</tbody></table></div></div> : undefined}
+                result={lastScan ? <div><p className="text-xs uppercase tracking-[0.2em] text-slate-400 mb-2">Last Scan</p><p className="text-6xl sm:text-8xl font-black break-all">{lastScan.value}</p><div className="mt-5 max-h-48 overflow-auto"><table className="table text-base text-slate-100"><tbody>{draft.scans.slice(0, 8).map((scan, index) => <tr key={scan.id}><td>{draft.scans.length - index}</td><td className="font-semibold break-all">{scan.value}</td></tr>)}</tbody></table></div></div> : undefined}
               />
             ) : null}
 

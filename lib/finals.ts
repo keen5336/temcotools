@@ -138,7 +138,7 @@ function mapItem(row: {
     vendor: row.vendor,
     inventoryStatus: row.inventoryStatus,
     finalizedAt: row.finalizedAt?.toISOString() ?? null,
-    finalizedMethod: row.finalizedMethod === "manual_ui" ? "manual_ui" : row.finalizedMethod === "scan" ? "scan" : null,
+    finalizedMethod: row.finalizedMethod === "manual_ui" ? "manual_ui" : row.finalizedMethod === "camera" ? "camera" : row.finalizedMethod === "scan" ? "scan" : null,
     finalizedBy: row.finalizedByUser?.displayName ?? null,
     manualNote: row.manualNote,
     addedInAmendment: row.addedInAmendment,
@@ -709,14 +709,15 @@ export async function scanFinalsReport(options: {
   id: string;
   scannedValue: string;
   lane?: string;
-  source?: "scanner" | "manual";
+  itemId?: string;
+  source?: "scanner" | "manual" | "camera";
   userId: string;
 }) {
   const scannedValue = options.scannedValue.trim();
   if (!scannedValue) throw new FinalsError("Scan a barcode value first.", 400);
   const currentLane = options.lane?.trim() || null;
-  const finalizeMethod: FinalsMethod = options.source === "manual" ? "manual_ui" : "scan";
-  const logMethod = options.source === "manual" ? "manual_entry" : "scan";
+  const finalizeMethod: FinalsMethod = options.source === "manual" ? "manual_ui" : options.source === "camera" ? "camera" : "scan";
+  const logMethod = options.source === "manual" ? "manual_entry" : finalizeMethod;
 
   return prisma.$transaction(async (tx) => {
     const report = await tx.finalsReport.findUnique({
@@ -731,8 +732,13 @@ export async function scanFinalsReport(options: {
       include: { finalizedByUser: { select: { displayName: true } } },
     });
 
+    const selected = options.itemId ? rows.filter(row => row.id === options.itemId) : rows;
+    if ((options.itemId || options.source === "camera") &&
+        !selected.some(row => row.lpn.trim().toUpperCase() === scannedValue.toUpperCase())) {
+      throw new FinalsError("This unit changed. Reload the lane and try again.", 409);
+    }
     const match = matchFinalsScan({
-      items: rows,
+      items: selected,
       scannedValue,
       currentLane,
     });
@@ -756,7 +762,7 @@ export async function scanFinalsReport(options: {
           ? `Finalized ${match.item.lpn} in ${match.item.lane} (manual entry).`
           : `Finalized ${match.item.lpn} in ${match.item.lane}.`;
     } else if (match.outcome === "already_finalized") {
-      const how = match.item.finalizedMethod === "manual_ui" ? "Manual (UI)" : "Scanned";
+      const how = match.item.finalizedMethod === "manual_ui" ? "Manual (UI)" : match.item.finalizedMethod === "camera" ? "Camera OCR" : "Scanned";
       message = `${match.item.lpn} was already finalized (${how}).`;
     } else if (match.outcome === "wrong_lane") {
       message = `WRONG LANE — ${match.item.lpn} belongs in ${match.item.lane} (${match.item.routeCode}), not ${currentLane}.`;

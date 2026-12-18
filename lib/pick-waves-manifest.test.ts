@@ -108,7 +108,7 @@ test("matchManifestItemsToInventory handles exact SKU, model prefix, MO Replacem
     { lpn: "C1203588836", status: "Placing", orderNumber: "WN79676524", trackingNumber: "TRK-A", vendor: "STH", receivedDate: "2026-12-08", sku: "1000014437", description: "Cabinet" },
     { lpn: "DNL002725256", status: "Pick Wait", orderNumber: "WK46109551", trackingNumber: "TRK-B", vendor: "STH", receivedDate: "2026-12-08", sku: "1012460550", description: "Flooring" },
     { lpn: "00-000M-OLD", status: "Delivered", orderNumber: "WN78367418", trackingNumber: "TRK-OLD", vendor: "THD", receivedDate: "2026-12-01", sku: "ELTE7300AW", description: "Old Washer" },
-    { lpn: "00-000M-NEW", status: "Pick Wait", orderNumber: "WN78367418", trackingNumber: "TRK-NEW", vendor: "THD", receivedDate: "2026-12-08", sku: "ELTE7300AW", description: "New Washer" },
+    { lpn: "00-000M-NEW", serialNumber: "SN000012", status: "Pick Wait", orderNumber: "WN78367418", trackingNumber: "TRK-NEW", vendor: "THD", receivedDate: "2026-12-08", sku: "ELTE7300AW", description: "New Washer" },
     { lpn: "00-000G-PED1", status: "Placing", orderNumber: "H2808-393309", trackingNumber: "TRK-P", vendor: "THD", receivedDate: "2026-12-08", sku: "WDP6W", description: "Pedestal" },
     { lpn: "00-000G-PED2", status: "Placing", orderNumber: "H2808-393309", trackingNumber: "TRK-P", vendor: "THD", receivedDate: "2026-12-08", sku: "WDP6W", description: "Pedestal" },
   ];
@@ -121,6 +121,7 @@ test("matchManifestItemsToInventory handles exact SKU, model prefix, MO Replacem
   assert.equal(result.items.length, 7); // 2 cabinets + 1 flooring + 1 replacement + 2 pedestals + 1 unmatched
 
   const replacement = result.items.find((i) => i.orderNumber === "WN78367418");
+  assert.equal(replacement?.serialNumber, "SN000012");
   assert.equal(replacement?.lpn, "00-000M-NEW");
 
   const pedestals = result.items.filter((i) => i.orderNumber === "H2808-393309").map((i) => i.lpn).sort();

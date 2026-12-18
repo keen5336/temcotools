@@ -3,6 +3,7 @@ import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { THEMES } from "@/lib/themes";
 import { getSession } from "@/lib/auth";
+import { debugEnabled } from "@/lib/ocr-debug";
 import ExperienceProvider from "@/components/ExperienceProvider";
 import FavoritesProvider from "@/components/tools/FavoritesProvider";
 
@@ -37,7 +38,7 @@ export default async function RootLayout({
   const mode = process.env.TEMCO_DEV_MODE;
   const userId = session.isActive && session.userId ? session.userId : null;
   return (
-    <html lang="en" data-theme="light" suppressHydrationWarning>
+    <html lang="en" data-ocr-debug={debugEnabled() ? "true" : undefined} data-theme="light" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         {(mode === "copy" || mode === "live") && <script dangerouslySetInnerHTML={{ __html: environmentGuard(mode) }} />}

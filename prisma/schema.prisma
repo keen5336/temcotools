@@ -647,6 +647,8 @@ model RouteManifestItem {
 }
 
 model WmsInventoryItem {
+  // Last nonblank LPN report serial for this order and SKU, independent of ASN evidence.
+  serialNumber   String   @default("")
   // Retain receiving evidence after a shipment closes or the report catches up.
   asn            Json?
   asnOnly        Boolean  @default(false)

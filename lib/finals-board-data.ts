@@ -32,7 +32,7 @@ export async function getFinalsBoard(id: string) {
   ]);
   const routes = finalsBoardRoutes(report.manifestSnapshot.items, report.items.map(item => ({
     ...item, finalizedAt: item.finalizedAt?.toISOString() ?? null,
-    finalizedMethod: item.finalizedMethod === "manual_ui" ? "manual_ui" : item.finalizedMethod === "scan" ? "scan" : null,
+    finalizedMethod: item.finalizedMethod === "manual_ui" ? "manual_ui" : item.finalizedMethod === "camera" ? "camera" : item.finalizedMethod === "scan" ? "scan" : null,
   })), inventory);
   return {
     id: report.id, title: report.title, dispatchDate: report.dispatchDate, archived: !!report.archivedAt,

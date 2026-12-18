@@ -35,7 +35,7 @@ export function useFinalsInventory() {
     }
   }
 
-  const notice = syncing ? <p role="status" className="tf-notice">Downloading the LPN report. Keep WMS open for a few minutes.</p>
+  const notice = syncing ? <p role="status" className="tf-notice">Downloading the LPN report and open ASNs. Keep WMS open for a few minutes.</p>
     : error ? <p role="alert" className="tf-notice tf-error">{error}</p>
     : message ? <p role="status" className="tf-notice tf-good">{message}</p> : null;
 

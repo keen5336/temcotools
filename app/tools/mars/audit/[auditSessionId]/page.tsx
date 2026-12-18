@@ -1,3 +1,4 @@
+import { marsScanTargets } from "@/lib/scan-targets";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DesktopOnly } from "@/components/ExperienceProvider";
@@ -65,7 +66,7 @@ export default async function MarsAuditDetailPage({
           />
         </div></DesktopOnly>
 
-        <MarsAuditWorkspaceClient initialData={audit} />
+        <MarsAuditWorkspaceClient targets={await marsScanTargets()} initialData={audit} />
       </main>
     </div>
   );

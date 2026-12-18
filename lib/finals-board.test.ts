@@ -73,7 +73,7 @@ test("PostgreSQL Final preview, scan, inventory refresh, amendment and archive r
   const dispatchDate = "2026-12-14", userId = "fixture-final";
   try {
     await prisma.user.create({ data: { id: userId, username: userId, displayName: "Fixture", pinHash: "synthetic-unused" } });
-    const first = { ...line, stopType: "Delivery", serviceType: "Delivery", address: "", itemKey: "one", rowIndex: 1 };
+    const first = { ...line, msnNumber: "AG12345", stopType: "Delivery", serviceType: "Delivery", address: "", itemKey: "one", rowIndex: 1 };
     const snapshot = { manifestDate: dispatchDate, revision: 1, createdByUserId: userId, contentHash: "fixture",
       routeCount: 1, stopCount: 1, itemCount: 1, physicalCount: 1, serviceCount: 0, routesJson: [{ routeCode: "SH02", driverName: "Alex", totalDistance: "45" }] };
     const sync = { source: "fixture", filename: "test.xlsx", syncedByUserId: userId, totalRows: 1, uniqueLpns: 1,
@@ -92,11 +92,24 @@ test("PostgreSQL Final preview, scan, inventory refresh, amendment and archive r
     const id = report.id;
     assert.equal((await previewFinalsReport(dispatchDate)).existing?.id, id);
     assert.equal((await getFinalsBoard(id))?.routes[0].remaining, 1);
-    await scanFinalsReport({ id, userId, lane: report.items[0].lane, scannedValue: inv.lpn });
+    const { withScanAliases } = await import("./scan-targets");
+    const { findScanChoices } = await import("./scan-match");
+    await prisma.wmsInventoryItem.update({ where: { lpn: inv.lpn }, data: {
+      asnLastSeenAt: new Date(), asn: { orderNumber: inv.orderNumber, sku: inv.sku, serialNumber: "S12345" },
+    } });
+    const unit = report.items[0];
+    const targets = await withScanAliases([{ id: unit.id, kind: "LPN", value: inv.lpn,
+      order: unit.customerOrderNumber, sku: unit.sku }], report.manifestSnapshotId);
+    for (const input of ["AG12345", "S12345"]) assert.equal(findScanChoices(targets, [input])[0]?.id, unit.id);
+    const camera = { id, userId, lane: unit.lane, scannedValue: inv.lpn, source: "camera" as const, itemId: unit.id };
+    await assert.rejects(scanFinalsReport({ ...camera, itemId: "removed" }), /changed/);
+    await assert.rejects(scanFinalsReport({ ...camera, scannedValue: inv.orderNumber }), /changed/);
+    await scanFinalsReport(camera);
     await prisma.wmsInventoryItem.update({ where: { lpn: inv.lpn }, data: { status: "Loaded" } });
     await prisma.wmsInventorySync.create({ data: sync });
     const scanned = (await getFinalsBoard(id))!.routes[0];
     assert.equal(scanned.state, "Complete");
+    assert.equal(scanned.lines[0].item?.finalizedMethod, "camera");
     assert.equal(scanned.lines[0].status, "Loaded");
     assert.equal(scanned.lines[0].item?.inventoryStatus, "Staged");
     assert.equal((await amendFinalsReport({ id, userId })).changed, false);

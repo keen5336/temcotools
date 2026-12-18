@@ -1,4 +1,5 @@
 "use client";
+import type { ScanTarget } from "@/lib/scan-match";
 
 import { useMemo, useState, useTransition } from "react";
 import type { MarsAuditDetail, MarsSavedAuditReport } from "@/lib/mars/audit";
@@ -6,10 +7,11 @@ import { useExperience } from "@/components/ExperienceProvider";
 import ScannerCapture, { type ScannerCaptureSource, type ScannerFeedback } from "@/components/scanner/ScannerCapture";
 
 interface MarsAuditWorkspaceClientProps {
+  targets: ScanTarget[];
   initialData: MarsAuditDetail;
 }
 
-export default function MarsAuditWorkspaceClient({
+export default function MarsAuditWorkspaceClient({ targets,
   initialData,
 }: MarsAuditWorkspaceClientProps) {
   const { mobile } = useExperience();
@@ -146,7 +148,7 @@ export default function MarsAuditWorkspaceClient({
           </div>
 
           </>}
-          {mobile ? <ScannerCapture
+          {mobile ? <ScannerCapture targets={targets} action="Record" manualPlaceholder="Request, serial or order"
             title="Amend Audit Scans"
             description="Add scanner or manual entries without reloading this audit workspace."
             onScan={handleAddScan}

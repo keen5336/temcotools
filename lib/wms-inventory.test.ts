@@ -31,6 +31,7 @@ test("parseWmsInventoryRows extracts the tracked columns including Deliver to an
   assert.equal(parsed.items.length, 1);
   assert.deepEqual(parsed.items[0], {
     lpn: "DTR018371428",
+    serialNumber: "",
     status: "Placing",
     orderNumber: "WK47007903",
     trackingNumber: "WK47007903-39972108",
@@ -94,4 +95,24 @@ test("parseWmsInventoryWorkbook reads an XLSX buffer and detects field equality"
   assert.equal(parsed.items[0].receivedDate, "2026-12-09");
   assert.equal(inventoryRecordsEqual(parsed.items[0], { ...parsed.items[0] }), true);
   assert.equal(inventoryRecordsEqual(parsed.items[0], { ...parsed.items[0], status: "Loading" }), false);
+});
+
+test("report serials retain leading zeros and survive blank duplicate rows", () => {
+  const ws = XLSX.utils.json_to_sheet([
+    { LPN: "ONE", Status: "Placing", "Serial Number": 1234 },
+    { LPN: "ONE", Status: "Placing", "Serial Number": "" },
+    { LPN: "TWO", Status: "Placing", "Serial Number": " TD255705 " },
+  ]);
+  ws.C2.z = "00000000";
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Report");
+  const { items } = parseWmsInventoryWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+  assert.deepEqual(items.map(r => r.serialNumber), ["00001234", "TD255705"]);
+  assert.equal(inventoryRecordsEqual(items[1], { ...items[1], serialNumber: "TD255705G" }), false);
+});
+
+test("WMS missing-serial placeholders do not become searchable serials", () => {
+  const rows = ["NOSERIAL", "NO SERIAL", "NON-SERIAL", "NA", "N/A", "NOSERIAL0123"].map((serial, i) =>
+    ({ LPN: "TEST" + i, Status: "Placing", "S/N": serial }));
+  assert.deepEqual(parseWmsInventoryRows(rows).items.map(r => r.serialNumber), ["", "", "", "", "", "NOSERIAL0123"]);
 });

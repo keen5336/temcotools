@@ -1,4 +1,5 @@
 "use client";
+import type { ScanTarget } from "@/lib/scan-match";
 
 import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
@@ -37,10 +38,11 @@ function formatDateTime(value: string | null) {
 }
 
 export default function FinalsLaneClient({
-  initialReport,
+  initialReport, targets,
   lane,
 }: {
   initialReport: FinalsReportDetail;
+  targets: ScanTarget[];
   lane: string;
 }) {
   const { mobile } = useExperience();
@@ -93,13 +95,13 @@ export default function FinalsLaneClient({
     );
   }, [filter, remainingItems, finalizedItems, laneItems, search]);
 
-  async function handleScan(scannedValue: string, source: ScannerCaptureSource) {
+  async function handleScan(scannedValue: string, source: ScannerCaptureSource, itemId?: string) {
     if (!scannedValue || archivedAt) return;
     setBanner(null);
     const res = await fetch(`/api/finals/${encodeURIComponent(initialReport.id)}/scan`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scannedValue, lane, source }),
+      body: JSON.stringify({ scannedValue, lane, source, itemId }),
     });
     const json = (await res.json()) as { ok?: boolean; error?: string; result?: ScanResponse };
     if (!res.ok || !json.ok || !json.result) {
@@ -314,7 +316,7 @@ export default function FinalsLaneClient({
 
       {/* Focus-Free ScannerCapture (Same Tool as Pick Waves) */}
       {mobile && <ScannerCapture
-        key={lane}
+        targets={targets} action="Check" key={lane}
         autoActivate={!!laneSummary && !laneSummary.completed}
         title={lane}
         description={`Scan LPN barcodes staged in ${lane}. Items belonging to another lane will trigger a Wrong Lane warning.`}
@@ -322,7 +324,7 @@ export default function FinalsLaneClient({
         enabled={!archivedAt && !!laneSummary}
         disabledReason="Restore this Final before scanning."
         startLabel="Enter Scanning Mode"
-        manualPlaceholder="Enter LPN, tracking, or order #"
+        manualPlaceholder="LPN, serial, MSN or order"
         count={finalizedCount}
         countLabel={`of ${totalCount}`}
         feedback={scanFeedback}
@@ -506,7 +508,9 @@ export default function FinalsLaneClient({
                   <div className="shrink-0 text-right space-y-1">
                     {item.finalizedMethod === "manual_ui" ? (
                       <span className="badge badge-sm badge-warning font-semibold">Manual (UI)</span>
-                    ) : item.finalizedMethod === "scan" ? (
+                    ) : item.finalizedMethod === "camera" ? (
+                          <span className="badge badge-sm badge-info">Camera OCR</span>
+                        ) : item.finalizedMethod === "scan" ? (
                       <span className="badge badge-sm badge-success font-semibold">Scanned</span>
                     ) : (
                       <span className="badge badge-sm badge-outline">Tap to Finalize</span>
@@ -583,7 +587,7 @@ export default function FinalsLaneClient({
                             selectedItem.finalizedMethod === "manual_ui" ? "badge-warning" : "badge-success"
                           }`}
                         >
-                          {selectedItem.finalizedMethod === "manual_ui" ? "Manual (UI)" : "Scanned"}
+                          {selectedItem.finalizedMethod === "manual_ui" ? "Manual (UI)" : selectedItem.finalizedMethod === "camera" ? "Camera OCR" : "Scanned"}
                         </span>
                         {selectedItem.finalizedBy || ""}
                       </div>

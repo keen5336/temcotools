@@ -9,6 +9,7 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    "public/label-reader/**",
     "out/**",
     "build/**",
     "next-env.d.ts",
