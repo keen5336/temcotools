@@ -2,7 +2,8 @@
 // original closures, decisions and confirmation buttons. Unknown drawers stay intact.
 export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   if (!window.HTMLDialogElement) return;
-  const dmp = config.relayId === "dmp";
+  const sth = config.relayId === "dmp-sth";
+  const dmp = sth || config.relayId === "dmp";
   const planner = config.relayId === "routeplanner";
   const drawer = ui.actions.firstElementChild;
   const toggle = dmp ? document.createElement("button") : ui.controls.lastElementChild;
@@ -31,7 +32,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     return el;
   };
   const dialog = make("dialog", "temco-flow");
-  const name = dmp ? "DMP" : planner ? "Route Planner" : "WMS";
+  const name = sth ? "Ship to Home" : dmp ? "DMP" : planner ? "Route Planner" : "WMS";
   dialog.setAttribute("aria-label", name + " actions");
   const shell = make("div", "tf-shell");
   const nav = make("nav", "tf-sidebar");
@@ -148,8 +149,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
-      morning: "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
-      date: "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
+      morning: sth ? "Review Shakopee Ship to Home dates, then sync schedules and individual work orders. Existing appliance syncs stay separate." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
+      date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
       staging: "We’ll check for a manifest loaded today in Shakopee. Review the proposed lanes before approving any changes.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
       wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
@@ -230,7 +231,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     // Temco's sign-in cookie requires a top-level window. Never put it in an external iframe.
     nonce = crypto.randomUUID();
-    const url = new URL(dmp ? "/tools/dmp" : active === "staging" ? "/tools/staging-lanes/apply" : "/tools/pick-waves/create", config.temcoOrigin);
+    const url = new URL(sth ? "/tools/dmp/sth" : dmp ? "/tools/dmp" : active === "staging" ? "/tools/staging-lanes/apply" : "/tools/pick-waves/create", config.temcoOrigin);
     url.search = new URLSearchParams({ origin: location.origin, nonce, connectionId: connectionId || "", action: active,
       ...(spreadsheet ? { backup: "1" } : active === "inventory" ? {} : { date: date.value, check: "1" }) });
     const width = Math.round(screen.availWidth * .94);

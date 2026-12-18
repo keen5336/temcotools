@@ -20,7 +20,7 @@ function stateLabel(result: Summary) {
   return result.rowCount === 1 ? "1 row" : result.rowCount + " rows";
 }
 
-export default function DmpManager({history, today, copy, launch, initialDispatch}: {initialDispatch?: string; launch: DmpLaunch | null; history: Summary[]; today: string; copy: boolean}) {
+export default function DmpManager({history, today, copy, launch, initialDispatch, showSth}: {showSth?: boolean; initialDispatch?: string; launch: DmpLaunch | null; history: Summary[]; today: string; copy: boolean}) {
   const [sync,setSync]=useState(true);
   const [recent, setRecent] = useState(history);
   const [form, setForm] = useState<Lookup>({ kind: "date", query: today });
@@ -97,6 +97,7 @@ export default function DmpManager({history, today, copy, launch, initialDispatc
     </header>
     {(!launch || !sync) && <div role="group" aria-label="DMP workflow" className="join">
       <button className={"join-item btn "+(sync?"btn-primary":"")} disabled={!!busy} aria-pressed={sync} onClick={()=>setSync(true)}>Delivery sync</button>
+      {showSth && !launch && <a className="join-item btn" href="/tools/dmp/sth">Ship to Home</a>}
       <button className={"join-item btn "+(!sync?"btn-primary":"")} aria-pressed={!sync} onClick={()=>setSync(false)}>Individual lookup</button>
     </div>}
     {sync ? <DmpSyncPanel initialDispatch={initialDispatch} launch={launch} today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :

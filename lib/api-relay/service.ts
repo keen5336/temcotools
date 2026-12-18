@@ -1,3 +1,5 @@
+import { sthOrigin } from "../dmp-relay";
+import { sthOperations, type SthLookup } from "../sth";
 import { apiRelayControl, type RelayOwner } from "./control";
 import { listRelayDefinitions, validateRelayBinding } from "./definitions";
 import { lookupOperation, type Lookup } from "../dmp-core";
@@ -85,5 +87,22 @@ export async function requestDmpLookup(owner: RelayOwner, connectionId: string, 
       (definition.operations[name].method || "GET") !== "GET") {
     throw new RelayError("This DMP lookup is unavailable in the current relay configuration.", 409);
   }
+  return apiRelayControl("request", owner, { connectionId, request });
+}
+
+export async function requireSthConnection(owner: RelayOwner, connectionId: string) {
+  const { definition, connection } = await boundRelay(owner, connectionId);
+  const configured = Object.entries(sthOperations).every(([name, spec]) => {
+    const op = definition.operations[name];
+    return op?.path === spec.path && (op.method || "GET") === "GET";
+  });
+  if (definition.id !== "dmp-sth" || connection.origin !== sthOrigin || !connection.ready || connection.sleeping ||
+      definition.identityPath !== "/api/dmp/user/v2" || definition.subjectPath !== "ldapId" || !configured)
+    throw new RelayError("Reconnect your signed-in Ship to Home tab.", 409);
+}
+
+export async function requestSthLookup(owner: RelayOwner, connectionId: string, lookup: SthLookup) {
+  await requireSthConnection(owner, connectionId);
+  const request = buildRelayRequest(sthOperations, lookup.name, lookup.input);
   return apiRelayControl("request", owner, { connectionId, request });
 }

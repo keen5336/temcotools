@@ -1,0 +1,436 @@
+"use client";
+import { useEffect, useState, useRef } from "react";
+import { sthOrigin, dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
+import type { RelayStatus } from "@/lib/api-relay/types";
+import type { SthRun, SthReport, SthPlan } from "@/lib/sth";
+
+const card = "rounded-2xl bg-base-100 border border-base-300 p-5 space-y-4 min-w-0";
+const stamp = (iso: string) =>
+  new Date(iso).toLocaleString("en-US", {
+    timeZone: "America/Chicago",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+async function request<T>(action: string, fields: object = {}): Promise<T> {
+  const res = await fetch("/api/dmp/sth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...fields }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error || "Refresh to check saved progress.");
+  return data;
+}
+function notify(launch: DmpLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SthRun) {
+  if (launch && window.opener && !window.opener.closed)
+    window.opener.postMessage(dmpProgress(launch, state, run), launch.openerOrigin);
+}
+function statusLabel(r: SthReport["rows"][number]) {
+  return (
+    [r.detail?.status, r.deliveryStatus]
+      .map((x) => x?.trim().toUpperCase())
+      .find((x) => x && x !== "NA" && x !== "N/A") || "Unreported"
+  );
+}
+function Report({ report }: { report: SthReport }) {
+  const [query, setQuery] = useState("");
+  const { run, rows } = report;
+  const term = query.trim().toUpperCase();
+  const visible = rows.filter((r) =>
+    [
+      r.workOrder,
+      r.customerOrderNumber,
+      r.scheduledDeliveryDate,
+      r.promisedDeliveryDate,
+      r.deliveryStatus,
+      statusLabel(r),
+      r.detail?.promiseDate,
+      ...(r.detail?.items.flatMap((i) => [i.skuNumber, i.modelNumber, i.internetSkuNumber]) ?? []),
+    ]
+      .join(" ")
+      .toUpperCase()
+      .includes(term),
+  );
+  return (
+    <section className={card}>
+      <h2 className="font-semibold text-xl">Ship to Home · {run.dispatch}</h2>
+      <p>
+        {rows.length} work orders · {new Set(rows.map((r) => r.customerOrderNumber)).size} customer orders ·{" "}
+        {run.dates.join(" · ")}
+      </p>
+      <p className="text-sm">
+        Scheduled dates come from Shakopee’s delivery list. A promise date can differ. Unreported status does not
+        imply cancellation.
+      </p>
+      {rows.length > 0 && (
+        <>
+          <input
+            className="input input-bordered w-full"
+            aria-label="Search STH results"
+            placeholder="Work order, SKU, model, date or status"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="overflow-x-auto">
+            <table className="table table-zebra">
+              <thead>
+                <tr>
+                  <th>Work order</th>
+                  <th>Scheduled</th>
+                  <th>Promised</th>
+                  <th>Status</th>
+                  <th>SKU × qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((r) => {
+                  const d = r.detail!;
+                  const status = statusLabel(r);
+                  return (
+                    <tr key={r.reservationId}>
+                      <td className="whitespace-nowrap">
+                        <strong>{r.workOrder}</strong>
+                        <div className="text-xs">{d.service}</div>
+                      </td>
+                      <td className="whitespace-nowrap">{r.scheduledDeliveryDate}</td>
+                      <td className="whitespace-nowrap">
+                        {r.promisedDeliveryDate || d.promiseDate.slice(0, 10) || "—"}
+                      </td>
+                      <td>
+                        {status}
+                        {r.deliveryStatus && r.deliveryStatus.toUpperCase() !== status && (
+                          <div>Schedule · {r.deliveryStatus}</div>
+                        )}
+                      </td>
+                      <td>
+                        {d.items.length
+                          ? d.items.map((i, n) => (
+                              <div className="whitespace-nowrap" key={n}>
+                                {i.skuNumber || i.internetSkuNumber || i.modelNumber || "Unknown"} × {i.quantity}
+                              </div>
+                            ))
+                          : "No item lines"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch | null; tomorrow: string }) {
+  const [dispatch, setDispatch] = useState(launch?.dispatch ?? tomorrow);
+  const [mode, setMode] = useState<SthPlan["mode"]>(launch?.mode ?? "morning");
+  const [runs, setRuns] = useState<SthRun[]>([]);
+  const [tabs, setTabs] = useState<RelayStatus["connections"]>([]);
+  const [chosen, choose] = useState("");
+  const [admin, setAdmin] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [error, setError] = useState("");
+  const [plan, setPlan] = useState<SthPlan>();
+  const [report, setReport] = useState<SthReport>();
+  const pause = useRef(false);
+  const active = runs.find((r) => !r.finished);
+  const connectionId = tabs.length === 1 ? tabs[0].id : tabs.find((t) => t.id === chosen)?.id;
+  async function preview() {
+    const p = await request<SthPlan>("preview", { dispatch, mode });
+    setPlan(p);
+    notify(launch, "preview");
+  }
+  async function refresh() {
+    const data = await request<{ runs: SthRun[]; admin: boolean }>("status");
+    setRuns(data.runs);
+    setAdmin(data.admin);
+    const res = await fetch("/api/api-relay/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!res.ok) throw Error("Cannot check your STH tab. Refresh and try again.");
+    const status: RelayStatus = await res.json();
+    const connected = status.connections.filter(
+      (c) =>
+        c.relayId === "dmp-sth" &&
+        c.origin === sthOrigin &&
+        c.ready &&
+        !c.sleeping &&
+        (!launch || c.id === launch.connectionId),
+    );
+    setTabs(connected);
+    const open = data.runs.find((r) => !r.finished);
+    if (launch && open) notify(launch, "paused", open);
+    if (launch && !open) {
+      const p = await request<SthPlan>("preview", { dispatch: launch.dispatch, mode: launch.mode });
+      setPlan(p);
+      setMode(p.mode);
+      setDispatch(p.dispatch);
+      notify(launch, "preview");
+    }
+  }
+  async function handle(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Check your STH tab.");
+      notify(launch, "error");
+    } finally {
+      setBusy(false);
+      setRunning(false);
+      setPausing(false);
+    }
+  }
+  useEffect(() => {
+    const timer = setTimeout(() => void handle(refresh), 0);
+    return () => {
+      pause.current = true;
+      clearTimeout(timer);
+    };
+    // The launch and original tab are fixed for the life of this window.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [launch]);
+  async function show(id: string) {
+    setReport(await request<SthReport>("report", { id }));
+  }
+  async function run(action: "start" | "step" | "cancel") {
+    pause.current = false;
+    setRunning(action !== "cancel");
+    setReport(undefined);
+    let row = await request<SthRun>(action, { ...plan, id: active?.id, connectionId });
+    setPlan(undefined);
+    while (true) {
+      const saved = row;
+      setRuns((old) => [saved, ...old.filter((r) => r.id !== saved.id)].slice(0, 12));
+      notify(launch, pause.current ? "paused" : "running", row);
+      if (row.finished) {
+        if (row.phase === "complete") await show(row.id);
+        break;
+      }
+      if (row.error || pause.current) break;
+      const until = Date.now() + row.pacing.retryMs;
+      while (!pause.current && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, Math.min(200, until - Date.now())));
+      if (pause.current) {
+        notify(launch, "paused", row);
+        break;
+      }
+      row = await request<SthRun>("step", { id: row.id, connectionId });
+    }
+  }
+  return (
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm opacity-75">DMP Manager · Shakopee 5288</p>
+          <h1 className="text-2xl font-semibold">Ship to Home sync</h1>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          {tabs.length > 1 ? (
+            <select
+              className="select w-auto"
+              aria-label="Ship to Home tab"
+              disabled={busy}
+              value={chosen}
+              onChange={(e) => choose(e.target.value)}
+            >
+              <option value="">Choose a tab</option>
+              {tabs.map((t, i) => (
+                <option key={t.id} value={t.id}>
+                  {t.dmpUser} · Tab {i + 1}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-sm">
+              {connectionId ? "STH connected" : busy ? "Checking…" : "STH disconnected"}
+            </span>
+          )}
+          <button className="btn btn-sm btn-outline" disabled={busy} onClick={() => handle(refresh)}>
+            Refresh
+          </button>
+          {launch ? (
+            <button className="btn btn-sm" onClick={() => window.close()}>
+              Close window
+            </button>
+          ) : (
+            <a className="btn btn-sm" href="/tools/dmp">
+              Appliance DMP
+            </a>
+          )}
+        </div>
+      </header>
+      {error && (
+        <div role="alert" className="alert alert-error">
+          {error}
+        </div>
+      )}
+      {!connectionId && !busy && (
+        <p className="alert alert-warning">
+          {launch
+            ? "Reconnect the original Ship to Home tab and reopen Actions there."
+            : tabs.length > 1
+              ? "Choose the connected Ship to Home tab above."
+              : "On delivery-management.homedepot.com choose Connect Temco, then refresh here."}
+        </p>
+      )}
+      <div className="grid gap-5 items-start lg:grid-cols-[minmax(0,1fr)_18rem]">
+        <section className={card}>
+          {active ? (
+            <>
+              <h2 className="text-xl font-semibold">
+                {active.phase === "dates" ? "Read schedules" : "Check work orders"} · {active.dispatch}
+              </h2>
+              {launch && launch.dispatch !== active.dispatch && (
+                <p className="alert alert-warning">Finish the open sync before starting {launch.dispatch}.</p>
+              )}
+              <div role="status">
+                {active.completed} of {active.total} checks saved · {active.orders} work orders
+              </div>
+              <progress
+                className="progress progress-primary w-full"
+                max={active.total || 1}
+                value={active.completed}
+              />
+              <p className="text-sm">
+                {active.phase === "dates"
+                  ? "The total grows as schedules load."
+                  : "Up to " + active.pacing.limit + " parallel checks"}{" "}
+                {active.pacing.perMinute ? active.pacing.perMinute + " checks/min" : ""}
+              </p>
+              {active.error && <p className="alert alert-warning">{active.error}</p>}
+              {active.pacing.retryMs > 0 && running && <p>STH is busy. Retrying automatically…</p>}
+              {!active.mine && <p>Another operator owns this run. Refresh to check progress.</p>}
+              <div className="flex flex-wrap gap-2">
+                {running && (
+                  <button
+                    className="btn"
+                    disabled={pausing}
+                    onClick={() => {
+                      pause.current = true;
+                      setPausing(true);
+                    }}
+                  >
+                    {pausing ? "Pausing…" : "Pause after active checks"}
+                  </button>
+                )}
+                {!busy && active.mine && (
+                  <button
+                    className="btn btn-primary"
+                    disabled={!connectionId}
+                    onClick={() => handle(() => run("step"))}
+                  >
+                    Resume sync
+                  </button>
+                )}
+                {!busy && (active.mine || admin) && (
+                  <button
+                    className="btn btn-outline"
+                    onClick={() => {
+                      if (window.confirm("Cancel this STH run? Completed reports will stay available."))
+                        void handle(() => run("cancel"));
+                    }}
+                  >
+                    Cancel sync
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <h2 className="font-semibold text-xl">Review sync</h2>
+              <div className="flex flex-wrap gap-3">
+                <label>
+                  Workflow
+                  <select
+                    className="select block mt-1"
+                    disabled={busy}
+                    value={mode}
+                    onChange={(e) => {
+                      setPlan(undefined);
+                      setMode(e.target.value === "date" ? "date" : "morning");
+                    }}
+                  >
+                    <option value="morning">Morning sync</option>
+                    <option value="date">Sync one date</option>
+                  </select>
+                </label>
+                <label>
+                  {mode === "morning" ? "Dispatch date" : "Scheduled date"}
+                  <input
+                    className="input block mt-1"
+                    type="date"
+                    value={dispatch}
+                    disabled={busy}
+                    onChange={(e) => {
+                      setPlan(undefined);
+                      setDispatch(e.target.value);
+                    }}
+                  />
+                </label>
+              </div>
+              {plan ? (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {plan.dates.map((d) => (
+                      <span key={d} className="badge badge-outline">
+                        {d}
+                      </span>
+                    ))}
+                  </div>
+                  <p>
+                    Read every Shakopee schedule page and check each work order for item details. Keep both windows
+                    open. You can pause and resume.
+                  </p>
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy || !connectionId}
+                    onClick={() => handle(() => run("start"))}
+                  >
+                    Start STH sync
+                  </button>
+                </>
+              ) : (
+                <button className="btn btn-primary" disabled={busy || !dispatch} onClick={() => handle(preview)}>
+                  Preview sync
+                </button>
+              )}
+              <p className="text-sm opacity-75">
+                Read-only in Home Depot. STH reports are saved separately in TemcoTools. Inventory Audit still
+                requires the appliance Morning sync.
+              </p>
+            </>
+          )}
+        </section>
+        <aside className={card}>
+          <h2 className="font-semibold">Recent STH runs</h2>
+          {!runs.length && <p className="text-sm">No saved runs yet.</p>}
+          {runs.map((r) => (
+            <button
+              className="btn btn-ghost w-full h-auto p-2 flex-col items-start"
+              key={r.id}
+              disabled={busy || r.phase !== "complete"}
+              onClick={() => handle(() => show(r.id))}
+            >
+              <span>
+                {r.dispatch} · {r.phase}
+              </span>
+              <span className="text-xs font-normal">
+                {stamp(r.started)} CT · {r.orders} work orders
+              </span>
+            </button>
+          ))}
+        </aside>
+      </div>
+      {report && <Report key={report.run.id} report={report} />}
+    </div>
+  );
+}

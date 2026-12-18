@@ -1073,3 +1073,20 @@ model PropertyLabelJob {
   @@index([lpn, createdAt])
   @@index([auditId, lpn])
 }
+
+/// Shakopee Ship to Home runs. Only completed snapshots are published.
+model SthSync {
+  id         String    @id @default(cuid())
+  userId     String
+  mode       String
+  dispatch   String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  active     String?   @unique
+  claimedAt  DateTime?
+  revision   Int       @default(0)
+  state      Json
+  phase      String
+
+  @@index([startedAt])
+}
