@@ -1,0 +1,392 @@
+import { z } from "zod";
+import { parseLookup, type Lookup } from "./dmp-core";
+
+// Keep this projection narrow. Driver, customer contact, payment, note and
+// proof-of-delivery fields never leave the parser.
+const field = z
+  .string()
+  .trim()
+  .max(160)
+  .refine((v) => !v.includes("\0"));
+const optional = field.nullish().transform((v) => v?.toUpperCase() || "");
+const date = field.refine((v) => !!parseLookup("date", v));
+const event = z.object({
+  orderEventCode: field,
+  orderEventDescription: field,
+  orderEventCrtTimeStamp: field,
+});
+const po = z.object({
+  msNbr: optional,
+  lineLevelDetailList: z
+    .array(
+      z.object({
+        lineReferenceId: optional,
+        lineNbr: optional,
+        skuNbr: optional,
+        modelNbr: optional,
+        serialNbr: optional,
+        quantity: z
+          .union([z.string().regex(/^\d+$/), z.number()])
+          .transform(Number)
+          .pipe(z.number().int().nonnegative()),
+      }),
+    )
+    .min(1),
+});
+const record = z.object({
+  referenceId: field.refine((v) => !!parseLookup("id", v)),
+  deliveryDate: date,
+  customerDetail: z.object({ custOrdId: field, scheduledDeliveryDate: date.nullish() }),
+  deliveryWindowDetail: z.object({ orderEvents: z.array(event).nullish() }).nullish(),
+  deliveryDetail: z.object({ poDetailList: z.array(po).nullish() }),
+  actionTask: z.object({ reschedule: z.object({ newDeliveryDate: date.nullish() }).nullish() }).nullish(),
+});
+const batch = z.array(
+  z
+    .object({
+      deliveryDate: date.nullish(),
+      currentOrder: z.union([record, z.array(record)]).nullish(),
+      upcomingOrders: z.array(record).nullish(),
+      completedOrders: z.array(record).nullish(),
+      unassignedOrders: z.array(record).nullish(),
+    })
+    .passthrough(),
+);
+
+export type DmpLine = {
+  id: string;
+  number: string;
+  sku: string;
+  model: string;
+  serial: string;
+  msn: string;
+  quantity: number;
+};
+export type Delivery = {
+  id: string;
+  order: string;
+  day: string;
+  scheduled: string;
+  proposed: string;
+  outcome: string;
+  events: { code: string; description: string; at: string }[];
+  lines: DmpLine[];
+  conflict: boolean;
+};
+export type SyncTask = Lookup & { reason: string };
+export type JobResult = SyncTask & { deliveries: Delivery[] };
+export type Seed = { order: string; id?: string; msn?: string; day?: string; reason: string };
+export type SyncPlan = {
+  today: string;
+  dispatch: string;
+  dates: string[];
+  budget: number;
+  mode: "morning" | "date";
+  seeds: Seed[];
+  inventoryAt: string | null;
+  previous: string | null;
+  skippedDates: number;
+};
+export type SyncProgress = {
+  id: string;
+  phase: string;
+  started: string;
+  finished: string | null;
+  dispatch: string;
+  dates: string[];
+  completed: number;
+  total: number;
+  failed: number;
+  deferred: number;
+  budget: number;
+  mine: boolean;
+  next: string;
+  error: string;
+  skippedDates: number;
+};
+export type Decision = { delivery: Delivery; flag: string; nextDay: string; reason: string };
+export type SyncReport = {
+  decisions: Decision[];
+  issues: Seed[];
+  jobs: (SyncTask & { checked: string; count: number; attempts: number; error: string })[];
+  inventoryAt: string | null;
+  deferred: SyncTask[];
+};
+
+export function physical(l: DmpLine) {
+  return l.quantity > 0 && !!l.model && l.model !== "REVISIT";
+}
+export function revisit(d: Delivery) {
+  return d.lines.length > 0 && d.lines.every((l) => l.model === "REVISIT");
+}
+
+function eventTime(value: string) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4}) (\d{1,2}):(\d\d) (AM|PM)$/i.exec(value);
+  if (!m) return NaN;
+  return Date.UTC(
+    Number(m[3]) + (m[3].length === 2 ? 2000 : 0),
+    +m[1] - 1,
+    +m[2],
+    (+m[4] % 12) + (m[6].toUpperCase() === "PM" ? 12 : 0),
+    +m[5],
+  );
+}
+function normalize(r: z.infer<typeof record>): Delivery {
+  const events = (r.deliveryWindowDetail?.orderEvents ?? []).map((e) => ({
+    code: e.orderEventCode,
+    description: e.orderEventDescription,
+    at: e.orderEventCrtTimeStamp,
+  }));
+  const ordered = events.every((e) => Number.isFinite(eventTime(e.at)));
+  if (ordered) events.sort((a, b) => eventTime(a.at) - eventTime(b.at));
+  const last = events.at(-1);
+  // Repeated events describe one attempt. Keep their timestamps for inspection.
+  const outcome = last?.description || "Unknown";
+  const lines = (r.deliveryDetail.poDetailList ?? []).flatMap((p) =>
+    p.lineLevelDetailList.map((l) => ({
+      id: l.lineReferenceId,
+      number: l.lineNbr,
+      model: l.modelNbr,
+      sku: l.skuNbr,
+      msn: p.msNbr,
+      quantity: l.quantity,
+      serial: /^(NO[ _-]?SERIAL|N\/?A|UNKNOWN|NONE|0+|X+)$/.test(l.serialNbr) ? "" : l.serialNbr,
+    })),
+  );
+  const scheduled = r.customerDetail.scheduledDeliveryDate || r.deliveryDate;
+  return {
+    id: r.referenceId,
+    order: r.customerDetail.custOrdId.toUpperCase(),
+    day: r.deliveryDate,
+    scheduled,
+    proposed: r.actionTask?.reschedule?.newDeliveryDate || "",
+    events,
+    lines,
+    outcome,
+    conflict:
+      !r.customerDetail.custOrdId ||
+      !ordered ||
+      scheduled !== r.deliveryDate ||
+      !lines.length ||
+      events.some((e) => e.at === last?.at && e.description !== outcome) ||
+      ![
+        "Order processed",
+        "On the way",
+        "At Location",
+        "Delivered",
+        "Delivered with exception",
+        "Cancelled",
+        "Missed with attempt",
+      ].includes(outcome),
+  };
+}
+
+export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch {
+    throw Error("DMP returned invalid JSON. Check the signed-in tab.");
+  }
+  const parsed = batch.safeParse(response);
+  if (!parsed.success) throw Error("Unrecognized DMP response. Check the delivery format.");
+  const records = new Map<string, Delivery>();
+  for (const group of parsed.data) {
+    if (
+      group.success === false ||
+      group.ok === false ||
+      Object.keys(group).some((k) =>
+        /^(hasMore|hasNextPage|nextPage.*|totalPages|pagination|pageSize|totalCount|error|errors)$/i.test(k),
+      ) ||
+      !["currentOrder", "upcomingOrders", "completedOrders", "unassignedOrders"].some((k) =>
+        Object.hasOwn(group, k),
+      )
+    ) {
+      throw Error("Unverified DMP group or pagination. Check coverage.");
+    }
+    for (const list of [
+      group.currentOrder,
+      group.upcomingOrders,
+      group.completedOrders,
+      group.unassignedOrders,
+    ]) {
+      for (const o of Array.isArray(list) ? list : list ? [list] : []) {
+        const d = normalize(o);
+        if (
+          (lookup.kind === "date" && d.day !== lookup.query) ||
+          (lookup.kind === "order" && d.order !== lookup.query) ||
+          (lookup.kind === "id" && d.id !== lookup.query) ||
+          (lookup.kind === "msn" && !d.lines.some((l) => l.msn === lookup.query))
+        )
+          throw Error("DMP returned a different date or identifier.");
+        const old = records.get(d.id);
+        if (old && JSON.stringify(old) !== JSON.stringify(d))
+          throw Error("Conflicting records for one delivery ID.");
+        records.set(d.id, d);
+      }
+    }
+  }
+  return [...records.values()];
+}
+
+// Prefer the later lookup but do not erase a known serial when DMP omits it
+// on the date list. Never transfer a serial between delivery IDs.
+export function combine(old: Delivery | undefined, fresh: Delivery): Delivery {
+  if (!old) return fresh;
+  if (old.id !== fresh.id || (old.order && fresh.order && old.order !== fresh.order))
+    throw Error("Delivery identity changed.");
+  let conflict = fresh.conflict;
+  const lines = fresh.lines.map((l) => {
+    const matches = old.lines.filter(
+      (p) =>
+        p.model === l.model &&
+        p.sku === l.sku &&
+        p.msn === l.msn &&
+        ((l.id && p.id === l.id) || (!l.id && l.number && l.number === p.number)),
+    );
+    if (matches.length !== 1 || !matches[0].serial) return l;
+    if (l.serial && matches[0].serial !== l.serial) conflict = true;
+    return { ...l, serial: l.serial || matches[0].serial };
+  });
+  return { ...fresh, lines, conflict };
+}
+
+export function collapse(results: JobResult[]) {
+  const map = new Map<string, Delivery>();
+  for (const job of results) for (const d of job.deliveries) map.set(d.id, combine(map.get(d.id), d));
+  return [...map.values()];
+}
+
+export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
+  const deliveries = collapse(results);
+  const ids = new Set(deliveries.map((d) => d.id));
+  const byOrder = new Map<string, Delivery[]>();
+  for (const d of deliveries) {
+    if (!byOrder.has(d.order)) byOrder.set(d.order, []);
+    byOrder.get(d.order)!.push(d);
+  }
+  const queue = new Map<string, SyncTask>();
+  const add = (order: string, reason: string) => {
+    const q = parseLookup("order", order);
+    if (q && !queue.has(q.query)) queue.set(q.query, { ...q, reason });
+  };
+  for (const d of deliveries)
+    if (d.outcome === "Missed with attempt" && !revisit(d)) add(d.order, "Missed attempt");
+  for (const seed of plan.seeds) if (seed.id && !ids.has(seed.id)) add(seed.order, "Missing from prior date");
+  for (const d of deliveries)
+    if (
+      !revisit(d) &&
+      (d.conflict || d.proposed || ["Cancelled", "Delivered with exception"].includes(d.outcome))
+    )
+      add(d.order, d.conflict ? "Verify conflicting data" : d.outcome);
+  for (const seed of plan.seeds) {
+    const found = byOrder
+      .get(seed.order)
+      ?.some(
+        (d) => (!seed.day || d.day === seed.day) && (!seed.msn || d.lines.some((l) => l.msn === seed.msn)),
+      );
+    if (!found || seed.reason === "Unresolved attempt") add(seed.order, seed.reason);
+  }
+  return [...queue.values()];
+}
+
+export function fallbackTasks(plan: SyncPlan, results: JobResult[]): SyncTask[] {
+  const tasks = new Map<string, SyncTask>();
+  for (const job of results)
+    if (job.kind === "order") {
+      for (const seed of plan.seeds.filter((s) => s.order === job.query)) {
+        if (
+          job.deliveries.some((d) =>
+            seed.id ? d.id === seed.id : !seed.msn || d.lines.some((l) => l.msn === seed.msn),
+          )
+        )
+          continue;
+        const q = parseLookup("msn", seed.msn) ?? parseLookup("id", seed.id);
+        if (q) tasks.set(q.kind + q.query, { ...q, reason: "Verify missing delivery" });
+      }
+    }
+  return [...tasks.values()];
+}
+
+function decision(d: Delivery, related: Delivery[], today: string): Decision {
+  const result = (flag: string, reason: string, nextDay = "") => ({ delivery: d, flag, reason, nextDay });
+  if (revisit(d)) return result("Revisit", "Service only. No merchandise return inferred.");
+  if (d.conflict) return result("Review", "Missing or conflicting evidence. Verify the delivery.");
+  if (d.outcome === "Cancelled")
+    return result("Cancellation", "Delivery cancelled. Verify the specific item before any return action.");
+  if (d.outcome === "Delivered with exception")
+    return result("Exception", "Review the delivery outcome. A revisit can be service only.");
+  if (d.outcome === "Delivered") return result("Delivered", "Customer delivery reported by DMP.");
+  if (d.outcome === "Missed with attempt") {
+    const items = d.lines.filter(physical);
+    if (!items.length) return result("Review", "Attempt has no identifiable positive-quantity merchandise.");
+    const later = related.filter((o) => o.day > d.day && !revisit(o) && o.outcome !== "Cancelled");
+    const linked = later.filter(
+      (o) =>
+        !o.conflict &&
+        items.every(
+          (l) =>
+            l.quantity === 1 &&
+            l.serial &&
+            l.msn &&
+            o.lines.filter(
+              (x) =>
+                physical(x) &&
+                x.serial === l.serial &&
+                x.model === l.model &&
+                x.msn === l.msn &&
+                x.quantity === 1,
+            ).length === 1,
+        ),
+    );
+    const candidate = linked[0];
+    if (candidate && linked.length === 1 && new Set(items.map((l) => l.serial)).size === items.length) {
+      if (candidate.outcome === "Delivered")
+        return result("Later delivery", "Same merchandise reported delivered later.", candidate.day);
+      if (candidate.day >= today && candidate.outcome === "Order processed")
+        return result(
+          "Rescheduled",
+          "Same order, MSN, model and serial under a new delivery ID.",
+          candidate.day,
+        );
+    }
+    if (later.length || d.proposed)
+      return result("Review", "Another appointment needs merchandise verification.");
+    return result("No new date", "No later merchandise appointment found. Verify before rescheduling.");
+  }
+  if (d.day < today) return result("Review", "Past appointment without a final outcome.");
+  return result("Scheduled", "No completed delivery recorded.");
+}
+
+export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) {
+  const deliveries = collapse(jobs);
+  const byOrder = new Map<string, Delivery[]>();
+  for (const d of deliveries) {
+    if (!byOrder.has(d.order)) byOrder.set(d.order, []);
+    byOrder.get(d.order)!.push(d);
+  }
+  const issues: Seed[] = [];
+  const pending = new Set(deferred.map((t) => t.query));
+  const decisions = deliveries.map((d) => {
+    const item = decision(d, byOrder.get(d.order)!, plan.today);
+    if (
+      item.flag === "No new date" &&
+      !jobs.some((j) => j.kind === "order" && j.query === d.order && j.deliveries.some((o) => o.id === d.id))
+    ) {
+      return { ...item, flag: "Review", reason: "Order history has not confirmed this attempt." };
+    }
+    return item;
+  });
+  for (const s of plan.seeds) {
+    const matches = byOrder.get(s.order) ?? [];
+    if (s.id && !matches.some((d) => d.id === s.id))
+      issues.push({ ...s, reason: "Prior delivery unconfirmed" });
+    else if (!matches.length)
+      issues.push({ ...s, reason: pending.has(s.order) ? "Awaiting lookup" : "No order match" });
+    else if (s.msn && !matches.some((d) => d.lines.some((l) => l.msn === s.msn)))
+      issues.push({ ...s, reason: "MSN unconfirmed" });
+    else if (s.day && !matches.some((d) => d.day === s.day))
+      issues.push({ ...s, reason: "Missing from expected date" });
+  }
+  return { decisions, issues };
+}

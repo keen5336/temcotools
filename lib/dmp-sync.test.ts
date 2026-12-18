@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  parseDeliveries,
+  report,
+  followUps,
+  fallbackTasks,
+  combine,
+  type SyncPlan,
+  type JobResult,
+} from "./dmp-deliveries";
+import { parseLookup, readEvidence } from "./dmp-core";
+
+const day = "2026-12-17",
+  next = "2026-12-18";
+const plan: SyncPlan = {
+  today: day,
+  dispatch: day,
+  dates: [day],
+  budget: 10,
+  mode: "date",
+  seeds: [],
+  inventoryAt: null,
+  previous: null,
+  skippedDates: 0,
+};
+function record(id = "1", order = "A", date = day, outcome = "Missed with attempt", serial = "S") {
+  return {
+    referenceId: id,
+    deliveryDate: date,
+    customerDetail: { custOrdId: order, phone: "secret" },
+    deliveryDetail: {
+      poDetailList: [
+        {
+          msNbr: "M",
+          lineLevelDetailList: [
+            { modelNbr: "Fridge", skuNbr: "123", lineNbr: "1", quantity: "1", serialNbr: serial },
+          ],
+        },
+      ],
+    },
+    deliveryWindowDetail: {
+      orderEvents: ["11:30 AM", "10:00 AM"].map((time, i) => ({
+        orderEventCode: "event",
+        orderEventDescription: i ? "Order processed" : outcome,
+        orderEventCrtTimeStamp: "12/17/26 " + time,
+      })),
+    },
+  };
+}
+const body = (...rows: ReturnType<typeof record>[]) => JSON.stringify([{ unassignedOrders: rows }]);
+const job = (...rows: ReturnType<typeof record>[]): JobResult => ({
+  kind: "order",
+  query: "A",
+  reason: "test",
+  deliveries: parseDeliveries(body(...rows), parseLookup("order", "A")!),
+});
+test("follow the merchandise across attempts, never just the order or a blank serial", () => {
+  const a = record(),
+    b = record("2", "A", next, "Order processed");
+  const r = job(a, b, a);
+  assert.equal(r.deliveries.length, 2);
+  assert.ok(!JSON.stringify(r).includes("secret"));
+  assert.equal(report(plan, [r], []).decisions[0].flag, "Rescheduled");
+  assert.equal(report(plan, [job(a)], []).decisions[0].flag, "No new date");
+  assert.equal(report(plan, [{ ...job(a), kind: "date", query: day }], []).decisions[0].flag, "Review");
+  for (const serial of ["OTHER", "NOSERIAL", ""]) {
+    assert.equal(
+      report(plan, [job(a, record("2", "A", next, "Order processed", serial))], []).decisions[0].flag,
+      "Review",
+    );
+  }
+  assert.equal(
+    combine(r.deliveries[0], job(record("1", "A", day, "Delivered", "")).deliveries[0]).lines[0].serial,
+    "S",
+  );
+  b.deliveryDetail.poDetailList[0].lineLevelDetailList[0].modelNbr = "Revisit";
+  assert.deepEqual(
+    report(plan, [job(a, b)], []).decisions.map((d) => d.flag),
+    ["No new date", "Revisit"],
+  );
+  a.deliveryDetail.poDetailList[0].lineLevelDetailList[0].quantity = "0";
+  assert.equal(report(plan, [job(a)], []).decisions[0].flag, "Review");
+  assert.equal(report(plan, [job(record("2", "A", day, "Cancelled"))], []).decisions[0].flag, "Cancellation");
+});
+test("reject partial, mismatched or ambiguous responses and expose actual DMP identifiers", () => {
+  const lookup = parseLookup("date", day)!;
+  for (const s of [
+    "<html>",
+    "{}",
+    "[{}]",
+    '[{"hasMore":true,"unassignedOrders":[]}]',
+    body(record("1", "A", next)),
+    body(record(), record("1", "B")),
+  ]) {
+    assert.throws(() => parseDeliveries(s, lookup));
+  }
+  const text = JSON.stringify(readEvidence(body(record()))?.evidence.rows);
+  for (const s of ["referenceId", "custOrdId", "msNbr", "serialNbr", "orderEventDescription"])
+    assert.ok(text.includes(s));
+  assert.ok(!text.includes("secret"));
+});
+test("prioritize misses, deduplicate, escalate only after an order check and retain gaps", () => {
+  const p = {
+    ...plan,
+    seeds: [
+      { order: "B", msn: "X", reason: "Manifest" },
+      { order: "B", id: "6", reason: "Prior" },
+      { order: "C", reason: "ASN" },
+    ],
+  };
+  const dateJob = { ...job(record()), kind: "date" as const, query: day };
+  assert.deepEqual(
+    followUps(p, [dateJob]).map((t) => t.query),
+    ["A", "B", "C"],
+  );
+  assert.equal(fallbackTasks(p, [dateJob]).length, 0);
+  const missing = { ...job(), query: "B" };
+  assert.deepEqual(
+    fallbackTasks(p, [missing]).map((t) => t.kind),
+    ["msn", "id"],
+  );
+  assert.equal(report(p, [missing], []).issues.length, 3);
+});
+const url = process.env.DMP_TEST_DATABASE_URL;
+test(
+  "isolated database run, retries, busy leases, cancellation, review and atomic publication",
+  { skip: !url },
+  async () => {
+    assert.equal(url, process.env.DATABASE_URL);
+    assert.match(url!, /^postgresql:\/\/\w+@127\.0\.0\.1:55477\/dmp_qa$/);
+    assert.ok(!process.env.TEMCO_DEV_MODE);
+    const { prisma } = await import("./db/warehouse");
+    const { makePlan, preview } = await import("./dmp-plan");
+    const { start, step, readReport, status } = await import("./dmp-sync");
+    const operator = "test";
+    const rows = Array.from({ length: 11 }, (_, i) => record(String(i + 1), "A" + i));
+    const ok = (s: string) => ({ ok: true, status: 200, body: s });
+    const empty = async () => ok("[]");
+    const begin = () => start(operator, plan, preview(plan).digest);
+    try {
+      await prisma.dmpSync.deleteMany();
+      await prisma.dmpDelivery.deleteMany();
+      const draft = await makePlan(day, "morning", 10);
+      assert.equal(new Set(draft.dates).size, draft.dates.length);
+      await assert.rejects(() => start(operator, plan, "stale"));
+      const runs = await Promise.allSettled([begin(), begin()]);
+      assert.equal(runs.filter((r) => r.status === "fulfilled").length, 1);
+      const [{ id }] = await status(operator);
+      const go = (read = empty) => step(id, operator, false, "step", read);
+      await assert.rejects(() => step(id, "other", false, "step", empty));
+      assert.ok((await go(async () => ok("<html>"))).error);
+      assert.equal(
+        (
+          await go(async () => {
+            await assert.rejects(() => go());
+            return ok(body(...rows));
+          })
+        ).completed,
+        1,
+      );
+      assert.equal((await go()).total, 11);
+      for (let i = 0; i < 10; i++) await go();
+      assert.equal((await go()).phase, "review");
+      assert.equal(await prisma.dmpDelivery.count(), 0);
+      assert.equal((await readReport(id)).deferred.length, 1);
+      assert.equal((await step(id, operator, false, "extend", empty)).total, 12);
+      await go();
+      assert.equal((await go()).phase, "complete");
+      assert.equal((await readReport(id)).jobs[0].attempts, 2);
+      assert.equal(await prisma.dmpDelivery.count(), 11);
+      const partial = await begin();
+      const advance = () => step(partial.id, operator, false, "step", async () => ok("[]"));
+      await step(partial.id, operator, false, "step", async () => ok(body(...rows)));
+      for (let i = 0; i < 12; i++) await advance();
+      assert.equal((await step(partial.id, operator, false, "finish", empty)).phase, "limited");
+      const aborted = await begin();
+      await step(aborted.id, operator, false, "step", async () => {
+        await step(aborted.id, "admin", true, "cancel", empty);
+        return ok(body(record("99")));
+      });
+      assert.equal((await readReport(aborted.id)).decisions.length, 0);
+      assert.equal(await prisma.dmpDelivery.count(), 11);
+    } finally {
+      await prisma.$disconnect();
+    }
+  },
+);

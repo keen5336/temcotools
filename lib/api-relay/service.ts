@@ -1,6 +1,7 @@
 import { apiRelayControl, type RelayOwner } from "./control";
 import { listRelayDefinitions, validateRelayBinding } from "./definitions";
-import { buildRelayRequest } from "./config";
+import { lookupOperation, type Lookup } from "../dmp-core";
+import { buildRelayRequest, deliveryOperations } from "./config";
 import { RelayError, resolveRelayDefinition } from "./model";
 import type { RelayConnection, RelayStatus } from "./types";
 import { livePasswordSession } from "@/lib/auth/sessions";
@@ -70,4 +71,19 @@ export async function reverseRelay(owner: RelayOwner, connectionId: string) {
       headers: { "Content-Type": type, "X-Requested-With": "XMLHttpRequest" }, body };
     return apiRelayControl("request", owner, { connectionId, request });
   };
+}
+
+// Resolve the session again at dispatch. Managed overrides must still match
+// the fixed, read-only DMP contract for the selected lookup.
+export async function requestDmpLookup(owner: RelayOwner, connectionId: string, lookup: Lookup) {
+  const { definition, connection } = await boundRelay(owner, connectionId);
+  if (definition.id !== "dmp" || connection.origin !== "https://dmp.extapps.homedepot.com" ||
+      !connection.ready || connection.sleeping) throw new RelayError("Reconnect your signed-in DMP tab.", 409);
+  const { name, input } = lookupOperation(lookup);
+  const request = buildRelayRequest(deliveryOperations(), name, input);
+  if (definition.operations[name]?.path !== deliveryOperations()[name].path ||
+      (definition.operations[name].method || "GET") !== "GET") {
+    throw new RelayError("This DMP lookup is unavailable in the current relay configuration.", 409);
+  }
+  return apiRelayControl("request", owner, { connectionId, request });
 }

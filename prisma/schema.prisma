@@ -30,6 +30,7 @@ model User {
   scanListSessions      ScanListSession[]
   scanListItems         ScanListItem[]
   pickWaves             PickWave[]
+  dmpLookups            DmpLookup[]
   pickWaveScans         PickWaveScan[]
   routeRecons           RouteRecon[]
   labelPrintersCreated  LabelPrinter[]     @relation("LabelPrinterCreatedBy")
@@ -892,4 +893,69 @@ model WmsReverseLabel {
   reportNote      String?
 
   @@index([state, createdAt])
+}
+
+// Per-operator delivery lookup evidence. No customer contact details or raw payloads.
+model DmpLookup {
+  id           String   @id @default(cuid())
+  userId       String
+  kind         String
+  query        String
+  checkedAt    DateTime @default(now())
+  state        String
+  rowCount     Int
+  evidence     Json
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, checkedAt])
+  @@index([userId, kind, query, checkedAt])
+}
+
+// Only one open sync can advance the shared DMP projection. A run freezes
+// the approved dates and candidates. Jobs retain the evidence for replay.
+model DmpSync {
+  id          String       @id @default(cuid())
+  userId      String
+  startedAt   DateTime     @default(now())
+  finishedAt  DateTime?
+  active      String?      @unique
+  phase       String
+  plan        Json
+  deferred    Json
+  jobs        DmpSyncJob[]
+
+  @@index([startedAt])
+}
+
+model DmpSyncJob {
+  id        String   @id @default(cuid())
+  syncId    String
+  ordinal   Int
+  kind      String
+  query     String
+  reason    String
+  attempts  Int      @default(0)
+  claimedAt DateTime?
+  checkedAt DateTime?
+  error     String?
+  result    Json?
+  sync      DmpSync  @relation(fields: [syncId], references: [id], onDelete: Cascade)
+
+  @@unique([syncId, kind, query])
+  @@index([syncId, ordinal])
+}
+
+// Current DMP evidence is independent of both warehouse presence and the
+// immutable manifest / Finals records. A delivery ID identifies an attempt.
+model DmpDelivery {
+  referenceId String   @id
+  orderNumber String
+  day         String
+  outcome     String
+  checkedAt   DateTime
+  syncId      String
+  observation Json
+
+  @@index([orderNumber, day])
+  @@index([day, outcome])
 }

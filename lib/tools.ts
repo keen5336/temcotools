@@ -12,6 +12,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "scan-lists", name: "Scan Lists", href: "/tools/scan-lists", description: "Review saved scan lists, export CSV files, and manage archives." },
   { id: "pick-waves", name: "Pick Waves", href: "/tools/pick-waves", description: "Build waves, manage staging locations, review progress, and print labels." },
   { id: "manifests", name: "Manifest Manager", href: "/tools/manifests", description: "Store Route Planner manifests by day, view revision history, and diff added, removed, or moved items." },
+  { id: "dmp-manager", name: "DMP Manager", href: "/tools/dmp", description: "Sync delivery dates, review missed attempts and look up individual orders, MSNs or delivery IDs." },
   { id: "wms-inventory", name: "Inventory Manager", href: "/tools/inventory", description: "Sync and search the running WMS LPN inventory list and statuses directly from WMS." },
   { id: "staging-lanes", name: "Staging Lanes", href: "/tools/staging-lanes", description: "Configure blocked lanes, route locks, and distance-based employee staging assignments for WMS." },
   { id: "finals", name: "Finals", href: "/tools/finals", description: "Create Finals, review route and lane progress, and manage amendments." },
