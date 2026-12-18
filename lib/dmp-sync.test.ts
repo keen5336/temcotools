@@ -122,6 +122,40 @@ test("prioritize misses, deduplicate, escalate only after an order check and ret
   );
   assert.equal(report(p, [missing], []).issues.length, 3);
 });
+const placeholder = "12345678-ABCD-4123-ADEF-000000000000";
+test("invalid orders use only validated alternate identifiers, unambiguous MSN evidence recovers the order", () => {
+  assert.equal(parseLookup("order", placeholder.toLowerCase()), null);
+  assert.equal(parseLookup("msn", placeholder), null);
+  const p = {
+    ...plan,
+    seeds: [
+      { order: placeholder, msn: "M", reason: "Manifest" },
+      { order: placeholder, reason: "Other" },
+    ],
+  };
+  const lookups = followUps(p, []);
+  assert.deepEqual(
+    lookups.map((t) => [t.kind, t.query]),
+    [["msn", "M"]],
+  );
+  const result = { ...lookups[0], deliveries: parseDeliveries(body(record("33", "WK567890")), lookups[0]) };
+  const saved = report(p, [result], []);
+  assert.equal(saved.issues.length, 1);
+  assert.equal(saved.recovered[0].order, "WK567890");
+  assert.equal(
+    report(p, [{ ...result, deliveries: [...result.deliveries, ...job(record()).deliveries] }], []).recovered
+      .length,
+    0,
+  );
+  assert.throws(() => parseDeliveries(body(record()), { kind: "msn", query: "WRONG" }));
+  assert.deepEqual(
+    followUps(
+      { ...plan, seeds: Array.from({ length: 400 }, (_, i) => ({ order: "X" + i, reason: "Physical inventory" })) },
+      [],
+    ).length,
+    400,
+  );
+});
 const url = process.env.DMP_TEST_DATABASE_URL;
 test(
   "isolated database run, retries, busy leases, cancellation, review and atomic publication",
@@ -180,7 +214,91 @@ test(
         return ok(body(record("99")));
       });
       assert.equal((await readReport(aborted.id)).decisions.length, 0);
-      assert.equal(await prisma.dmpDelivery.count(), 11);
+      const automatic = await makePlan(day, "morning", 0);
+      assert.equal(automatic.budget, 0);
+      // Recreate a saved run from the previous app with a rejected UUID and deferred work.
+      const stalled = await prisma.dmpSync.create({
+        data: {
+          userId: operator,
+          phase: "orders",
+          active: "warehouse",
+          plan: {
+            ...plan,
+            budget: 25,
+            seeds: [
+              { order: placeholder, msn: "M", reason: "Manifest" },
+              { order: "BAD", msn: "MISSING", reason: "Physical inventory" },
+            ],
+          },
+          deferred: Array.from({ length: 211 }, (_, i) => ({ kind: "order", query: "Q" + i, reason: "Manifest" })),
+          jobs: {
+            create: [
+              ...Array.from({ length: 66 }, (_, i) => ({
+                kind: "order",
+                query: "OLD" + i,
+                reason: "Manifest",
+                ordinal: i,
+                checkedAt: new Date(0),
+                result: [],
+              })),
+              {
+                kind: "order",
+                query: placeholder,
+                ordinal: 66,
+                reason: "Manifest",
+                attempts: 8,
+                error: "HTTP 400",
+              },
+              { kind: "order", query: "BAD", ordinal: 67, reason: "Physical inventory" },
+            ],
+          },
+        },
+      });
+      assert.match((await status(operator))[0].recovery!, /MSN|MS number/i);
+      const called: string[] = [];
+      const resumed = await step(stalled.id, operator, false, "all", async (lookup) => {
+        called.push(lookup.kind + ":" + lookup.query);
+        return ok(body(record("99", "WK567890", day, "Order processed")));
+      });
+      assert.deepEqual(called, ["msn:M"]);
+      assert.equal(resumed.completed, 67);
+      assert.equal(resumed.budget, 0);
+      const rejected = await step(stalled.id, operator, false, "step", async () => ({ ok: false, status: 400 }));
+      assert.equal(rejected.error, "");
+      assert.equal(rejected.failed, 1);
+      const nextBatch = await step(stalled.id, operator, false, "step", empty);
+      assert.equal(nextBatch.deferred, 0);
+      assert.equal(nextBatch.total, 68 + 211 + 2);
+      assert.equal(await prisma.dmpSyncJob.count({ where: { syncId: stalled.id, kind: "msn", query: "M" } }), 1);
+      assert.equal(
+        await prisma.dmpSyncJob.count({ where: { syncId: stalled.id, kind: "msn", query: "MISSING" } }),
+        1,
+      );
+      // A session error still pauses, preserving every completed check.
+      assert.match(
+        (await step(stalled.id, operator, false, "step", async () => ({ ok: false, status: 401 }))).error,
+        /401/,
+      );
+      await step(stalled.id, operator, false, "cancel", empty);
+      const freshPlan = { ...plan, budget: 0, seeds: [{ order: placeholder, msn: "M", reason: "Manifest" }] };
+      const fresh = await start(operator, freshPlan, preview(freshPlan).digest);
+      const resume = (reader = empty) => step(fresh.id, operator, false, "step", reader);
+      assert.match(
+        (await step(fresh.id, operator, false, "step", async () => ({ ok: false, status: 400 }))).error,
+        /400/,
+      );
+      await resume();
+      assert.equal((await resume()).total, 2);
+      await resume(async () => ok(body(record("99", "WK567890", day, "Order processed"))));
+      assert.match((await resume()).next, /WK567890/);
+      await resume(async () => ok(body(record("99", "WK567890", day, "Order processed"))));
+      assert.equal((await resume()).phase, "complete");
+      assert.equal((await readReport(fresh.id)).recovered[0].order, "WK567890");
+      assert.equal(
+        (await prisma.dmpDelivery.findUniqueOrThrow({ where: { referenceId: "99" } })).orderNumber,
+        "WK567890",
+      );
+      assert.equal(await prisma.dmpDelivery.count(), 12);
     } finally {
       await prisma.$disconnect();
     }

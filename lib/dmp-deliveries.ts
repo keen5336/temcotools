@@ -80,7 +80,7 @@ export type SyncPlan = {
   today: string;
   dispatch: string;
   dates: string[];
-  budget: number;
+  budget: number; // Zero runs the whole queue without manual review stops.
   mode: "morning" | "date";
   seeds: Seed[];
   inventoryAt: string | null;
@@ -101,6 +101,7 @@ export type SyncProgress = {
   budget: number;
   mine: boolean;
   next: string;
+  recovery?: string;
   error: string;
   skippedDates: number;
 };
@@ -108,6 +109,7 @@ export type Decision = { delivery: Delivery; flag: string; nextDay: string; reas
 export type SyncReport = {
   decisions: Decision[];
   issues: Seed[];
+  recovered: { source: string; msn: string; order: string }[];
   jobs: (SyncTask & { checked: string; count: number; attempts: number; error: string })[];
   inventoryAt: string | null;
   deferred: SyncTask[];
@@ -204,12 +206,7 @@ export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
     ) {
       throw Error("Unverified DMP group or pagination. Check coverage.");
     }
-    for (const list of [
-      group.currentOrder,
-      group.upcomingOrders,
-      group.completedOrders,
-      group.unassignedOrders,
-    ]) {
+    for (const list of [group.currentOrder, group.upcomingOrders, group.completedOrders, group.unassignedOrders]) {
       for (const o of Array.isArray(list) ? list : list ? [list] : []) {
         const d = normalize(o);
         if (
@@ -233,8 +230,14 @@ export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
 // on the date list. Never transfer a serial between delivery IDs.
 export function combine(old: Delivery | undefined, fresh: Delivery): Delivery {
   if (!old) return fresh;
-  if (old.id !== fresh.id || (old.order && fresh.order && old.order !== fresh.order))
-    throw Error("Delivery identity changed.");
+  if (old.id !== fresh.id) throw Error("Delivery identity changed.");
+  if (old.order && fresh.order && old.order !== fresh.order) {
+    const priorValid = !!parseLookup("order", old.order);
+    const freshValid = !!parseLookup("order", fresh.order);
+    const sameMsn = old.lines.some((a) => parseLookup("msn", a.msn) && fresh.lines.some((b) => b.msn === a.msn));
+    if (priorValid === freshValid || !sameMsn) throw Error("Delivery identity changed.");
+    if (priorValid) fresh = { ...fresh, order: old.order };
+  }
   let conflict = fresh.conflict;
   const lines = fresh.lines.map((l) => {
     const matches = old.lines.filter(
@@ -257,6 +260,10 @@ export function collapse(results: JobResult[]) {
   return [...map.values()];
 }
 
+export function alternateLookup(seed: Seed) {
+  return parseLookup("msn", seed.msn) ?? parseLookup("id", seed.id);
+}
+
 export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
   const deliveries = collapse(results);
   const ids = new Set(deliveries.map((d) => d.id));
@@ -268,30 +275,55 @@ export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
   const queue = new Map<string, SyncTask>();
   const add = (order: string, reason: string) => {
     const q = parseLookup("order", order);
-    if (q && !queue.has(q.query)) queue.set(q.query, { ...q, reason });
+    if (q && !queue.has("order:" + q.query)) queue.set("order:" + q.query, { ...q, reason });
   };
   for (const d of deliveries)
     if (d.outcome === "Missed with attempt" && !revisit(d)) add(d.order, "Missed attempt");
   for (const seed of plan.seeds) if (seed.id && !ids.has(seed.id)) add(seed.order, "Missing from prior date");
   for (const d of deliveries)
-    if (
-      !revisit(d) &&
-      (d.conflict || d.proposed || ["Cancelled", "Delivered with exception"].includes(d.outcome))
-    )
+    if (!revisit(d) && (d.conflict || d.proposed || ["Cancelled", "Delivered with exception"].includes(d.outcome)))
       add(d.order, d.conflict ? "Verify conflicting data" : d.outcome);
   for (const seed of plan.seeds) {
+    if (!parseLookup("order", seed.order)) {
+      const alternate = alternateLookup(seed);
+      if (alternate)
+        queue.set(alternate.kind + ":" + alternate.query, { ...alternate, reason: "Invalid order number" });
+      continue;
+    }
     const found = byOrder
       .get(seed.order)
-      ?.some(
-        (d) => (!seed.day || d.day === seed.day) && (!seed.msn || d.lines.some((l) => l.msn === seed.msn)),
-      );
+      ?.some((d) => (!seed.day || d.day === seed.day) && (!seed.msn || d.lines.some((l) => l.msn === seed.msn)));
     if (!found || seed.reason === "Unresolved attempt") add(seed.order, seed.reason);
   }
   return [...queue.values()];
 }
 
+// Never choose between two customer orders on the same MSN. Only the
+// direct, validated MSN response can supply an alternate order number.
+function msnOrders(jobs: JobResult[]) {
+  const orders = new Map<string, Set<string | undefined>>();
+  for (const job of jobs)
+    if (job.kind === "msn") {
+      const matches = job.deliveries.filter((d) => d.lines.some((l) => l.msn === job.query));
+      orders.set(job.query, new Set(matches.map((d) => parseLookup("order", d.order)?.query)));
+    }
+  return orders;
+}
+
 export function fallbackTasks(plan: SyncPlan, results: JobResult[]): SyncTask[] {
   const tasks = new Map<string, SyncTask>();
+  const recovered = msnOrders(results);
+  for (const seed of plan.seeds) {
+    if (parseLookup("order", seed.order)) continue;
+    const alternate = alternateLookup(seed);
+    if (!alternate) continue;
+    const matches = alternate.kind === "msn" ? recovered.get(alternate.query) : undefined;
+    if (matches) {
+      const [query] = matches;
+      if (matches.size === 1 && query)
+        tasks.set("order:" + query, { kind: "order", query, reason: "Verify order recovered by MSN" });
+    } else tasks.set(alternate.kind + ":" + alternate.query, { ...alternate, reason: "Invalid order number" });
+  }
   for (const job of results)
     if (job.kind === "order") {
       for (const seed of plan.seeds.filter((s) => s.order === job.query)) {
@@ -301,8 +333,8 @@ export function fallbackTasks(plan: SyncPlan, results: JobResult[]): SyncTask[] 
           )
         )
           continue;
-        const q = parseLookup("msn", seed.msn) ?? parseLookup("id", seed.id);
-        if (q) tasks.set(q.kind + q.query, { ...q, reason: "Verify missing delivery" });
+        const q = alternateLookup(seed);
+        if (q) tasks.set(q.kind + ":" + q.query, { ...q, reason: "Verify missing delivery" });
       }
     }
   return [...tasks.values()];
@@ -331,11 +363,7 @@ function decision(d: Delivery, related: Delivery[], today: string): Decision {
             l.msn &&
             o.lines.filter(
               (x) =>
-                physical(x) &&
-                x.serial === l.serial &&
-                x.model === l.model &&
-                x.msn === l.msn &&
-                x.quantity === 1,
+                physical(x) && x.serial === l.serial && x.model === l.model && x.msn === l.msn && x.quantity === 1,
             ).length === 1,
         ),
     );
@@ -344,14 +372,9 @@ function decision(d: Delivery, related: Delivery[], today: string): Decision {
       if (candidate.outcome === "Delivered")
         return result("Later delivery", "Same merchandise reported delivered later.", candidate.day);
       if (candidate.day >= today && candidate.outcome === "Order processed")
-        return result(
-          "Rescheduled",
-          "Same order, MSN, model and serial under a new delivery ID.",
-          candidate.day,
-        );
+        return result("Rescheduled", "Same order, MSN, model and serial under a new delivery ID.", candidate.day);
     }
-    if (later.length || d.proposed)
-      return result("Review", "Another appointment needs merchandise verification.");
+    if (later.length || d.proposed) return result("Review", "Another appointment needs merchandise verification.");
     return result("No new date", "No later merchandise appointment found. Verify before rescheduling.");
   }
   if (d.day < today) return result("Review", "Past appointment without a final outcome.");
@@ -366,6 +389,8 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     byOrder.get(d.order)!.push(d);
   }
   const issues: Seed[] = [];
+  const recovered: SyncReport["recovered"] = [];
+  const msnResults = msnOrders(jobs);
   const pending = new Set(deferred.map((t) => t.query));
   const decisions = deliveries.map((d) => {
     const item = decision(d, byOrder.get(d.order)!, plan.today);
@@ -378,9 +403,29 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     return item;
   });
   for (const s of plan.seeds) {
-    const matches = byOrder.get(s.order) ?? [];
-    if (s.id && !matches.some((d) => d.id === s.id))
-      issues.push({ ...s, reason: "Prior delivery unconfirmed" });
+    let order = s.order;
+    if (!parseLookup("order", order)) {
+      const msn = parseLookup("msn", s.msn)?.query;
+      const orders = (msn && msnResults.get(msn)) || new Set<string>();
+      const [resolved] = orders;
+      if (!msn || !resolved || orders.size !== 1) {
+        issues.push({
+          ...s,
+          reason: !msn
+            ? "Invalid order and no usable MSN"
+            : pending.has(msn)
+              ? "Awaiting MSN lookup"
+              : orders.size > 1
+                ? "MSN matches multiple orders"
+                : "No verified order for MSN",
+        });
+        continue;
+      }
+      recovered.push({ source: s.order, msn, order: resolved });
+      order = resolved;
+    }
+    const matches = byOrder.get(order) ?? [];
+    if (s.id && !matches.some((d) => d.id === s.id)) issues.push({ ...s, reason: "Prior delivery unconfirmed" });
     else if (!matches.length)
       issues.push({ ...s, reason: pending.has(s.order) ? "Awaiting lookup" : "No order match" });
     else if (s.msn && !matches.some((d) => d.lines.some((l) => l.msn === s.msn)))
@@ -388,5 +433,5 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     else if (s.day && !matches.some((d) => d.day === s.day))
       issues.push({ ...s, reason: "Missing from expected date" });
   }
-  return { decisions, issues };
+  return { decisions, issues, recovered };
 }

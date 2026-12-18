@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
-import { lookupNames, type Lookup } from "@/lib/dmp-core";
+import { lookupNames, parseLookup, type Lookup } from "@/lib/dmp-core";
 import type { SyncPlan, SyncProgress, SyncReport } from "@/lib/dmp-deliveries";
 
 type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number };
@@ -29,7 +29,7 @@ async function request<T>(action: string, fields: object = {}): Promise<T> {
   if (!response.ok) throw Error(result.error || "Check saved progress before continuing.");
   return result;
 }
-const defaultBudget = 25;
+const defaultBudget = 0;
 const card = "rounded-2xl bg-base-100 border border-base-300 p-5 space-y-4 min-w-0";
 const phase: Record<string, string> = {
   dates: "Delivery dates",
@@ -190,12 +190,13 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                 />
               </label>
               <label className="text-sm">
-                Follow-ups per batch
+                Follow-up checks
                 <select
                   className="select mt-1 w-full"
                   value={budget}
                   onChange={(e) => setBudget(+e.target.value)}
                 >
+                  <option value={0}>All remaining</option>
                   {[10, 25, 50].map((n) => (
                     <option key={n}>{n}</option>
                   ))}
@@ -205,8 +206,8 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
             {plan ? (
               <div className="rounded-xl bg-base-200 p-4 space-y-3 text-sm">
                 <strong>
-                  {plan.dates.length} date {plan.dates.length === 1 ? "lookup" : "lookups"} · up to{" "}
-                  {plan.budget} individual checks
+                  {plan.dates.length} date {plan.dates.length === 1 ? "lookup" : "lookups"} · {" "}
+                  {plan.budget ? "pause every " + plan.budget + " checks" : "all follow-ups"}
                 </strong>
                 <div className="flex flex-wrap gap-2">
                   {plan.dates.map((day) => (
@@ -227,8 +228,7 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                   </p>
                 )}
                 <p>
-                  Only exceptions and missing matches get individual checks. You can review additional work
-                  before continuing.
+                  Exceptions and missing matches are checked one at a time, with a short delay between requests. Keep this window open. You can pause and resume.
                 </p>
                 <button
                   className="btn btn-primary"
@@ -260,13 +260,15 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
               <p className="alert alert-warning">An earlier sync is unfinished. Resolve it before starting the requested sync for {launch.dispatch}.</p>
             )}
             <p className="text-sm" role="status">
-              {active.completed} of {active.total} checks saved {active.next && " · " + active.next}
+              {active.completed} of {active.total + active.deferred} checks processed {active.next && " · " + active.next}
             </p>
             <progress
               className="progress progress-primary w-full"
               value={active.completed}
-              max={active.total}
+              max={active.total + active.deferred}
             />
+            {active.recovery && <p className="alert alert-info">{active.recovery}</p>}
+            {!!active.failed && !active.error && <p className="text-sm">{active.failed} rejected or skipped checks · see lookup history</p>}
             {active.error && <p className="alert alert-warning">{active.error}</p>}
             {!active.mine ? (
               <p>Another operator started this sync. Refresh to see their progress.</p>
@@ -293,12 +295,17 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                   {pausing ? "Pausing…" : "Pause after this check"}
                 </button>
               )}
+              {!busy && active.mine && active.budget > 0 && (
+                <button className="btn btn-primary" disabled={!connectionId} onClick={() => handle(() => run("all"))}>
+                  Resume all remaining
+                </button>
+              )}
               {!busy &&
                 active.mine &&
                 (active.phase === "review" ? (
                   <>
                     <button
-                      className="btn btn-primary"
+                      className="btn btn-outline"
                       disabled={!connectionId}
                       onClick={() => handle(() => run("extend"))}
                     >
@@ -310,11 +317,11 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                   </>
                 ) : (
                   <button
-                    className="btn btn-primary"
+                    className={active.budget ? "btn btn-outline" : "btn btn-primary"}
                     disabled={!connectionId}
                     onClick={() => handle(() => run("step"))}
                   >
-                    Resume sync
+                    {active.budget ? "Resume current batch" : "Resume sync"}
                   </button>
                 ))}
               {active.phase === "review" && view?.run.id !== active.id && (
@@ -419,6 +426,14 @@ function Results({
           </div>
         </details>
       )}
+      {!!report.recovered.length && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium">Orders recovered by MSN ({report.recovered.length})</summary>
+          {report.recovered.map((r,i)=><p className="break-words" key={i}>
+            {r.msn} → <button className="link" onClick={()=>prepare({kind:"order",query:r.order})}>{r.order}</button> · {r.source || "Missing order"}
+          </p>)}
+        </details>
+      )}
       {report.issues.length > 0 && (
         <details className="text-sm">
           <summary className="cursor-pointer font-medium">
@@ -427,9 +442,9 @@ function Results({
           <div className="max-h-52 overflow-auto">
             {report.issues.map((s, i) => (
               <p key={i}>
-                <button className="link" onClick={() => prepare({ kind: "order", query: s.order })}>
+                {parseLookup("order",s.order) ? <button className="link" onClick={() => prepare({kind:"order",query:s.order})}>
                   {s.order}
-                </button>{" "}
+                </button> : <span className="break-all">{s.order || "Missing order"}</span>}{" "}
                 {s.day} {s.msn} {s.id} · {s.reason}
               </p>
             ))}
@@ -442,7 +457,7 @@ function Results({
           {report.jobs.map((j) => (
             <p key={j.kind + j.query}>
               {j.query} · {j.reason} ·{" "}
-              {j.checked ? stamp(j.checked) + " CT · " + j.count + " results" : j.error || "Pending"} ·{" "}
+              {j.error || (j.checked ? stamp(j.checked) + " CT · " + j.count + " results" : "Pending")} ·{" "}
               {j.attempts} attempts
             </p>
           ))}

@@ -17,7 +17,7 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
     !query ||
     !(mode === "morning" || mode === "date") ||
     typeof budget !== "number" ||
-    ![10, 25, 50].includes(budget)
+    ![0, 10, 25, 50].includes(budget)
   )
     throw new RelayError("Check the date, sync type and lookup limit.");
   const today = warehouseCalendarDay();
@@ -46,9 +46,10 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
   const days = new Set([plan.previous, offset(today, -1), today, plan.dispatch]);
   const seeds = new Map<string, Seed>();
   const add = (s: Seed) => {
-    const order = parseLookup("order", s.order)?.query;
-    if (!order) return;
-    const key = [order, s.id, s.msn, s.day].join("|");
+    // Keep the original key for the report even when only the MSN can be queried.
+    const order = s.order.trim().toUpperCase();
+    if (!order && !s.msn && !s.id) return;
+    const key = JSON.stringify([order, s.id, s.msn, s.day]);
     if (!seeds.has(key)) seeds.set(key, { ...s, order });
   };
   const snapshots = await Promise.all(

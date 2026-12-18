@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     }
     if (typeof id !== "string") throw new RelayError("Select a saved sync.");
     if (action === "report") return relayReply(await readReport(id));
-    if (action === "step" || action === "extend" || action === "finish" || action === "cancel") {
+    if (action === "all" || action === "step" || action === "extend" || action === "finish" || action === "cancel") {
       const sessionId = session.apiRelaySessionId;
       return relayReply(
         await step(id, user.id, admin, action, async (lookup) => {

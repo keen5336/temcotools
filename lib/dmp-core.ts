@@ -17,6 +17,8 @@ export function parseLookup(kind: unknown, input: unknown): Lookup | null {
   } else if (kind === "id") {
     if (!/^\d{1,32}$/.test(query) || !/[1-9]/.test(query)) return null;
   } else if (kind === "order" || kind === "msn") {
+    // Route Planner sometimes supplies its internal key in place of a customer order.
+    if (/^[A-F0-9]{8}-(?:[A-F0-9]{4}-){3}[A-F0-9]{12}$/.test(query)) return null;
     if (!/^[A-Z0-9][A-Z0-9._-]{0,79}$/.test(query)) return null;
   } else return null;
   return { kind, query };

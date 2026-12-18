@@ -1,9 +1,10 @@
 import { Prisma, type DmpSyncJob } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
-import { lookupNames, type Lookup } from "./dmp-core";
+import { lookupNames, parseLookup, type Lookup } from "./dmp-core";
 import { preview } from "./dmp-plan";
 import {
+  alternateLookup,
   combine,
   collapse,
   fallbackTasks,
@@ -34,9 +35,18 @@ const metadata = {
   },
 };
 type Run = Prisma.DmpSyncGetPayload<{ select: typeof metadata }>;
+function replacement(plan: SyncPlan, order: string) {
+  return plan.seeds
+    .filter((s) => s.order === order)
+    .map(alternateLookup)
+    .find((q) => q !== null);
+}
+
 function progress(row: Run, user: string): SyncProgress {
   const plan = row.plan as SyncPlan;
   const next = row.jobs.find((j) => !j.checkedAt);
+  const invalid = next?.kind === "order" && !parseLookup("order", next.query);
+  const recover = invalid ? replacement(plan, next.query) : null;
   return {
     id: row.id,
     phase: row.phase,
@@ -51,8 +61,17 @@ function progress(row: Run, user: string): SyncProgress {
     failed: row.jobs.filter((j) => j.error).length,
     mine: row.userId === user,
     deferred: (row.deferred as SyncTask[]).length,
-    error: next?.error ?? "",
-    next: next ? lookupNames[next.kind as Lookup["kind"]] + " · " + next.query : "",
+    error: invalid ? "" : (next?.error ?? ""),
+    recovery: invalid
+      ? recover
+        ? "Invalid order number. Using " + lookupNames[recover.kind] + " " + recover.query + "."
+        : "Invalid order number. Flagging for review."
+      : "",
+    next: recover
+      ? lookupNames[recover.kind] + " · " + recover.query
+      : next
+        ? lookupNames[next.kind as Lookup["kind"]] + " · " + next.query
+        : "",
   };
 }
 export async function status(user: string) {
@@ -161,14 +180,7 @@ async function publish(tx: Tx, syncId: string, jobs: DmpSyncJob[], partial: bool
   });
 }
 
-async function advance(
-  tx: Tx,
-  id: string,
-  phase: string,
-  plan: SyncPlan,
-  deferred: SyncTask[],
-  action: string,
-) {
+async function advance(tx: Tx, id: string, phase: string, plan: SyncPlan, deferred: SyncTask[], action: string) {
   const jobs = await tx.dmpSyncJob.findMany({ where: { syncId: id }, orderBy: { ordinal: "asc" } });
   const done = results(jobs);
   if (done.length !== jobs.length) throw new RelayError("A lookup is still pending.", 409);
@@ -179,7 +191,8 @@ async function advance(
     const seen = new Set([...done, ...deferred].map((t) => t.kind + ":" + t.query));
     for (const t of fallbackTasks(plan, done)) if (!seen.has(t.kind + ":" + t.query)) deferred.push(t);
   }
-  const batch = action === "finish" ? [] : deferred.splice(0, Math.max(0, remaining));
+  const batch =
+    action === "finish" ? [] : deferred.splice(0, plan.budget === 0 ? deferred.length : Math.max(0, remaining));
   if (batch.length) {
     await tx.dmpSyncJob.createMany({ data: tasks(batch, jobs.length).map((j) => ({ ...j, syncId: id })) });
     await tx.dmpSync.update({
@@ -197,7 +210,7 @@ export async function step(
   id: string,
   user: string,
   admin: boolean,
-  action: "step" | "cancel" | "extend" | "finish",
+  action: "step" | "cancel" | "extend" | "finish" | "all",
   read: Reader,
 ) {
   const claim = await locked(async (tx) => {
@@ -212,9 +225,14 @@ export async function step(
       });
       return;
     }
-    if ((action === "step") === (run.phase === "review"))
+    const plan = run.plan as SyncPlan;
+    if (action === "all" && plan.budget !== 0) {
+      plan.budget = 0;
+      await tx.dmpSync.update({ where: { id }, data: { plan } });
+    }
+    if (action !== "all" && (action === "step") === (run.phase === "review"))
       throw new RelayError("The sync stage changed. Refresh before continuing.", 409);
-    const job = await tx.dmpSyncJob.findFirst({
+    let job = await tx.dmpSyncJob.findFirst({
       where: { syncId: id, checkedAt: null },
       orderBy: { ordinal: "asc" },
     });
@@ -224,14 +242,54 @@ export async function step(
     }
     if (job.claimedAt && Date.now() - job.claimedAt.getTime() < 330000)
       throw new RelayError("A lookup is in progress. Wait for it to finish.", 409);
-    return tx.dmpSyncJob.update({
+    // Runs started by an older build may already have a placeholder queued or paused.
+    // Repair only unclaimed work, retaining the original seed and all completed jobs.
+    if (job.kind === "order" && !parseLookup("order", job.query)) {
+      const alt = replacement(plan, job.query);
+      if (!alt || (await tx.dmpSyncJob.findFirst({ where: { syncId: id, ...alt } }))) {
+        await tx.dmpSyncJob.update({
+          where: { id: job.id },
+          data: {
+            claimedAt: null,
+            checkedAt: new Date(),
+            result: [],
+            error: alt
+              ? "Invalid order. Alternate lookup already queued."
+              : "Invalid order with no usable alternate.",
+          },
+        });
+        return;
+      }
+      const deferred = (run.deferred as SyncTask[]).filter((t) => t.kind !== alt.kind || t.query !== alt.query);
+      if (deferred.length !== (run.deferred as SyncTask[]).length)
+        await tx.dmpSync.update({ where: { id }, data: { deferred } });
+      job = await tx.dmpSyncJob.update({
+        where: { id: job.id },
+        data: {
+          ...alt,
+          attempts: 0,
+          reason: "Invalid order " + job.query + " (" + job.attempts + " prior attempts)",
+        },
+      });
+    }
+    const prior = await tx.dmpSyncJob.findFirst({
+      where: { syncId: id, checkedAt: { not: null } },
+      orderBy: { ordinal: "desc" },
+      select: { checkedAt: true },
+    });
+    const claimed = await tx.dmpSyncJob.update({
       where: { id: job.id },
       data: { claimedAt: new Date(), attempts: { increment: 1 }, error: null },
     });
+    return { ...claimed, previous: prior?.checkedAt };
   });
   if (claim) {
+    // One leased request per warehouse. Pace even a fast tab without holding a DB lock.
+    const wait = (claim.previous?.getTime() ?? 0) + 400 - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 400)));
     const lookup = { kind: claim.kind as Lookup["kind"], query: claim.query };
     let data: Delivery[] | undefined;
+    let rejected: string | null = null;
     let error = "DMP lookup failed. Check the connection and resume.";
     try {
       const r = await read(lookup);
@@ -241,6 +299,11 @@ export async function step(
         } catch (e) {
           if (e instanceof Error) error = e.message;
         }
+      } else if (lookup.kind !== "date" && (r.status === 400 || r.status === 422)) {
+        // A single rejected identifier must not strand the warehouse. Empty results
+        // trigger normal MSN / delivery ID fallback and stay visible in the report.
+        data = [];
+        rejected = "Identifier rejected by DMP (HTTP " + r.status + ").";
       } else if (r.status) error = "DMP returned HTTP " + r.status + ". Check your tab and resume.";
     } catch (e) {
       if (e instanceof RelayError) error = "Reconnect the DMP tab, then resume.";
@@ -249,7 +312,7 @@ export async function step(
       await tx.dmpSyncJob.updateMany({
         where: { id: claim.id, attempts: claim.attempts, checkedAt: null, sync: { active: "warehouse" } },
         data: data
-          ? { claimedAt: null, checkedAt: new Date(), result: data, error: null }
+          ? { claimedAt: null, checkedAt: new Date(), result: data, error: rejected }
           : { claimedAt: null, error },
       });
     });
