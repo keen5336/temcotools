@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
+import { daysSinceReceipt } from "./property-age";
+test("warehouse receipt age counts calendar days and ignores invalid or future dates", () => {
+  assert.equal(daysSinceReceipt("2026-11-18", "2026-12-18"), 30);
+  assert.equal(daysSinceReceipt("2026-11-17", "2026-12-18"), 31);
+  assert.equal(daysSinceReceipt("2026-03-07", "2026-03-09"), 2);
+  for (const value of [null, "", "2026-02-31", "2027-01-01"])
+    assert.equal(daysSinceReceipt(value, "2026-12-18"), null);
+});
 const url = process.env.PROPERTY_TEST_DATABASE_URL;
 test("seed once, count, reconcile and repeat without creating a wave", { skip: !url }, async () => {
   assert.equal(url, "postgresql://postgres@127.0.0.1:55479/audit_qa");
@@ -32,7 +40,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
           orderNumber: "ORDER" + n,
           serialNumber: "123456" + n,
           status: n === 2 ? "Delivered" : "Placing",
-          receivedDate: "",
+          receivedDate: "2026-11-01",
+          asnOnly: n === 3,
+          reportPending: n === 3,
           vendor: "",
           description: "",
         },
@@ -74,6 +84,8 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(baseline.units.length, 2);
     assert.equal(baseline.runs.length, 1);
     const imported = await auditDetail(baseline.runs[0].id);
+    assert.equal(imported.lines[0].receivedDate, "2026-11-01");
+    await prisma.wmsInventoryItem.update({ where: { lpn: "LPN1" }, data: { receivedDate: "2026-11-03" } });
     assert.equal(imported.observations.length, 4);
     assert.equal(imported.observations.filter((o) => !o.unitId).length, 1);
     assert.equal(imported.lines.find((l) => l.lpn === "LPN2")?.wmsStatus, "Delivered");
@@ -161,6 +173,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await finishAudit(again, actor, 1, "");
     assert.equal((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince, null);
     assert.equal((await auditDetail(id)).observations.length, 5);
+    assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN3")?.receivedDate, null);
+    assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN1")?.receivedDate, "2026-11-03");
+    assert.equal((await auditDetail(imported.id)).lines[0].receivedDate, "2026-11-01");
     assert.equal(await prisma.pickWave.count(), 1);
     assert.equal(await prisma.pickWaveScan.count(), 4);
     assert.equal(await prisma.wmsInventoryItem.count(), 3);

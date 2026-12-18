@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
+import { daysSinceReceipt } from "@/lib/property-age";
+import { warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import Link from "next/link";
 import { useExperience } from "@/components/ExperienceProvider";
 import ScannerCapture, { type ScannerFeedback } from "@/components/scanner/ScannerCapture";
@@ -16,6 +18,19 @@ type Line = Walk["lines"][number];
 const path = "/tools/inventory-audit";
 const link = (id: string) => path + "?id=" + encodeURIComponent(id);
 const panel = "bg-base-100 border border-base-300 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0";
+function Receipt({ date, asOf }: { date: string | null; asOf: string }) {
+  const days = daysSinceReceipt(date, asOf);
+  if (days === null) return <>—</>;
+  return (
+    <>
+      <span className="whitespace-nowrap">{date}</span>
+      <br />
+      <span className={days > 30 ? "badge badge-warning whitespace-nowrap" : "whitespace-nowrap"}>
+        {days} {days === 1 ? "day" : "days"}
+      </span>
+    </>
+  );
+}
 function time(value?: string | null) {
   return value
     ? new Date(value).toLocaleString("en-US", {
@@ -219,6 +234,7 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
                   <th>LPN</th>
                   <th>Order / tracking</th>
                   <th>SKU / serial</th>
+                  <th>Received / age</th>
                   <th>First seen</th>
                   <th>Last seen · CT</th>
                   <th>Status</th>
@@ -243,6 +259,9 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
                         {u.sku}
                         <br />
                         {u.serialNumber}
+                      </td>
+                      <td>
+                        <Receipt date={u.receivedDate} asOf={initial.today} />
                       </td>
                       <td>{time(u.firstSeenAt)}</td>
                       <td>{time(u.lastSeenAt)}</td>
@@ -325,11 +344,15 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
   const missing = expected.filter((l) => !seen.has(l.lpn));
   const extra = run.lines.filter((l) => !baseline && !l.expected && seen.has(l.lpn));
   const picks = run.lines.filter((l) => l.route);
+  const auditDay = warehouseCalendarDay(new Date(run.startedAt));
   const tabs: Record<string, Line[]> = {
     All: run.lines,
     Seen: run.lines.filter((l) => seen.has(l.lpn)),
     ...(!baseline ? { [open ? "Remaining" : "Missing"]: missing, Unexpected: extra } : {}),
     Dispatch: picks,
+    "Over 30 days": run.lines.filter(
+      (l) => seen.has(l.lpn) && (daysSinceReceipt(l.receivedDate, auditDay) ?? 0) > 30,
+    ),
     Review: run.lines.filter((l) => !!warning(l)),
     Repeats: run.lines.filter((l) => (counts.get(l.lpn) ?? 0) > 1),
   };
@@ -491,6 +514,12 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             </button>
           ))}
         </div>
+        {filter === "Over 30 days" && (
+          <p className="text-sm">
+            Units seen on this walk, measured from the LPN report receipt date through {auditDay}. Check for
+            deliveries and returns before deciding whether to keep a unit or refer it to MARS.
+          </p>
+        )}
         <input
           className="input w-full"
           value={query}
@@ -503,6 +532,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
               <tr>
                 <th>Unit / order</th>
                 <th>SKU / serial</th>
+                <th>Received / age</th>
                 <th>Observation · CT</th>
                 <th>Route / lane</th>
                 <th>WMS / DMP order</th>
@@ -540,6 +570,9 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                         {l.sku}
                         <br />
                         {l.serialNumber}
+                      </td>
+                      <td>
+                        <Receipt date={l.receivedDate} asOf={auditDay} />
                       </td>
                       <td>
                         {o ? (

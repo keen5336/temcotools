@@ -976,6 +976,7 @@ model PropertyUnit {
   lpn            String   @unique
   orderNumber    String
   sku            String
+  receivedDate   String?
   serialNumber   String
   trackingNumber String
   firstSeenAt    DateTime
@@ -1014,6 +1015,7 @@ model PropertyAuditLine {
   previousSeenAt DateTime?
   orderNumber    String
   sku            String
+  receivedDate   String?
   serialNumber   String
   trackingNumber String
   wmsStatus      String

@@ -25,10 +25,15 @@ const inventoryFields = {
   status: true,
   description: true,
   receivedDate: true,
+  asnOnly: true,
+  reportPending: true,
   vendor: true,
 };
 type Inventory = Prisma.WmsInventoryItemGetPayload<{ select: typeof inventoryFields }>;
 type Identity = Pick<PropertyUnit, "lpn" | "orderNumber" | "sku" | "serialNumber" | "trackingNumber">;
+function receipt(row: Inventory) {
+  return row.asnOnly || row.reportPending ? null : (parseLookup("date", row.receivedDate)?.query ?? null);
+}
 function identity(row: Identity) {
   const { lpn, orderNumber, sku, serialNumber, trackingNumber } = row;
   return { lpn, orderNumber, sku, serialNumber, trackingNumber };
@@ -42,7 +47,7 @@ export async function auditHome() {
     }),
     prisma.propertyUnit.findMany({ orderBy: { lpn: "asc" } }),
   ]);
-  return { runs, units };
+  return { runs, units, today: warehouseCalendarDay() };
 }
 
 async function preparation(tx: Tx, dispatch: string) {
@@ -148,7 +153,15 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       const candidates = [...wms];
       for (const u of units)
         if (!byLpn.has(u.lpn))
-          candidates.push({ ...identity(u), description: "", receivedDate: "", vendor: "", status: "" });
+          candidates.push({
+            ...identity(u),
+            description: "",
+            asnOnly: false,
+            reportPending: false,
+            receivedDate: "",
+            vendor: "",
+            status: "",
+          });
       const picks = matchManifestItemsToInventory(manifest.items, candidates);
       const assignments = config
         ? computeStagingPlan({
@@ -185,6 +198,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         return {
           auditId: run.id,
           ...identity(item),
+          receivedDate: (consistent ? receipt(current) : null) ?? unit?.receivedDate ?? null,
           serialNumber: (consistent && current.serialNumber) || item.serialNumber,
           trackingNumber: (consistent && current.trackingNumber) || item.trackingNumber,
           expected: !!unit,
@@ -258,10 +272,12 @@ export async function observe(input: Scan, actor: string) {
     const item = line ?? extra;
     const now = new Date();
     if (item && !previous) {
+      const receivedDate = extra ? receipt(extra) : (line?.receivedDate ?? null);
       const unit = await tx.propertyUnit.upsert({
         where: { lpn: key },
-        create: { ...identity(item), lastSeenAt: now, firstSeenAt: now, lastAuditId: auditId },
+        create: { ...identity(item), receivedDate, lastSeenAt: now, firstSeenAt: now, lastAuditId: auditId },
         update: {
+          receivedDate: receivedDate ?? undefined,
           lastSeenAt: now,
           lastAuditId: auditId,
           unverifiedSince: null,
@@ -271,7 +287,14 @@ export async function observe(input: Scan, actor: string) {
       });
       if (!line)
         line = await tx.propertyAuditLine.create({
-          data: { auditId, ...identity(item), unitId: unit.id, expected: false, wmsStatus: extra!.status.trim() },
+          data: {
+            auditId,
+            ...identity(item),
+            receivedDate,
+            unitId: unit.id,
+            expected: false,
+            wmsStatus: extra!.status.trim(),
+          },
         });
       else if (!line.unitId) line = await tx.propertyAuditLine.update({ where, data: { unitId: unit.id } });
     }

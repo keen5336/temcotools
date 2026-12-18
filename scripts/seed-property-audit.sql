@@ -10,6 +10,7 @@ CREATE TEMP TABLE seed_input ON COMMIT DROP AS
          :'digest'::text fingerprint, :scans::int scans, :units::int units;
 CREATE TEMP TABLE seed_scans ON COMMIT DROP AS
   SELECT s.*, i.lpn, i."orderNumber", i.sku, i."serialNumber", i."trackingNumber", i.status,
+         CASE WHEN NOT i."asnOnly" AND NOT i."reportPending" THEN nullif(i."receivedDate",'') END AS receipt,
          p."routeNumber", m."stagingLocation"
   FROM "PickWaveScan" s JOIN seed_input b ON s."pickWaveId"=b.wave AND s."createdAt" BETWEEN b.lo AND b.hi
   LEFT JOIN "WmsInventoryItem" i ON i.lpn=upper(trim(s."scannedValue"))
@@ -36,11 +37,11 @@ BEGIN
          (SELECT min("createdAt") FROM seed_scans), 'pick-wave-import', (SELECT max("createdAt") FROM seed_scans),
          'Imported Pick Wave observations. No prior physical count to compare.'
   FROM "PickWave" w WHERE w.id=b.wave;
-  INSERT INTO "PropertyUnit" (id,lpn,"orderNumber",sku,"serialNumber","trackingNumber","firstSeenAt","lastSeenAt","lastAuditId")
-  SELECT gen_random_uuid()::text, lpn,"orderNumber",sku,"serialNumber","trackingNumber",min("createdAt"),max("createdAt"),run_id
-    FROM seed_scans WHERE lpn IS NOT NULL GROUP BY lpn,"orderNumber",sku,"serialNumber","trackingNumber";
-  INSERT INTO "PropertyAuditLine" ("auditId",lpn,"unitId",expected,"orderNumber",sku,"serialNumber","trackingNumber","wmsStatus",route,lane)
-  SELECT DISTINCT ON (s.lpn) run_id,s.lpn,u.id,false,s."orderNumber",s.sku,s."serialNumber",s."trackingNumber",
+  INSERT INTO "PropertyUnit" (id,lpn,"orderNumber",sku,"receivedDate","serialNumber","trackingNumber","firstSeenAt","lastSeenAt","lastAuditId")
+  SELECT gen_random_uuid()::text, lpn,"orderNumber",sku,receipt,"serialNumber","trackingNumber",min("createdAt"),max("createdAt"),run_id
+    FROM seed_scans WHERE lpn IS NOT NULL GROUP BY lpn,"orderNumber",sku,receipt,"serialNumber","trackingNumber";
+  INSERT INTO "PropertyAuditLine" ("auditId",lpn,"unitId",expected,"orderNumber",sku,"receivedDate","serialNumber","trackingNumber","wmsStatus",route,lane)
+  SELECT DISTINCT ON (s.lpn) run_id,s.lpn,u.id,false,s."orderNumber",s.sku,s.receipt,s."serialNumber",s."trackingNumber",
     trim(s.status),coalesce(s."routeNumber",''),coalesce(s."stagingLocation",'')
     FROM seed_scans s JOIN "PropertyUnit" u ON u.lpn=s.lpn ORDER BY s.lpn,s.matched DESC,s."createdAt",s.id;
   INSERT INTO "PropertyObservation" (id,"auditId","unitId",lpn,value,source,"sourceScanId","operatorId","observedAt")
