@@ -5,12 +5,12 @@ import { dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
 import { lookupNames, parseLookup, type Lookup } from "@/lib/dmp-core";
 import type { SyncPlan, SyncProgress, SyncReport } from "@/lib/dmp-deliveries";
 
-type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number };
+type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number; targetedDates: number };
 function notify(launch: DmpLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SyncProgress) {
   if (launch && window.opener && !window.opener.closed)
     window.opener.postMessage(dmpProgress(launch, state, run), launch.openerOrigin);
 }
-type Props = { launch: DmpLaunch | null; today: string; bookmark: string; connectionId?: string; prepare: (lookup: Lookup) => void };
+type Props = { initialDispatch?: string; launch: DmpLaunch | null; today: string; bookmark: string; connectionId?: string; prepare: (lookup: Lookup) => void };
 const stamp = (s: string) =>
   new Date(s).toLocaleString("en-US", {
     timeZone: "America/Chicago",
@@ -89,8 +89,9 @@ function SyncSpeed({ run, running }: { run: SyncProgress; running: boolean }) {
   );
 }
 
-export default function DmpSyncPanel({ launch, today, connectionId, bookmark, prepare }: Props) {
-  const [dispatch, setDispatch] = useState(launch?.dispatch ?? new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
+export default function DmpSyncPanel({ initialDispatch, launch, today, connectionId, bookmark, prepare }: Props) {
+  const requestedDispatch = launch?.dispatch ?? initialDispatch;
+  const [dispatch, setDispatch] = useState(requestedDispatch ?? new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
   const [mode, setMode] = useState<string>(launch?.mode ?? "morning");
   const [budget, setBudget] = useState(defaultBudget);
   const [plan, setPlan] = useState<Preview>();
@@ -279,9 +280,15 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                     sync · {plan.inventoryAt ? stamp(plan.inventoryAt) + " CT" : "none recorded"}.
                   </p>
                 )}
+                {plan.targetedDates > 0 && (
+                  <p>
+                    For {plan.targetedDates} additional {plan.targetedDates === 1 ? "date" : "dates"}, DMP will
+                    check the relevant orders individually and verify missing delivery IDs.
+                  </p>
+                )}
                 {!!plan.skippedDates && (
                   <p className="text-warning-content bg-warning p-2 rounded">
-                    {plan.skippedDates} more future dates outside the 12-date limit.
+                    Some appointments on {plan.skippedDates} future {plan.skippedDates === 1 ? "date" : "dates"} have no usable order or delivery ID. This sync will be partial.
                   </p>
                 )}
                 <p>
@@ -313,8 +320,8 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
             <h2 className="text-xl font-semibold">
               {phase[active.phase]} · {active.dispatch}
             </h2>
-            {launch && launch.dispatch !== active.dispatch && (
-              <p className="alert alert-warning">An earlier sync is unfinished. Resolve it before starting the requested sync for {launch.dispatch}.</p>
+            {requestedDispatch && requestedDispatch !== active.dispatch && (
+              <p className="alert alert-warning">An earlier sync is unfinished. Resolve it before starting the requested sync for {requestedDispatch}.</p>
             )}
             <p className="text-sm" role="status">
               {active.completed} of {active.total + active.deferred} checks processed {active.next && " · " + active.next}

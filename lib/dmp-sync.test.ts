@@ -361,6 +361,66 @@ test(
         "WK567890",
       );
       assert.equal(await prisma.dmpDelivery.count(), 12);
+
+      // A second morning can discover many more dates than the initial run.
+      // Include two appointments on the same order, even beyond the daily report cap.
+      const future = (n: number) => new Date(Date.parse(draft.today) + n * 86400000).toISOString().slice(0, 10);
+      const appointments = Array.from({ length: 26 }, (_, i) =>
+        record(String(1000 + i), "LATER" + Math.min(i, 24), future(i + 2), "Order processed"),
+      );
+      await prisma.propertyUnit.createMany({
+        data: appointments.slice(0, 25).map((r, i) => ({
+          lpn: "QA" + i,
+          orderNumber: r.customerDetail.custOrdId,
+          sku: "ITEM",
+          serialNumber: "",
+          trackingNumber: "",
+          firstSeenAt: new Date(),
+          lastSeenAt: new Date(),
+          lastAuditId: "fixture",
+        })),
+        skipDuplicates: true,
+      });
+      await prisma.dmpDelivery.createMany({
+        data: appointments.map((r) => ({
+          referenceId: r.referenceId,
+          orderNumber: r.customerDetail.custOrdId,
+          day: r.deliveryDate,
+          outcome: "Order processed",
+          syncId: fresh.id,
+          checkedAt: new Date(),
+          observation: parseDeliveries(body(r), { kind: "date", query: r.deliveryDate })[0],
+        })),
+      });
+      const full = await makePlan(future(1), "morning", 0);
+      assert.equal(full.dates.length, 12);
+      assert.equal(preview(full).targetedDates, 17);
+      assert.equal(full.skippedDates, 0);
+      const requests: string[] = [];
+      let run = await start(operator, full, preview(full).digest);
+      for (let i = 0; !run.finished && i < 60; i++) {
+        run = await step(run.id, operator, false, "step", async (lookup) => {
+          requests.push(lookup.kind + ":" + lookup.query);
+          const matches = appointments.filter((r) =>
+            lookup.kind === "date"
+              ? r.deliveryDate === lookup.query
+              : lookup.kind === "order"
+                ? r.customerDetail.custOrdId === lookup.query && r.referenceId !== "1025"
+                : r.referenceId === lookup.query,
+          );
+          return ok(body(...matches));
+        });
+        assert.equal(run.error, "");
+      }
+      assert.equal(run.phase, "complete");
+      assert.equal(requests.filter((q) => q.startsWith("date:")).length, 12);
+      assert.equal(requests.filter((q) => q === "order:LATER24").length, 1);
+      assert.ok(requests.includes("id:1025"));
+      assert.equal(
+        await prisma.dmpDelivery.count({ where: { syncId: run.id, orderNumber: { startsWith: "LATER" } } }),
+        26,
+      );
+      await prisma.propertyUnit.deleteMany({ where: { lastAuditId: "fixture" } });
     } finally {
       await prisma.$disconnect();
     }

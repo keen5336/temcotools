@@ -131,22 +131,23 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
   const resolved = new Set(
     decisions.filter((d) => ["Rescheduled", "Later delivery"].includes(d.flag)).map((d) => d.delivery.id),
   );
-  const extra = new Set<string>();
+  const uncovered = new Set<string>();
   for (const row of history) {
     const d = row.observation as Delivery;
     if (!d.order || !d.lines.some(physical)) continue;
     if (row.outcome === "Missed with attempt") {
       if (!resolved.has(d.id)) add({ order: d.order, id: d.id, reason: "Unresolved attempt" });
     } else if (!["Delivered", "Cancelled"].includes(row.outcome) && relevant.has(d.order)) {
+      // Limit full-day reports, never discard the appointments beyond them.
+      // followUps deduplicates missing orders and fallbackTasks verifies missing IDs.
       if (row.day >= today && !days.has(row.day)) {
-        extra.add(row.day);
-        if (days.size >= 12) continue;
-        days.add(row.day);
+        if (days.size < 12) days.add(row.day);
+        else if (!parseLookup("order", d.order) && !parseLookup("id", d.id)) uncovered.add(row.day);
       }
       add({ order: d.order, id: d.id, day: d.day, reason: "Previous appointment" });
     }
   }
-  plan.skippedDates = [...extra].filter((day) => !days.has(day)).length;
+  plan.skippedDates = uncovered.size;
   // Carry over an approved incomplete morning's remaining candidates, including
   // new inventory that may now be older than the initial discovery window.
   if (lastPartial) {
@@ -184,6 +185,10 @@ export function preview(plan: SyncPlan) {
   return {
     ...summary,
     orders: new Set(seeds.map((s) => s.order)).size,
+    targetedDates: new Set(
+      seeds.filter((s) => s.day && s.day >= plan.today && !plan.dates.includes(s.day) &&
+        (parseLookup("order", s.order) || parseLookup("id", s.id))).map((s) => s.day),
+    ).size,
     digest: createHash("sha256").update(JSON.stringify(plan)).digest("hex"),
   };
 }

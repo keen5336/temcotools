@@ -73,14 +73,26 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
   const [refresh, update] = useState(0);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    // The operator completes each prerequisite in a separate window.
+    const recheck = () => update((n) => n + 1);
+    window.addEventListener("focus", recheck);
+    return () => window.removeEventListener("focus", recheck);
+  }, []);
+  useEffect(() => {
     let disposed = false;
     if (dispatch)
       send<Plan>({ action: "preview", dispatch })
         .then((p) => {
-          if (!disposed) setPlan(p);
+          if (!disposed) {
+            setPlan(p);
+            setError("");
+          }
         })
         .catch((e) => {
-          if (!disposed) setError(e.message);
+          if (!disposed) {
+            setPlan(undefined);
+            setError(e.message);
+          }
         });
     return () => {
       disposed = true;
@@ -119,10 +131,10 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
     {
       title: "Sync with DMP",
       ok: plan?.dmpReady,
-      url: "/tools/dmp",
+      url: "/tools/dmp?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.dmpReady
         ? "Completed " + time(s?.dmpAt)
-        : "In DMP, choose Connect Temco → Actions → Morning sync for this dispatch. Finish all batches after updating inventory and the manifest.",
+        : plan?.dmpMessage || "Choose the dispatch date and check Morning sync status.",
     },
   ];
   return (

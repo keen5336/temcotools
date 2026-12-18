@@ -20,7 +20,7 @@ function stateLabel(result: Summary) {
   return result.rowCount === 1 ? "1 row" : result.rowCount + " rows";
 }
 
-export default function DmpManager({history, today, copy, launch}: {launch: DmpLaunch | null; history: Summary[]; today: string; copy: boolean}) {
+export default function DmpManager({history, today, copy, launch, initialDispatch}: {initialDispatch?: string; launch: DmpLaunch | null; history: Summary[]; today: string; copy: boolean}) {
   const [sync,setSync]=useState(true);
   const [recent, setRecent] = useState(history);
   const [form, setForm] = useState<Lookup>({ kind: "date", query: today });
@@ -99,7 +99,7 @@ export default function DmpManager({history, today, copy, launch}: {launch: DmpL
       <button className={"join-item btn "+(sync?"btn-primary":"")} disabled={!!busy} aria-pressed={sync} onClick={()=>setSync(true)}>Delivery sync</button>
       <button className={"join-item btn "+(!sync?"btn-primary":"")} aria-pressed={!sync} onClick={()=>setSync(false)}>Individual lookup</button>
     </div>}
-    {sync ? <DmpSyncPanel launch={launch} today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :
+    {sync ? <DmpSyncPanel initialDispatch={initialDispatch} launch={launch} today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :
     <div className="grid gap-5 lg:grid-cols-[16rem_minmax(0,1fr)] items-start">
       <section className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-1">
         <div className="card bg-base-100 border border-base-300"><div className="card-body gap-4">

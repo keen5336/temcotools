@@ -87,6 +87,38 @@ async function preparation(tx: Tx, dispatch: string) {
     plan?.inventoryAt === stamp(wms.createdAt) &&
     !!manifest &&
     sync.startedAt >= manifest.createdAt;
+  // A full-day report for this date inside another dispatch's run doesn't
+  // include the selected manifest as a source. Never substitute that run.
+  let dmpMessage = "";
+  const current = sync && isSameWarehouseDay(sync.startedAt);
+  if (!current) {
+    const recent = await tx.dmpSync.findFirst({
+      where: { plan: { path: ["mode"], equals: "morning" } },
+      orderBy: { startedAt: "desc" },
+      select: { startedAt: true, plan: true, phase: true },
+    });
+    const otherDispatch = (recent?.plan as SyncPlan | undefined)?.dispatch;
+    if (recent && isSameWarehouseDay(recent.startedAt) && otherDispatch && otherDispatch !== dispatch) {
+      const state = recent.phase === "limited" ? " (partial)" : "";
+      dmpMessage = "The latest Morning sync was for " + otherDispatch + state + ". ";
+    } else {
+      dmpMessage = "No Morning sync for this dispatch today. ";
+    }
+  } else if (sync.phase === "cancelled") {
+    dmpMessage = "The last Morning sync was cancelled. ";
+  } else if (!sync.finishedAt) {
+    dmpMessage = "Resume the unfinished Morning sync for " + dispatch + " in DMP Manager.";
+  } else if (sync.phase === "limited") {
+    dmpMessage = "Partial sync for " + dispatch + ". " +
+      (plan?.skippedDates ? "Future dates omitted (" + plan.skippedDates + "). " : "Follow-up checks were left unfinished. ");
+  } else if (!wms || plan?.inventoryAt !== stamp(wms.createdAt)) {
+    dmpMessage = "The current WMS inventory was not included. ";
+  } else if (!manifest || sync.startedAt < manifest.createdAt) {
+    dmpMessage = "The current manifest was not included. ";
+  }
+  if (!dmpReady && (!current || sync.finishedAt || sync.phase === "cancelled")) {
+    dmpMessage += "After WMS and the manifest are ready, run Morning sync for " + dispatch + " in DMP Manager.";
+  }
   const sources = {
     inventoryId: wms?.id ?? null,
     inventoryAt: stamp(wms?.createdAt),
@@ -108,6 +140,7 @@ async function preparation(tx: Tx, dispatch: string) {
     inventoryReady,
     manifestReady,
     dmpReady,
+    dmpMessage,
     ready: inventoryReady && manifestReady && dmpReady && !prior?.active,
     digest: fingerprint(sources),
   };

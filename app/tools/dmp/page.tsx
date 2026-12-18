@@ -1,3 +1,4 @@
+import { parseLookup } from "@/lib/dmp-core";
 import { dmpLaunch } from "@/lib/dmp-relay";
 import NavBar from "@/components/NavBar";
 import DmpManager from "@/components/dmp/DmpManager";
@@ -16,7 +17,7 @@ export default async function DmpPage({ searchParams }: { searchParams: Promise<
   return <div className="min-h-screen bg-base-200">
     {!launch && <NavBar session={session} />}
     <main className="max-w-[1500px] mx-auto px-4 py-7">
-      <DmpManager launch={launch} history={history} today={warehouseCalendarDay()} copy={process.env.TEMCO_DEV_MODE === "copy"} />
+      <DmpManager initialDispatch={parseLookup("date", query.dispatch)?.query} launch={launch} history={history} today={warehouseCalendarDay()} copy={process.env.TEMCO_DEV_MODE === "copy"} />
     </main>
   </div>;
 }

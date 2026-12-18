@@ -148,10 +148,19 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const plan = await makePlan(dispatch, "morning", 25);
     assert.ok(plan.seeds.some((s) => s.order === "ORDER2" && s.reason === "Physical inventory"));
     assert.equal((await previewAudit(dispatch)).dmpReady, false);
+    const other = await prisma.dmpSync.create({
+      data: { userId: actor, phase: "limited", plan: { ...plan, dispatch: plan.today, skippedDates: 16 }, deferred: [], finishedAt: new Date() },
+    });
+    const mismatch = await previewAudit(dispatch);
+    assert.equal(mismatch.ready, false);
+    assert.ok(mismatch.dmpMessage.includes(plan.today + " (partial)"));
+    assert.ok(mismatch.dmpMessage.includes("Morning sync for " + dispatch));
+    await prisma.dmpSync.delete({where:{id:other.id}});
     const dmp = await prisma.dmpSync.create({
       data: { userId: actor, phase: "limited", plan, deferred: [], finishedAt: new Date() },
     });
     assert.equal((await previewAudit(dispatch)).dmpReady, false);
+    assert.match((await previewAudit(dispatch)).dmpMessage, /Partial sync/);
     await prisma.dmpSync.update({ where: { id: dmp.id }, data: { phase: "complete" } });
     const delivery = {
       id: "d",
@@ -177,6 +186,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     });
     const review = await previewAudit(dispatch);
     assert.ok(review.ready);
+    assert.equal(review.dmpMessage, "");
     await assert.rejects(beginAudit(dispatch, "changed", actor));
     const id = await beginAudit(dispatch, review.digest, actor);
     await assert.rejects(beginAudit(dispatch, review.digest, actor));
