@@ -1,11 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
 import { lookupNames, type Lookup } from "@/lib/dmp-core";
 import type { SyncPlan, SyncProgress, SyncReport } from "@/lib/dmp-deliveries";
 
 type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number };
-type Props = { today: string; bookmark: string; connectionId?: string; prepare: (lookup: Lookup) => void };
+function notify(launch: DmpLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SyncProgress) {
+  if (launch && window.opener && !window.opener.closed)
+    window.opener.postMessage(dmpProgress(launch, state, run), launch.openerOrigin);
+}
+type Props = { launch: DmpLaunch | null; today: string; bookmark: string; connectionId?: string; prepare: (lookup: Lookup) => void };
 const stamp = (s: string) =>
   new Date(s).toLocaleString("en-US", {
     timeZone: "America/Chicago",
@@ -24,6 +29,7 @@ async function request<T>(action: string, fields: object = {}): Promise<T> {
   if (!response.ok) throw Error(result.error || "Check saved progress before continuing.");
   return result;
 }
+const defaultBudget = 25;
 const card = "rounded-2xl bg-base-100 border border-base-300 p-5 space-y-4 min-w-0";
 const phase: Record<string, string> = {
   dates: "Delivery dates",
@@ -35,10 +41,10 @@ const phase: Record<string, string> = {
   limited: "Partial",
 };
 
-export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }: Props) {
-  const [dispatch, setDispatch] = useState(new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
-  const [mode, setMode] = useState("morning");
-  const [budget, setBudget] = useState(25);
+export default function DmpSyncPanel({ launch, today, connectionId, bookmark, prepare }: Props) {
+  const [dispatch, setDispatch] = useState(launch?.dispatch ?? new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
+  const [mode, setMode] = useState<string>(launch?.mode ?? "morning");
+  const [budget, setBudget] = useState(defaultBudget);
   const [plan, setPlan] = useState<Preview>();
   const [runs, setRuns] = useState<SyncProgress[]>([]);
   const [admin, setAdmin] = useState(false);
@@ -53,6 +59,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
     const data = await request<{ runs: SyncProgress[]; admin: boolean }>("status");
     setRuns(data.runs);
     setAdmin(data.admin);
+    return data.runs.find(r => !r.finished);
   }
   async function handle(fn: () => Promise<void>) {
     setError("");
@@ -60,6 +67,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
     try {
       await fn();
     } catch (e) {
+      notify(launch, "error");
       setError(e instanceof Error ? e.message : "Check saved progress.");
       await checkStatus().catch(() => {});
     } finally {
@@ -68,18 +76,35 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
   }
   useEffect(() => {
     pause.current = false;
-    const timer = setTimeout(
-      () =>
-        void checkStatus()
-          .catch(() => setError("Unable to load saved progress. Refresh to try again."))
-          .finally(() => setBusy(false)),
-      0,
-    );
+    let disposed = false;
+    const timer = setTimeout(async () => {
+      try {
+        const current = await checkStatus();
+        if (disposed || !launch) return;
+        if (current) {
+          if (current.mine) notify(launch, "paused", current);
+          else notify(launch, "error");
+          return;
+        }
+        // Opening the widget can preview saved data, but never starts a DMP request.
+        const preview = await request<Preview>("preview", { mode: launch.mode, dispatch: launch.dispatch, budget: defaultBudget });
+        if (disposed) return;
+        setPlan(preview);
+        notify(launch, "preview");
+      } catch (e) {
+        if (disposed) return;
+        notify(launch, "error");
+        setError(e instanceof Error ? e.message : "Unable to load saved progress. Refresh to try again.");
+      } finally {
+        if (!disposed) setBusy(false);
+      }
+    }, 0);
     return () => {
+      disposed = true;
       clearTimeout(timer);
       pause.current = true;
     };
-  }, []);
+  }, [launch]);
   async function show(run: SyncProgress) {
     const report = await request<SyncReport>("report", { id: run.id });
     setView({ run, report });
@@ -97,6 +122,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
     setPlan(undefined);
     while (true) {
       const row = result;
+      notify(launch, pause.current ? "paused" : "running", row);
       setRuns((old) => [row, ...old.filter((r) => r.id !== row.id)].slice(0, 12));
       if (result.finished || result.phase === "review") {
         if (result.phase !== "cancelled") await show(result);
@@ -115,7 +141,10 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
             {error}
           </p>
         )}
-        {!connectionId && (
+        {!connectionId && launch && !busy && (
+          <p className="alert alert-warning">Check the original DMP tab. If you reconnected, close this window and reopen Actions there.</p>
+        )}
+        {!connectionId && !launch && (
           <p className="text-sm">
             Sign in to{" "}
             <a className="link" target="_blank" rel="noreferrer" href="https://dmp.extapps.homedepot.com/">
@@ -145,7 +174,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
             >
               <label className="text-sm">
                 Coverage
-                <select className="select mt-1 w-full" value={mode} onChange={(e) => setMode(e.target.value)}>
+                <select className="select mt-1 w-full" disabled={!!launch} value={mode} onChange={(e) => setMode(e.target.value)}>
                   <option value="morning">Morning audit</option>
                   <option value="date">One date</option>
                 </select>
@@ -155,6 +184,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
                 <input
                   className="input mt-1 w-full min-w-0"
                   type="date"
+                  disabled={!!launch}
                   value={dispatch}
                   onChange={(e) => setDispatch(e.target.value)}
                 />
@@ -212,7 +242,10 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
               <button
                 className="btn btn-primary"
                 disabled={busy || !dispatch}
-                onClick={() => handle(async () => setPlan(await request<Preview>("preview", options)))}
+                onClick={() => handle(async () => {
+                  setPlan(await request<Preview>("preview", options));
+                  notify(launch, "preview");
+                })}
               >
                 Preview sync
               </button>
@@ -223,6 +256,9 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
             <h2 className="text-xl font-semibold">
               {phase[active.phase]} · {active.dispatch}
             </h2>
+            {launch && launch.dispatch !== active.dispatch && (
+              <p className="alert alert-warning">An earlier sync is unfinished. Resolve it before starting the requested sync for {launch.dispatch}.</p>
+            )}
             <p className="text-sm" role="status">
               {active.completed} of {active.total} checks saved {active.next && " · " + active.next}
             </p>
@@ -305,7 +341,7 @@ export default function DmpSyncPanel({ today, connectionId, bookmark, prepare }:
       <aside className={card}>
         <div className="flex justify-between items-center">
           <h2 className="font-semibold">Warehouse history</h2>
-          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => handle(checkStatus)}>
+          <button className="btn btn-xs btn-ghost" disabled={busy} onClick={() => handle(async () => { await checkStatus(); })}>
             Refresh
           </button>
         </div>

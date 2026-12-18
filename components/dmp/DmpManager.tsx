@@ -1,7 +1,8 @@
 "use client";
 
+import type { DmpLaunch } from "@/lib/dmp-relay";
 import DmpSyncPanel from "./DmpSyncPanel";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { RelayConnection, RelayStatus } from "@/lib/api-relay/types";
 import { column, columns, followUp, lookupNames, parseLookup, type Check, type Lookup, type LookupKind, type Summary } from "@/lib/dmp-core";
 
@@ -19,7 +20,7 @@ function stateLabel(result: Summary) {
   return result.rowCount === 1 ? "1 row" : result.rowCount + " rows";
 }
 
-export default function DmpManager({history, today, copy}: {history: Summary[]; today: string; copy: boolean}) {
+export default function DmpManager({history, today, copy, launch}: {launch: DmpLaunch | null; history: Summary[]; today: string; copy: boolean}) {
   const [sync,setSync]=useState(true);
   const [recent, setRecent] = useState(history);
   const [form, setForm] = useState<Lookup>({ kind: "date", query: today });
@@ -30,23 +31,25 @@ export default function DmpManager({history, today, copy}: {history: Summary[]; 
   const [error, setError] = useState("");
   const [check, setCheck] = useState<Check>();
   const [saved, setSaved] = useState(false);
-  const connected = connections.find(c => c.id === chosen) ?? (connections.length === 1 ? connections[0] : null);
+  const connected = launch
+    ? connections.find(c => c.id === launch.connectionId && c.origin === launch.openerOrigin)
+    : connections.find(c => c.id === chosen) ?? (connections.length === 1 ? connections[0] : null);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     try {
       const res = await fetch("/api/api-relay/status", { method: "POST", body:"{}", headers: {"Content-Type":"application/json"} });
       if (!res.ok) throw Error();
       const data: RelayStatus = await res.json();
       const tabs = data.connections.filter(c => c.relayId === "dmp" && c.ready && !c.sleeping);
       setConnections(tabs);
-      setStatus(data.serviceError || "DMP disconnected");
+      setStatus(data.serviceError || (launch ? "Original DMP tab disconnected" : "DMP disconnected"));
     } catch { setConnections([]); setStatus("Connection unavailable"); }
-  }
+  }, [launch]);
   useEffect(() => {
     const start = setTimeout(refresh, 0);
     window.addEventListener("focus", refresh);
     return () => { clearTimeout(start); window.removeEventListener("focus", refresh); };
-  }, []);
+  }, [refresh]);
 
   async function load(savedId?: string) {
     if (busy) return;
@@ -79,23 +82,24 @@ export default function DmpManager({history, today, copy}: {history: Summary[]; 
   const bookmark = copy ? "Connect Temco Dev" : "Connect Temco";
   return <div className="space-y-5">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div><h1 className="text-2xl font-semibold">DMP Manager</h1>
+      <div><h1 className="text-2xl font-semibold">{launch ? "DMP delivery sync" : "DMP Manager"}</h1>
         <p className="text-sm text-base-content/70 mt-1">Shakopee · 5288 &nbsp; / &nbsp; Read-only DMP connection</p></div>
       <div className="flex flex-wrap items-center gap-2">
         <span className={"status "+(connected ? "status-success" : "status-warning")} />
-        {connections.length > 1 ? <select aria-label="DMP connection" value={chosen} className="select select-sm w-auto"
+        {!launch && connections.length > 1 ? <select aria-label="DMP connection" value={chosen} className="select select-sm w-auto"
           onChange={e=>setChosen(e.target.value)} disabled={!!busy}>
           <option value="">Choose a DMP tab</option>
           {connections.map((c,i)=><option key={c.id} value={c.id}>{c.dmpUser || "DMP"} · Tab {i+1}</option>)}
         </select> : <span role="status" className="text-sm">{connected ? "DMP connected" : status}</span>}
         <button className="btn btn-sm btn-outline" disabled={!!busy} onClick={refresh}>Check connection</button>
+        {launch && <button className="btn btn-sm" onClick={() => window.close()}>Close window</button>}
       </div>
     </header>
-    <div role="group" aria-label="DMP workflow" className="join">
+    {(!launch || !sync) && <div role="group" aria-label="DMP workflow" className="join">
       <button className={"join-item btn "+(sync?"btn-primary":"")} disabled={!!busy} aria-pressed={sync} onClick={()=>setSync(true)}>Delivery sync</button>
       <button className={"join-item btn "+(!sync?"btn-primary":"")} aria-pressed={!sync} onClick={()=>setSync(false)}>Individual lookup</button>
-    </div>
-    {sync ? <DmpSyncPanel today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :
+    </div>}
+    {sync ? <DmpSyncPanel launch={launch} today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :
     <div className="grid gap-5 lg:grid-cols-[16rem_minmax(0,1fr)] items-start">
       <section className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-1">
         <div className="card bg-base-100 border border-base-300"><div className="card-body gap-4">

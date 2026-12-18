@@ -25,7 +25,8 @@ export async function GET(request: NextRequest) {
     const config = { name: definition.name, relayId: definition.id, relayRevision: definition.revision, pathPrefix: definition.pathPrefix, ...(legacy ? {} : { pathname }), temcoOrigin: base.origin, wsUrl: ws.href, allowedOrigins: legacy ? definition.origins : [origin], maxConcurrent: MAX_CONCURRENT, maxResponseBytes: MAX_RESPONSE_BYTES };
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
-    const workflow = ["wms", "routeplanner"].includes(definition.id)
+    const workflow = (definition.id === "dmp" && process.env.TEMCO_DEV_MODE !== "live") ||
+      (process.env.TEMCO_DEV_MODE !== "copy" && ["wms", "routeplanner"].includes(definition.id))
       ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
         "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
       : "";

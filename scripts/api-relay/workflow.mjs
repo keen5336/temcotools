@@ -1,19 +1,21 @@
 // The site-specific handlers live in the managed relay definitions. Keep their
 // original closures, decisions and confirmation buttons. Unknown drawers stay intact.
 export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
+  if (!window.HTMLDialogElement) return;
+  const dmp = config.relayId === "dmp";
   const planner = config.relayId === "routeplanner";
   const drawer = ui.actions.firstElementChild;
-  const toggle = ui.controls.lastElementChild;
-  if (!drawer || !toggle?.textContent.startsWith("Actions") || !window.HTMLDialogElement) return;
-  const buttons = [...drawer.querySelectorAll("button")];
+  const toggle = dmp ? document.createElement("button") : ui.controls.lastElementChild;
+  if (!dmp && (!drawer || !toggle?.textContent.startsWith("Actions"))) return;
+  const buttons = drawer ? [...drawer.querySelectorAll("button")] : [];
   const find = label => buttons.find(button => button.textContent === label);
   const load = find("Load Manifest to Temco");
   const checkout = find("Check Out Ready Drivers");
   const blockers = find("Scan Blockers");
   const sync = find("Sync");
-  const boardDate = drawer.querySelector("input");
-  const output = drawer.lastElementChild;
-  if (!output || (planner ? !load || buttons.length !== 1 :
+  const boardDate = drawer?.querySelector("input");
+  const output = dmp ? document.createElement("div") : drawer.lastElementChild;
+  if (!output || !dmp && (planner ? !load || buttons.length !== 1 :
     !checkout || !blockers || !sync || !boardDate || !find("Set Staging Lanes") || buttons.length !== 4)) return;
   const autoOpen = planner && drawer.style.display !== "none";
   const make = (tag, cls = "", text = "") => {
@@ -29,10 +31,10 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     return el;
   };
   const dialog = make("dialog", "temco-flow");
-  dialog.setAttribute("aria-label", planner ? "Route Planner actions" : "WMS actions");
+  const name = dmp ? "DMP" : planner ? "Route Planner" : "WMS";
+  dialog.setAttribute("aria-label", name + " actions");
   const shell = make("div", "tf-shell");
   const nav = make("nav", "tf-sidebar");
-  const name = planner ? "Route Planner" : "WMS";
   nav.append(make("div", "tf-logo", "TemcoTools"), make("div", "tf-caption", name + " actions"));
   const body = make("div", "tf-body");
   const top = make("header", "tf-top");
@@ -55,9 +57,13 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     date.value = boardDate.value.replaceAll("/", "-");
     output.replaceChildren();
   };
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone:"America/Chicago" }).format(new Date());
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const today = ["year", "month", "day"].map(type => parts.find(p => p.type === type).value).join("-");
   const tomorrow = new Date(Date.parse(today + "T00:00:00Z") + 86400000).toISOString().slice(0,10);
   const setDate = value => {
+    syncStage = 1;
     date.value = value;
     output.replaceChildren();
     update();
@@ -85,13 +91,17 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   dialog.append(shell);
   const style = make("style", "", css);
   ui.panel.append(style, dialog);
-  ui.actions.hidden = true;
+  if (dmp) {
+    toggle.type = "button";
+    toggle.style.marginLeft = "auto";
+    ui.controls.append(toggle);
+  } else ui.actions.hidden = true;
   ui.box.style.width = "300px";
   toggle.textContent = "Actions ↗";
   toggle.onclick = () => { if (!dialog.open) dialog.showModal(); };
 
-  let active, popup, nonce;
-  const entries = planner ? { manifest: "Route Manifest" } : {
+  let active, popup, nonce, watch, syncStage = 1;
+  const entries = dmp ? { morning: "Morning sync", date: "Sync one date" } : planner ? { manifest: "Route Manifest" } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
   };
@@ -101,7 +111,9 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     return [id, item];
   });
   nav.append(make("div", "tf-foot", "Shakopee, MN · Central time"));
+  const syncSteps = ["DMP connection", "Review plan", "Sync deliveries", "Result"];
   const titles = {
+    morning: syncSteps, date: syncSteps,
     staging: ["Dispatch date", "Manifest", "Review lanes", "WMS result"],
     inventory: ["WMS connection", "Update inventory", "Result"],
     wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
@@ -118,9 +130,10 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       return li;
     }));
   }
-  const usesTemco = id => ["staging", "inventory", "wave"].includes(id);
+  const usesTemco = id => dmp || ["staging", "inventory", "wave"].includes(id);
   function select(id) {
     if (active === id) return;
+    syncStage = 1;
     active = id;
     for (const [key, item] of menu) {
       if (key === id) item.setAttribute("aria-current", "page");
@@ -129,11 +142,14 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     heading.textContent = planner ? "Load Manifest to Temco" : entries[id];
     const staging = id === "staging";
     dates.hidden = planner || id === "inventory";
-    question.textContent = planner ? "Check the date and selected drivers" :
+    question.textContent = dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
+      planner ? "Check the date and selected drivers" :
       staging ? "What date are you setting lanes for?" :
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
+      morning: "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
+      date: "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
       staging: "We’ll check for a manifest loaded today in Shakopee. Review the proposed lanes before approving any changes.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
       wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
@@ -146,7 +162,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     boardButton.hidden = usesTemco(id);
     if (!planner) {
       output.replaceChildren();
-      if (staging) date.value = tomorrow;
+      if (staging || id === "morning") date.value = tomorrow;
       else if (usesTemco(id)) date.value = today;
       else board();
     }
@@ -155,14 +171,22 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   }
   function update() {
     const text = output.textContent;
-    const busy = planner ? load.disabled : checkout.disabled;
+    const busy = dmp ? Boolean(popup && !popup.closed) : planner ? load.disabled : checkout.disabled;
     const inventory = active === "inventory";
     for (const [, item] of menu) item.disabled = busy;
     date.disabled = boardButton.disabled = confirm.disabled = busy;
     results.hidden = !text;
     backup.hidden = active !== "wave";
     backup.disabled = busy;
-    if (usesTemco(active)) {
+    if (dmp) {
+      const connected = Boolean(getConnectionId());
+      todayButton.disabled = tomorrowButton.disabled = busy;
+      confirm.disabled = !busy && !connected && ui.controls.firstElementChild.disabled;
+      confirm.textContent = busy ? "Return to sync →" : connected ? "Preview sync →" : "Connect DMP";
+      note.textContent = busy ? "Keep this tab open. Continue in the TemcoTools window." :
+        connected ? "This DMP tab is connected. You’ll confirm the plan before any delivery checks." : ui.status.textContent;
+      progress(!connected ? 0 : syncStage);
+    } else if (usesTemco(active)) {
       const connected = Boolean(getConnectionId());
       const pairing = ui.controls.firstElementChild.disabled && !connected;
       note.textContent = connected ? (/^Session /.test(ui.status.textContent) ? ui.status.textContent : "Connected to WMS. Keep this tab open.") :
@@ -190,6 +214,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   }
   function run(spreadsheet = false) {
     if (planner) return load.click();
+    if (dmp && popup && !popup.closed) return popup.focus();
     if (!spreadsheet && active !== "inventory" && !date.reportValidity()) return;
     if (!usesTemco(active)) {
       boardDate.value = date.value;
@@ -205,12 +230,25 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     // Temco's sign-in cookie requires a top-level window. Never put it in an external iframe.
     nonce = crypto.randomUUID();
-    const url = new URL(active === "staging" ? "/tools/staging-lanes/apply" : "/tools/pick-waves/create", config.temcoOrigin);
+    const url = new URL(dmp ? "/tools/dmp" : active === "staging" ? "/tools/staging-lanes/apply" : "/tools/pick-waves/create", config.temcoOrigin);
     url.search = new URLSearchParams({ origin: location.origin, nonce, connectionId: connectionId || "", action: active,
       ...(spreadsheet ? { backup: "1" } : active === "inventory" ? {} : { date: date.value, check: "1" }) });
     const width = Math.round(screen.availWidth * .94);
     const height = Math.round(screen.availHeight * .92);
     popup = window.open(url.href, "_blank", "popup=yes,resizable=yes,scrollbars=yes,width=" + width + ",height=" + height);
+    if (dmp) {
+      syncStage = 1;
+      output.textContent = popup ? "Checking saved progress…" : "Allow popups for this DMP tab and try again.";
+      clearInterval(watch);
+      if (popup) watch = setInterval(() => {
+        if (!popup.closed) return;
+        clearInterval(watch);
+        popup = null;
+        if (syncStage < 3) output.textContent = "If the sync window is still open, continue there. Otherwise preview again to check saved progress or resume.";
+        update();
+      }, 600);
+      return update();
+    }
     if (output.childNodes.length) output.replaceChildren();
     note.textContent = popup ? "Continue in the TemcoTools window." : "Allow Temco popups and try again.";
     if (popup) progress(spreadsheet ? 0 : 1);
@@ -218,6 +256,21 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   date.oninput = () => setDate(date.value);
   function onSwitch(event) {
     if (!popup || event.source !== popup || event.origin !== config.temcoOrigin || event.data?.nonce !== nonce) return;
+    if (dmp) {
+      const { type, state, completed, total, dispatch } = event.data;
+      if (type !== "temco-dmp-progress" || !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
+          completed < 0 || total < completed || !/^20\d\d-\d\d-\d\d$/.test(dispatch)) return;
+      const states = {
+        preview: [1, "Review the plan in TemcoTools."], running: [2, "Syncing deliveries…"],
+        paused: [2, "Sync paused. Resume in TemcoTools."], review: [2, "Review remaining checks in TemcoTools."],
+        complete: [4, "Sync complete."], limited: [3, "Partial report saved."], cancelled: [1, "Sync cancelled."],
+        error: [1, "Check the TemcoTools window for details."],
+      };
+      if (!Object.hasOwn(states, state)) return;
+      syncStage = states[state][0];
+      output.textContent = dispatch + " · " + states[state][1] + (total ? " " + completed + " of " + total + " checks saved." : "");
+      return;
+    }
     if (event.data.type === "temco-staging-lanes-applied" && active === "staging" && event.data.date) {
       date.value = event.data.date;
     }
@@ -231,14 +284,15 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
   }
   if (!planner) window.addEventListener("message", onSwitch);
-  select(planner ? "manifest" : "staging");
+  select(dmp ? "morning" : planner ? "manifest" : "staging");
   const observer = new MutationObserver(update);
   observer.observe(output, { childList:true, subtree:true, characterData:true });
-  observer.observe(planner ? load : checkout, { attributes:true, attributeFilter:["disabled"] });
+  if (!dmp) observer.observe(planner ? load : checkout, { attributes:true, attributeFilter:["disabled"] });
   observer.observe(ui.status, { childList:true });
   observer.observe(ui.controls.firstElementChild, { attributes:true, attributeFilter:["disabled"] });
   if (autoOpen) dialog.showModal();
   return () => {
+    clearInterval(watch);
     observer.disconnect();
     window.removeEventListener("message", onSwitch);
     dialog.close();
