@@ -2,6 +2,7 @@ import { Prisma, type DmpSyncJob } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
 import { lookupNames, parseLookup, type Lookup } from "./dmp-core";
+import { currentPace, pacingStats, tune, type Timing } from "./dmp-pacing";
 import { preview } from "./dmp-plan";
 import {
   alternateLookup,
@@ -19,7 +20,9 @@ import {
   type SyncTask,
 } from "./dmp-deliveries";
 
-type Reader = (lookup: Lookup) => Promise<{ ok?: boolean; status?: number; body?: string }>;
+type Reader = (
+  lookup: Lookup,
+) => Promise<{ ok?: boolean; status?: number; body?: string; retryAfter?: number; error?: string }>;
 type Tx = Prisma.TransactionClient;
 const metadata = {
   id: true,
@@ -44,11 +47,13 @@ function replacement(plan: SyncPlan, order: string) {
 
 function progress(row: Run, user: string): SyncProgress {
   const plan = row.plan as SyncPlan;
-  const next = row.jobs.find((j) => !j.checkedAt);
+  const next = row.jobs.find((j) => !j.checkedAt && j.error) ?? row.jobs.find((j) => !j.checkedAt);
+  const now = Date.now();
   const invalid = next?.kind === "order" && !parseLookup("order", next.query);
   const recover = invalid ? replacement(plan, next.query) : null;
   return {
     id: row.id,
+    pacing: pacingStats(currentPace(plan.pacing, now), now),
     phase: row.phase,
     started: row.startedAt.toISOString(),
     finished: row.finishedAt?.toISOString() ?? null,
@@ -186,7 +191,10 @@ async function advance(tx: Tx, id: string, phase: string, plan: SyncPlan, deferr
   if (done.length !== jobs.length) throw new RelayError("A lookup is still pending.", 409);
   let remaining = plan.budget - (jobs.length - plan.dates.length);
   if (action === "extend") remaining = plan.budget;
-  if (phase === "dates") deferred = followUps(plan, done);
+  if (phase === "dates") {
+    deferred = followUps(plan, done);
+    delete plan.pacing;
+  }
   if (phase === "dates" || phase === "orders" || phase === "fallback") {
     const seen = new Set([...done, ...deferred].map((t) => t.kind + ":" + t.query));
     for (const t of fallbackTasks(plan, done)) if (!seen.has(t.kind + ":" + t.query)) deferred.push(t);
@@ -197,13 +205,52 @@ async function advance(tx: Tx, id: string, phase: string, plan: SyncPlan, deferr
     await tx.dmpSyncJob.createMany({ data: tasks(batch, jobs.length).map((j) => ({ ...j, syncId: id })) });
     await tx.dmpSync.update({
       where: { id },
-      data: { phase: batch.some((t) => t.kind === "order") ? "orders" : "fallback", deferred },
+      data: { plan, phase: batch.some((t) => t.kind === "order") ? "orders" : "fallback", deferred },
     });
   } else if (deferred.length && action !== "finish") {
     await tx.dmpSync.update({ where: { id }, data: { phase: "review", deferred } });
   } else {
     await publish(tx, id, jobs, deferred.length > 0 || plan.skippedDates > 0);
   }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+type Check = { timing: Timing; data?: Delivery[]; error: string | null };
+async function check(job: DmpSyncJob, read: Reader): Promise<Check> {
+  const lookup = { kind: job.kind as Lookup["kind"], query: job.query };
+  const start = Date.now();
+  const timing = (outcome: Timing["outcome"]): Timing => ({ outcome, elapsed: Date.now() - start });
+  const busy = (retryAfter?: number): Check => ({
+    timing: { ...timing("busy"), retryAfter },
+    error: "DMP is busy or timed out. Wait and resume.",
+  });
+  let error = "DMP lookup failed. Check the connection and resume.";
+  try {
+    const r = await read(lookup);
+    if (r.ok && r.status === 200 && typeof r.body === "string") {
+      try {
+        const data = parseDeliveries(r.body, lookup);
+        return { timing: timing("ok"), data, error: null };
+      } catch (e) {
+        if (e instanceof Error) error = e.message;
+      }
+    } else if (lookup.kind !== "date" && (r.status === 400 || r.status === 422)) {
+      // A bad identifier is complete. Keep it visible and allow normal MSN fallback.
+      return { timing: timing("rejected"), data: [], error: "Identifier rejected by DMP (HTTP " + r.status + ")." };
+    } else if (
+      r.status === 408 ||
+      r.status === 429 ||
+      (r.status && r.status >= 500) ||
+      /timed? ?out/i.test(r.error ?? "")
+    ) {
+      return busy(r.retryAfter);
+    } else if (r.status) error = "DMP returned HTTP " + r.status + ". Check your tab and resume.";
+  } catch (e) {
+    if (e instanceof Error && "status" in e && e.status === 429) return busy();
+    if (e instanceof Error && (e.name === "TimeoutError" || /timed? ?out/i.test(e.message))) return busy();
+    if (e instanceof RelayError) error = "Reconnect the DMP tab, then resume.";
+  }
+  return { timing: timing("error"), error };
 }
 
 export async function step(
@@ -232,16 +279,26 @@ export async function step(
     }
     if (action !== "all" && (action === "step") === (run.phase === "review"))
       throw new RelayError("The sync stage changed. Refresh before continuing.", 409);
-    let job = await tx.dmpSyncJob.findFirst({
+    const now = Date.now();
+    const pace = currentPace(plan.pacing, now);
+    if (pace.retryAt > now) return;
+    if (
+      await tx.dmpSyncJob.findFirst({
+        where: { syncId: id, checkedAt: null, claimedAt: { gt: new Date(now - 330000) } },
+      })
+    )
+      throw new RelayError("Checks are already in progress. Wait for them to finish.", 409);
+    const dates = run.phase === "dates";
+    const pending = await tx.dmpSyncJob.findMany({
+      take: dates ? 1 : pace.limit,
       where: { syncId: id, checkedAt: null },
       orderBy: { ordinal: "asc" },
     });
+    let job = pending[0];
     if (!job) {
       await advance(tx, id, run.phase, run.plan as SyncPlan, run.deferred as SyncTask[], action);
       return;
     }
-    if (job.claimedAt && Date.now() - job.claimedAt.getTime() < 330000)
-      throw new RelayError("A lookup is in progress. Wait for it to finish.", 409);
     // Runs started by an older build may already have a placeholder queued or paused.
     // Repair only unclaimed work, retaining the original seed and all completed jobs.
     if (job.kind === "order" && !parseLookup("order", job.query)) {
@@ -272,49 +329,70 @@ export async function step(
         },
       });
     }
-    const prior = await tx.dmpSyncJob.findFirst({
-      where: { syncId: id, checkedAt: { not: null } },
-      orderBy: { ordinal: "desc" },
-      select: { checkedAt: true },
-    });
-    const claimed = await tx.dmpSyncJob.update({
-      where: { id: job.id },
-      data: { claimedAt: new Date(), attempts: { increment: 1 }, error: null },
-    });
-    return { ...claimed, previous: prior?.checkedAt };
+    // Leave later placeholders for the repair path at the head of the next group.
+    pending[0] = job;
+    const jobs: DmpSyncJob[] = [];
+    for (const j of pending) {
+      if (j.kind === "order" && !parseLookup("order", j.query)) break;
+      jobs.push(
+        await tx.dmpSyncJob.update({
+          where: { id: j.id },
+          data: { claimedAt: new Date(now), attempts: { increment: 1 }, error: null },
+        }),
+      );
+    }
+    return { jobs, pace, dates, plan };
   });
   if (claim) {
-    // One leased request per warehouse. Pace even a fast tab without holding a DB lock.
-    const wait = (claim.previous?.getTime() ?? 0) + 400 - Date.now();
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 400)));
-    const lookup = { kind: claim.kind as Lookup["kind"], query: claim.query };
-    let data: Delivery[] | undefined;
-    let rejected: string | null = null;
-    let error = "DMP lookup failed. Check the connection and resume.";
-    try {
-      const r = await read(lookup);
-      if (r.ok && r.status === 200 && typeof r.body === "string") {
-        try {
-          data = parseDeliveries(r.body, lookup);
-        } catch (e) {
-          if (e instanceof Error) error = e.message;
+    const { jobs, pace, dates, plan } = claim;
+    const started = Date.now();
+    const first = Math.max(started, pace.lastAt + pace.delayMs);
+    let stop = false;
+    const checks = await Promise.all(
+      jobs.map(async (job, index) => {
+        const wait = first + index * pace.delayMs - Date.now();
+        if (wait > 0) {
+          await sleep(wait);
+          if (
+            stop ||
+            !(await prisma.dmpSync.findFirst({ where: { id, active: "warehouse" }, select: { id: true } }))
+          )
+            return null;
         }
-      } else if (lookup.kind !== "date" && (r.status === 400 || r.status === 422)) {
-        // A single rejected identifier must not strand the warehouse. Empty results
-        // trigger normal MSN / delivery ID fallback and stay visible in the report.
-        data = [];
-        rejected = "Identifier rejected by DMP (HTTP " + r.status + ").";
-      } else if (r.status) error = "DMP returned HTTP " + r.status + ". Check your tab and resume.";
-    } catch (e) {
-      if (e instanceof RelayError) error = "Reconnect the DMP tab, then resume.";
-    }
+        if (stop) return null;
+        const result = await check(job, read);
+        if (!result.data) stop = true;
+        return result;
+      }),
+    );
     await locked(async (tx) => {
-      await tx.dmpSyncJob.updateMany({
-        where: { id: claim.id, attempts: claim.attempts, checkedAt: null, sync: { active: "warehouse" } },
-        data: data
-          ? { claimedAt: null, checkedAt: new Date(), result: data, error: rejected }
-          : { claimedAt: null, error },
+      // A cancel or a newer lease supersedes the entire group, including its timing.
+      if (!(await tx.dmpSync.findFirst({ where: { id, active: "warehouse" } }))) return;
+      const owned = await tx.dmpSyncJob.count({
+        where: {
+          syncId: id,
+          checkedAt: null,
+          OR: jobs.map(({ id, attempts, claimedAt }) => ({ id, attempts, claimedAt })),
+        },
       });
+      if (owned !== jobs.length) return;
+      const now = Date.now();
+      const timings = checks.flatMap((r) => (r ? [r.timing] : []));
+      const pacing = tune(pace, timings, started, now, dates);
+      const retry =
+        pacing.failures <= 2 && pacing.retryAt - now <= 60000 && !timings.some((t) => t.outcome === "error");
+      for (const [i, job] of jobs.entries()) {
+        const r = checks[i];
+        await tx.dmpSyncJob.update({
+          where: { id: job.id },
+          data: !r
+            ? { claimedAt: null, attempts: { decrement: 1 } }
+            : r.data
+              ? { claimedAt: null, checkedAt: new Date(now), result: r.data, error: r.error }
+              : { claimedAt: null, error: retry && r.timing.outcome === "busy" ? null : r.error },
+        });
+      }
+      await tx.dmpSync.update({ where: { id }, data: { plan: { ...plan, pacing } } });
     });
   }
   const row = await prisma.dmpSync.findUniqueOrThrow({ where: { id }, select: metadata });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { currentPace } from "./dmp-pacing";
 import {
   parseDeliveries,
   report,
@@ -194,8 +195,8 @@ test(
         1,
       );
       assert.equal((await go()).total, 11);
-      for (let i = 0; i < 10; i++) await go();
-      assert.equal((await go()).phase, "review");
+      for (let i = 0; i < 12; i++) if ((await go()).phase === "review") break;
+      assert.equal((await status(operator))[0].phase, "review");
       assert.equal(await prisma.dmpDelivery.count(), 0);
       assert.equal((await readReport(id)).deferred.length, 1);
       assert.equal((await step(id, operator, false, "extend", empty)).total, 12);
@@ -206,7 +207,7 @@ test(
       const partial = await begin();
       const advance = () => step(partial.id, operator, false, "step", async () => ok("[]"));
       await step(partial.id, operator, false, "step", async () => ok(body(...rows)));
-      for (let i = 0; i < 12; i++) await advance();
+      for (let i = 0; i < 13; i++) if ((await advance()).phase === "review") break;
       assert.equal((await step(partial.id, operator, false, "finish", empty)).phase, "limited");
       const aborted = await begin();
       await step(aborted.id, operator, false, "step", async () => {
@@ -279,7 +280,68 @@ test(
         (await step(stalled.id, operator, false, "step", async () => ({ ok: false, status: 401 }))).error,
         /401/,
       );
-      await step(stalled.id, operator, false, "cancel", empty);
+      // Resume the old run. A throttled peer must not discard or duplicate its three successes.
+      const follow = (read: Parameters<typeof step>[4]) => step(stalled.id, operator, false, "step", read);
+      let group = await follow(empty);
+      while (group.pacing!.limit < 4 && group.completed < 100) group = await follow(empty);
+      assert.equal(group.pacing!.limit, 4);
+      const seen = new Set<string>();
+      let limited = "";
+      const mixed = await follow(async (lookup) => {
+        if (!limited) {
+          limited = lookup.query;
+          await assert.rejects(() => follow(empty), /in progress/);
+          return { status: 429, retryAfter: 2200 };
+        }
+        seen.add(lookup.query);
+        return ok("[]");
+      });
+      assert.equal(mixed.completed, group.completed + 3);
+      assert.equal(mixed.pacing?.limit, 1);
+      assert.equal(mixed.error, "");
+      assert.ok(mixed.pacing!.retryMs > 0);
+      let leaked = false;
+      await follow(async () => {
+        leaked = true;
+        return ok("[]");
+      });
+      assert.equal(leaked, false);
+      await new Promise((resolve) => setTimeout(resolve, mixed.pacing!.retryMs + 20));
+      let inFlight = 0,
+        peak = 0;
+      const observed: string[] = [];
+      const read = async ({ query }: { query: string }) => {
+        observed.push(query);
+        peak = Math.max(peak, ++inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 8));
+        --inFlight;
+        return ok("[]");
+      };
+      let after = await follow(read);
+      assert.deepEqual(observed, [limited]);
+      for (let i = 0; !after.finished && i < 220; i++) after = await follow(read);
+      assert.equal(peak, 4);
+      assert.equal(after.phase, "complete");
+      assert.ok(observed.length > 190);
+      assert.equal(new Set([...seen, ...observed]).size, seen.size + observed.length);
+      assert.equal(after.completed, after.total);
+      assert.equal(after.deferred, 0);
+      assert.equal(await prisma.dmpSyncJob.count({ where: { syncId: stalled.id, claimedAt: { not: null } } }), 0);
+      const exhausted = await begin();
+      await prisma.dmpSync.update({
+        where: { id: exhausted.id },
+        data: {
+          plan: { ...plan, pacing: { ...currentPace(undefined, Date.now()), lastAt: Date.now(), failures: 2 } },
+        },
+      });
+      const timeout = await step(exhausted.id, operator, false, "step", async () => ({
+        ok: false,
+        error: "API request timed out.",
+      }));
+      assert.match(timeout.error, /timed out/);
+      assert.ok(timeout.pacing!.retryMs > 0);
+      assert.equal(timeout.completed, 0);
+      await step(exhausted.id, operator, false, "cancel", empty);
       const freshPlan = { ...plan, budget: 0, seeds: [{ order: placeholder, msn: "M", reason: "Manifest" }] };
       const fresh = await start(operator, freshPlan, preview(freshPlan).digest);
       const resume = (reader = empty) => step(fresh.id, operator, false, "step", reader);

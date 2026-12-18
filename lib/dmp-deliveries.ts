@@ -1,3 +1,4 @@
+import type { Pace, PacingStats } from "./dmp-pacing";
 import { z } from "zod";
 import { parseLookup, type Lookup } from "./dmp-core";
 
@@ -77,6 +78,7 @@ export type SyncTask = Lookup & { reason: string };
 export type JobResult = SyncTask & { deliveries: Delivery[] };
 export type Seed = { order: string; id?: string; msn?: string; day?: string; reason: string };
 export type SyncPlan = {
+  pacing?: Pace;
   today: string;
   dispatch: string;
   dates: string[];
@@ -88,6 +90,7 @@ export type SyncPlan = {
   skippedDates: number;
 };
 export type SyncProgress = {
+  pacing?: PacingStats;
   id: string;
   phase: string;
   started: string;

@@ -20,8 +20,8 @@ async function fixture(t, options = {}) {
     const res = await fetch(`${url}/control`, { method: "POST", headers: { "X-Api-Relay-Key": key, "Content-Type": "application/json" }, body: JSON.stringify({ action, owner, ...data }) });
     return { status: res.status, ...await res.json() };
   }
-  async function token(owner = alice) {
-    const result = await control("pair", owner, { origin, identity, subjectPath: "user.id" });
+  async function token(owner = alice, relayId) {
+    const result = await control("pair", owner, { origin, identity, subjectPath: "user.id", relayId });
     assert.equal(result.status, 200);
     return result.token;
   }
@@ -469,5 +469,20 @@ test("dev copy binds DMP to its exact site, identity and approved read paths onl
     const job=await c.next("request");
     f.respond({...c,subject:"test"},job,'{"subject":"test"}');
     assert.equal((await promise).ok,true);
+  }
+});
+
+test("only DMP results carry bounded Retry-After milliseconds", async (t) => {
+  const f = await fixture(t);
+  const c = await f.connect(await f.token(alice, "dmp"));
+  c.id = (await c.next("paired")).connectionId;
+  c.subject = "alice";
+  c.send({ type: "identity", subject: c.subject });
+  await c.next("ready");
+  const other = await f.paired();
+  for (const [client, delay, expected] of [[c, 13500, 13500], [c, -1, undefined], [c, 1e9, 86400000], [other, 3000, undefined]]) {
+    const pending = f.request(client);
+    f.respond(client, await client.next("request"), "", { status: 429, retryAfter: delay });
+    assert.equal((await pending).retryAfter, expected);
   }
 });

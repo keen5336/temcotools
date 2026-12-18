@@ -41,6 +41,54 @@ const phase: Record<string, string> = {
   limited: "Partial",
 };
 
+function Cooldown({ run, running }: { run: SyncProgress; running: boolean }) {
+  const [remaining, setRemaining] = useState(run.pacing?.retryMs ?? 0);
+  useEffect(() => {
+    const until = Date.now() + (run.pacing?.retryMs ?? 0);
+    const tick = () => {
+      const left = until - Date.now();
+      setRemaining(left);
+      if (left <= 0) clearInterval(timer);
+    };
+    const timer = setInterval(tick, 500);
+    tick();
+    return () => clearInterval(timer);
+  }, [run]);
+  if (remaining <= 0) return null;
+  return (
+    <p className="alert alert-warning" role="status">
+      DMP is busy. {running ? "Retrying automatically in" : "Resume in"} {Math.ceil(remaining / 1000)} sec
+    </p>
+  );
+}
+
+function SyncSpeed({ run, running }: { run: SyncProgress; running: boolean }) {
+  const p = run.pacing;
+  if (!p) return null;
+  const remaining = run.total + run.deferred - run.completed;
+  const seconds = p.perMinute && remaining && run.phase !== "dates" && running && !p.retryMs
+    ? Math.ceil(60 * remaining / p.perMinute) : null;
+  const metrics = [
+    ["Checks / min", p.perMinute ?? "—"],
+    ["Parallel limit", p.limit],
+    ["Avg response", p.responseMs == null ? "—" : p.responseMs + " ms"],
+    ["Queue ETA", seconds ? (seconds < 60 ? "~" + seconds + " sec" : "~" + Math.ceil(seconds / 60) + " min") : "—"],
+  ];
+  return (
+    <>
+      <dl className="grid grid-cols-2 gap-3 rounded-xl bg-base-200 p-3 sm:grid-cols-4">
+        {metrics.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-xs opacity-75">{label}</dt>
+            <dd className="font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {p.retryMs > 0 && <Cooldown run={run} running={running} />}
+    </>
+  );
+}
+
 export default function DmpSyncPanel({ launch, today, connectionId, bookmark, prepare }: Props) {
   const [dispatch, setDispatch] = useState(launch?.dispatch ?? new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
   const [mode, setMode] = useState<string>(launch?.mode ?? "morning");
@@ -129,6 +177,15 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
         break;
       }
       if (result.error || pause.current) break;
+      if (result.pacing?.retryMs) {
+        const until = Date.now() + result.pacing.retryMs;
+        while (!pause.current && Date.now() < until)
+          await new Promise((resolve) => setTimeout(resolve, Math.min(200, until - Date.now())));
+        if (pause.current) {
+          notify(launch, "paused", row);
+          break;
+        }
+      }
       result = await request<SyncProgress>("step", { connectionId, id: result.id });
     }
     setPausing(false);
@@ -228,7 +285,7 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                   </p>
                 )}
                 <p>
-                  Exceptions and missing matches are checked one at a time, with a short delay between requests. Keep this window open. You can pause and resume.
+                  Dates are checked one at a time. Follow-ups adjust to DMP’s speed, up to four at once. Keep this window open. You can pause and resume.
                 </p>
                 <button
                   className="btn btn-primary"
@@ -267,6 +324,7 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
               value={active.completed}
               max={active.total + active.deferred}
             />
+            <SyncSpeed run={active} running={busy && active.mine && !active.error && !pausing} />
             {active.recovery && <p className="alert alert-info">{active.recovery}</p>}
             {!!active.failed && !active.error && <p className="text-sm">{active.failed} rejected or skipped checks · see lookup history</p>}
             {active.error && <p className="alert alert-warning">{active.error}</p>}
@@ -292,7 +350,7 @@ export default function DmpSyncPanel({ launch, today, connectionId, bookmark, pr
                     setPausing(true);
                   }}
                 >
-                  {pausing ? "Pausing…" : "Pause after this check"}
+                  {pausing ? "Pausing…" : "Pause after active checks"}
                 </button>
               )}
               {!busy && active.mine && active.budget > 0 && (

@@ -392,7 +392,9 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
             }
             if (current !== c.subject) { disconnect(c, "API identity changed. Pair again."); return; }
           }
-          complete(c, m.requestId, { ok: true, status: m.status, contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body, ...(bodyEncoding ? { bodyEncoding } : {}) });
+          const retryAfter = c.relayId === "dmp" && Number.isSafeInteger(m.retryAfter) && m.retryAfter > 0
+            ? Math.min(m.retryAfter, 86400000) : 0;
+          complete(c, m.requestId, { ok: true, status: m.status, ...(retryAfter ? { retryAfter } : {}), contentType: typeof m.contentType === "string" ? m.contentType.slice(0, 200) : "", body: m.body, ...(bodyEncoding ? { bodyEncoding } : {}) });
         } catch { if (c?.ws === ws && !c.sleepHash) disconnect(c, "Invalid API relay message."); else ws.close(1008, "Invalid pairing"); }
       });
       ws.on("close", () => { clearTimeout(timer); clearWait(); if (c && c.ws === ws && !c.sleepHash) { clearTimeout(c.identityTimer); disconnect(c); } });
