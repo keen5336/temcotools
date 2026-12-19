@@ -1,0 +1,44 @@
+# Never advertise the dev app as "app" on the production network.
+services:
+  dev-warehouse-link:
+    image: temcotools-dev-app:${BUILD_ID}
+    restart: unless-stopped
+    networks: [default, warehouse]
+    command:
+      - node
+      - -e
+      - |
+        const net = require("node:net");
+        net.createServer(client => {
+          const db = net.connect(5432, "temcotools-db-1");
+          client.on("error", () => db.destroy()).on("close", () => db.destroy());
+          db.on("error", () => client.destroy()).on("close", () => client.destroy());
+          client.pipe(db).pipe(client);
+        }).listen(5432, "0.0.0.0");
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(5432, 'temcotools-db-1', () => process.exit(0))"]
+      interval: 15s
+      start_interval: 2s
+      start_period: 10s
+      retries: 4
+  app:
+    environment:
+      TEMCO_LIVE_DATABASE_URL: postgresql://temco_dev_live:${LIVE_SECRET:?}@dev-warehouse-link:5432/ops_tools
+      DMP_ORIGINS: https://dmp.extapps.homedepot.com
+  label-relay:
+    image: temcotools-dev-app:${BUILD_ID}
+    command: ["node", "scripts/label-relay/server.mjs"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:43202:3002"]
+    environment:
+      RELAY_APP_URL: http://app:3000
+      RELAY_ORIGIN: https://temco.dev.chronchive.com
+      RELAY_HOST: "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3002/health || exit 1"]
+      interval: 3s
+      retries: 20
+networks:
+  warehouse:
+    external: true
+    name: temcotools_temco_net

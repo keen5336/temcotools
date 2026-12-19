@@ -52,6 +52,16 @@ including when it is disabled. The default origin remains
 DMP deliveries for location `5288`. Existing DMP-only bookmarks still use the
 current DMP definition; install Connect Temco to activate other systems.
 
+For the daily list, use `deliveries` with `deliveryDate` and optional `locationNumber`.
+Each individual lookup calls `GET /api/dashboard/v1/driversDeliveries` with one query
+parameter. The relay returns each DMP response separately because the fields may differ.
+
+| Operation | Example input | Query parameter |
+| --- | --- | --- |
+| `delivery_by_id` | `{"deliveryId":"151610477"}` | `DeliveryID` |
+| `delivery_by_order_number` | `{"orderNumber":"WN80679029"}` | `OrderNumber` |
+| `delivery_by_ms_number` | `{"msNumber":"AGSHA02RBV"}` | `MSNumber` |
+
 ## Named operations and other pages
 
 ```json
@@ -158,3 +168,28 @@ window. Validate live external-system behavior and physical printing separately 
 Run `npm run test:api-relay`, `npm run test:relay` and `npm run test:favorites`.
 For PostgreSQL tests, apply all migrations to the disposable fixture database
 and set `API_RELAY_TEST_DATABASE_URL` to `relay_qa` at `127.0.0.1:55475`.
+
+
+## WMS blocker review
+
+The WMS site program is managed separately from the Next.js loader. To build
+the **revision 9** upgrade draft locally, pass the current WMS definition JSON
+(the single object from `relays.manager`) to Node.
+
+```sh
+node scripts/api-relay/build-wms-blockers.mjs < wms-definition.json > wms-draft.js
+node --test scripts/api-relay/wms-blockers.test.mjs
+```
+
+The builder only generates JavaScript. It refuses other revisions. A release
+requires saving the reviewed draft as the WMS injection program through relay
+management while preserving the current operations and checking the base
+revision. Reload **Connect Temco** after saving.
+
+**Scan Blockers** reads board counts. **Clear all blockers** opens a review of
+the blocked routes for the selected date. A route can also be reviewed alone.
+No schedule changes occur before confirmation. The relay reads the selected
+routes again and skips changed lines. A WMS rejection of line removal triggers
+one attempt to unschedule that stop, which can remove unblocked items as well.
+Entries with only a stop ID are identified before approval. An unconfirmed reply
+stops the batch. Check the affected stop in WMS before starting a new review.

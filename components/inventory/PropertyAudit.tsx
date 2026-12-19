@@ -119,17 +119,19 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
       title: "Sync WMS inventory and ASNs",
       ok: plan?.inventoryReady,
       url: "/tools/inventory",
-      text: plan?.inventoryReady && s?.inventoryAt
-        ? time(s.inventoryAt) + " · " + s.lpns.toLocaleString() + " LPNs"
-        : "Run Update Inventory from WMS today to include the LPN report and receiving data.",
+      text:
+        plan?.inventoryReady && s?.inventoryAt
+          ? time(s.inventoryAt) + " · " + s.lpns.toLocaleString() + " LPNs"
+          : "Run Update Inventory from WMS today to include the LPN report and receiving data.",
     },
     {
       title: "Load dispatch manifest",
       ok: plan?.manifestReady,
       url: "/tools/manifests?date=" + encodeURIComponent(dispatch),
-      text: plan?.manifestReady && s?.loadedAt
-        ? "Rev " + s.revision + " · " + time(s.loadedAt) + " · " + s.physical + " items"
-        : "Load the selected dispatch manifest from Route Planner today.",
+      text:
+        plan?.manifestReady && s?.loadedAt
+          ? "Rev " + s.revision + " · " + time(s.loadedAt) + " · " + s.physical + " items"
+          : "Load the selected dispatch manifest from Route Planner today.",
     },
     {
       title: "Sync appliance DMP",
@@ -144,7 +146,9 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
       ok: plan?.sthReady,
       url: "/tools/dmp/sth?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.sthReady
-        ? "Completed " + time(s?.sthAt) + (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
+        ? "Completed " +
+          time(s?.sthAt) +
+          (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
         : plan?.sthMessage || "Check Ship to Home Morning sync for this date.",
     },
   ];
@@ -168,8 +172,8 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
         </label>
       </div>
       <p className="text-sm opacity-75">
-        Refresh WMS and the manifest today (Central time), then run both Morning syncs for the selected dispatch.
-        You can run them in parallel and reuse all four sources for another walk today.
+        Refresh WMS and the manifest today (Central time), then run both Morning syncs for the selected
+        dispatch. You can run them in parallel and reuse all four sources for another walk today.
       </p>
       {steps.map((step, i) => (
         <div key={step.title} className="flex gap-3 items-start border-t border-base-300 pt-4">
@@ -219,6 +223,7 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
   const { mobile } = useExperience();
   const [stock, setStock] = useState(false),
     [query, search] = useState("");
+  const latest = initial.runs.find((r) => r.mode === "walk");
   const open = initial.runs.find((r) => r.active);
   return (
     <div className="space-y-5">
@@ -226,8 +231,8 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
         <div>
           <h1 className="font-bold text-2xl">Inventory Audit</h1>
           <p className="text-sm opacity-75">
-            {initial.units.length} tracked LPNs · {initial.units.filter((u) => u.unverifiedSince).length} awaiting
-            verification
+            {initial.units.length} tracked LPNs · {initial.units.filter((u) => u.unverifiedSince).length}{" "}
+            awaiting verification
           </p>
         </div>
         <button className="btn btn-outline" onClick={() => setStock(!stock)}>
@@ -239,12 +244,16 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
           Resume audit · {open.dispatchDate} →
         </a>
       )}
+      {latest && (
+        <a className="btn btn-outline w-full" href={link(latest.id) + "&results=1"}>
+          Results &amp; reconciliation · {time(latest.startedAt)} CT →
+        </a>
+      )}
       {stock ? (
         <section className={panel}>
           <h2 className="font-bold text-lg">Physical inventory</h2>
           <p className="text-sm">
-            Last physical observations, including units WMS marks delivered. A missed scan stays unverified until
-            seen again.
+            Last physical observations. A missed scan stays unverified until seen again.
           </p>
           <input
             className="input w-full"
@@ -267,7 +276,9 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
               </thead>
               <tbody>
                 {initial.units
-                  .filter((u) => matches(query, u.lpn, u.orderNumber, u.sku, u.trackingNumber, u.serialNumber))
+                  .filter((u) =>
+                    matches(query, u.lpn, u.orderNumber, u.sku, u.trackingNumber, u.serialNumber),
+                  )
                   .map((u) => (
                     <tr key={u.id}>
                       <td>
@@ -290,7 +301,9 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
                       </td>
                       <td>{time(u.firstSeenAt)}</td>
                       <td>{time(u.lastSeenAt)}</td>
-                      <td>{u.unverifiedSince ? "Unverified since " + time(u.unverifiedSince) : "Observed"}</td>
+                      <td>
+                        {u.unverifiedSince ? "Unverified since " + time(u.unverifiedSince) : "Observed"}
+                      </td>
                     </tr>
                   ))}
               </tbody>
@@ -339,11 +352,10 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
 }
 
 function warning(l: Line) {
-  if (l.labelKind === "hold") return l.labelReason;
-  if (l.labelKind === "mars") return "Canceled · check MARS label";
+  if (l.labelKind === "hold")
+    return l.delivery.startsWith("STH ·") && !l.route && !l.labelReason.includes("MARS") ? "" : l.labelReason;
+  if (l.labelKind === "mars") return l.labelReason;
   if (l.wmsStatus === "Identity conflict") return "Check identity";
-  if (/cancel|delivered|conflict/i.test(l.delivery)) return "Review DMP order";
-  if (l.wmsStatus.toLowerCase() === "delivered") return "WMS says delivered";
   return "";
 }
 
@@ -400,12 +412,20 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
   );
   async function scan(value: string, source: CaptureSource) {
     setFeedback(null);
-    const r = await send<Scan>({ action: "scan", id: run.id, value, source, operationId: crypto.randomUUID() });
+    const r = await send<Scan>({
+      action: "scan",
+      id: run.id,
+      value,
+      source,
+      operationId: crypto.randomUUID(),
+    });
     const l = r.line;
     setRun((current) => ({
       ...current,
       people: { ...current.people, [r.observation.operatorId]: operator },
-      lines: l && !current.lines.some((x) => x.lpn === l.lpn) ? [...current.lines, l] : current.lines,
+      lines: l
+        ? [...current.lines.filter((x) => x.lpn !== l.lpn), l].sort((a, b) => a.lpn.localeCompare(b.lpn))
+        : current.lines,
       observations: [...current.observations, r.observation],
     }));
     const issue = l && warning(l);
@@ -414,21 +434,23 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
       tone: !l || r.duplicate || issue ? "warning" : l.expected ? "success" : "info",
       title: !l
         ? "Unknown ID saved for review"
-        : r.duplicate
-          ? "Already counted"
-          : issue || (l.expected ? "Verified" : "Unexpected unit recorded"),
+        : l.labelKind === "mars"
+          ? l.labelReason
+          : r.duplicate
+            ? "Already counted"
+            : issue || (l.expected ? "Verified" : "Unexpected unit recorded"),
       detail: l
         ? [
             l.orderNumber,
             l.sku,
             l.labelKind === "mars"
-              ? "Manual MARS submission"
+              ? "Move to MARS · confirm in Results"
               : issue
                 ? "Check before staging"
                 : l.route
                   ? "Route " + l.route + " · " + (l.lane || "Check lane")
                   : "",
-            l.delivery,
+            l.delivery.startsWith("STH ·") ? "" : l.delivery,
           ]
             .filter(Boolean)
             .join(" · ")
@@ -437,7 +459,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
     await labels.afterScan(
       l?.lpn ?? "",
       r.observation.id,
-      r.duplicate,
+      r.duplicate && l?.labelKind !== "mars",
       l?.labelKind ?? "",
       l?.labelReason ?? "",
       l?.labelDate ?? "",
@@ -471,6 +493,11 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             {label(run)} · {time(run.startedAt)} CT {run.finishedAt && " – " + time(run.finishedAt) + " CT"}
           </p>
         </div>
+        {run.mode === "walk" && (
+          <a className="btn btn-primary" href={link(run.id) + "&results=1"}>
+            Results &amp; reconciliation
+          </a>
+        )}
         {open && (
           <button className="btn btn-outline" disabled={busy} onClick={() => action("detail")}>
             Refresh scans
@@ -482,7 +509,10 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           {[
             [seen.size, "Identified LPNs"],
             [run.observations.length, "Scans"],
-            [baseline ? sources.matched : missing.length, baseline ? "On wave" : open ? "Remaining" : "Missing"],
+            [
+              baseline ? sources.matched : missing.length,
+              baseline ? "On wave" : open ? "Remaining" : "Missing",
+            ],
             [unknown.length, "Unidentified"],
           ].map(([n, name]) => (
             <div key={name}>
@@ -499,16 +529,19 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
               value={expected.length - missing.length}
             />
             <p className="text-sm">
-              {expected.length - missing.length} of {expected.length} expected verified · {extra.length} unexpected
-              · {picks.filter((l) => seen.has(l.lpn)).length} of {picks.length} dispatch units seen
+              {expected.length - missing.length} of {expected.length} expected verified · {extra.length}{" "}
+              unexpected · {picks.filter((l) => seen.has(l.lpn)).length} of {picks.length} dispatch units seen
             </p>
             <p className="text-sm opacity-75">
-              WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · Appliance DMP {time(sources.dmpAt)}
-              {sources.sthAt && <> · STH {time(sources.sthAt)}</>} CT.
-              Lanes follow saved staging rules. STH matches use the work order and item.
+              WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · Appliance DMP{" "}
+              {time(sources.dmpAt)}
+              {sources.sthAt && <> · STH {time(sources.sthAt)}</>} CT. Lanes follow saved staging rules. STH
+              matches use the work order and item.
             </p>
             {!!sources.unmatchedLines && (
-              <p className="alert alert-warning">{sources.unmatchedLines} manifest lines have no LPN match.</p>
+              <p className="alert alert-warning">
+                {sources.unmatchedLines} manifest lines have no LPN match.
+              </p>
             )}
           </>
         )}
@@ -523,7 +556,8 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           </div>
           {labels.settings}
           <p className="text-sm">
-            Print one label for staging, delivery changes or confirmed cancellations. MARS submission stays manual.
+            Print one label for staging, delivery changes or confirmed cancellations. MARS submission stays
+            manual.
           </p>
           {labels.status}
         </section>
@@ -594,7 +628,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                 <th>Received / age</th>
                 <th>Observation · CT</th>
                 <th>Route / lane</th>
-                <th>WMS / DMP order</th>
+                <th>DMP evidence</th>
                 <th>Reconciliation</th>
               </tr>
             </thead>
@@ -611,7 +645,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                     l.trackingNumber,
                     l.lane,
                     l.route,
-                    l.delivery,
+                    l.delivery.startsWith("STH ·") ? "" : l.delivery,
                     l.wmsStatus,
                   ),
                 )
@@ -647,8 +681,10 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                           ) : (
                             "Missing"
                           )
+                        ) : l.route ? (
+                          "Dispatch only"
                         ) : (
-                          l.route ? "Dispatch only" : "Delivered in STH"
+                          "Delivered in STH"
                         )}
                       </td>
                       <td>
@@ -656,13 +692,11 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                         <br />
                         {l.lane}
                       </td>
+                      <td>{l.delivery.startsWith("STH ·") ? "STH · review age" : l.delivery}</td>
                       <td>
-                        {l.wmsStatus || "—"}
-                        <br />
-                        {l.delivery}
-                      </td>
-                      <td>
-                        {(l.expected || l.route || o) && warning(l) && <strong className="block">{warning(l)}</strong>}
+                        {(l.expected || l.route || o) && warning(l) && (
+                          <strong className="block">{warning(l)}</strong>
+                        )}
                         {l.note}
                         {open && (
                           <button
@@ -716,8 +750,8 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
         <section className={panel}>
           <h2 className="text-lg font-bold">Complete & reconcile</h2>
           <p>
-            Confirm the walk is finished. Unseen units stay on file as unverified, including possible departures.
-            This saves the report without changing WMS or printing.
+            Confirm the walk is finished. Unseen units stay on file as unverified, including possible
+            departures. This saves the report without changing WMS or printing.
           </p>
           <textarea
             value={notes}

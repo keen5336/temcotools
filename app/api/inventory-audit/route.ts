@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { recordReview, reviewReport } from "@/lib/property-reviews";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { relayBody, relayFailure, relayReply, relayUser } from "@/lib/api-relay/http";
@@ -21,6 +22,21 @@ const value = z
   .max(500)
   .refine((s) => !s.includes("\0"));
 const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("results"), id }),
+  z.object({
+    action: z.literal("review"),
+    id,
+    identity: z.string().min(1).max(2000),
+    version: z.string().length(64),
+    topic: z.string().min(1).max(30),
+    choice: z.enum(["resolve", "note", "snooze", "reopen", "mars", "undo", "moved"]),
+    note: z
+      .string()
+      .trim()
+      .max(1000)
+      .refine((s) => !s.includes("\0")),
+    hours: z.number().int().optional(),
+  }),
   z.object({ action: z.literal("preview"), dispatch: z.string() }),
   z.object({ action: z.literal("begin"), dispatch: z.string(), digest: z.string().length(64) }),
   z.object({ action: z.literal("detail"), id }),
@@ -43,13 +59,18 @@ const input = z.discriminatedUnion("action", [
 
 export async function POST(request: NextRequest) {
   try {
-    const { user } = await relayUser(request);
+    const { user, session } = await relayUser(request);
     if (process.env.TEMCO_DEV_MODE === "live")
       throw new RelayError("Open Inventory Audit in production or the dev copy.", 403);
     const parsed = input.safeParse(await relayBody(request));
     if (!parsed.success) throw new RelayError("Check the audit, date and scan value.");
     const data = parsed.data;
     switch (data.action) {
+      case "review":
+        await recordReview(data, { id: user.id, role: user.role, name: session.displayName || user.id });
+        return relayReply(await reviewReport(data.id));
+      case "results":
+        return relayReply(await reviewReport(data.id));
       case "preview":
         return relayReply(await previewAudit(data.dispatch));
       case "begin":
@@ -71,6 +92,9 @@ export async function POST(request: NextRequest) {
     if (error instanceof RelayError) return relayFailure(error);
     if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code))
       return relayReply({ error: "Another operator updated the audit. Refresh to see their work." }, 409);
-    return relayReply({ error: "Unable to confirm the change. Refresh the audit to check saved progress." }, 503);
+    return relayReply(
+      { error: "Unable to confirm the change. Refresh the audit to check saved progress." },
+      503,
+    );
   }
 }

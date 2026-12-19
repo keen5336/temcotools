@@ -1090,3 +1090,32 @@ model SthSync {
 
   @@index([startedAt])
 }
+
+// Append-only reconciliation decisions. The physical count is never edited.
+model PropertyReviewEvent {
+  id String @id @default(uuid())
+  auditId String
+  identity String
+  lpn String
+  topic String
+  evidence String
+  action String
+  owner String
+  note String
+  actorId String
+  actorName String
+  until DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([identity, createdAt])
+  @@index([auditId])
+}
+
+model PropertyReviewSnapshot {
+  priorScans Json
+  staged Json
+  deliveries Json
+  auditId String @id
+  receipts Json
+  unmatched Json?
+}

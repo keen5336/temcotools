@@ -1,6 +1,6 @@
 # DMP Manager
 
-DMP Manager is the delivery lookup step in the Inventory Audit roadmap. On desktop, **Delivery sync** saves a shared snapshot of DMP evidence for the morning audit. **Individual lookup** keeps a separate, private history for the signed-in operator. Both use the existing read-only DMP connection.
+DMP Manager is the delivery lookup step in the [Inventory Audit roadmap](customer-property-audit.md). On desktop, **Delivery sync** saves a shared snapshot of DMP evidence for the morning audit. **Individual lookup** keeps a separate, private history for the signed-in operator. Both use the existing read-only DMP connection.
 
 ## Using DMP Manager in production
 

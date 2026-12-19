@@ -327,6 +327,8 @@ Bootstrap the first administrator once using `scripts/bootstrap-admin.ts` with
 
 ## Pick Wave Actions
 
+See [Inventory Audit, Left Behind and driver check-in](docs/customer-property-audit.md) for the warehouse roadmap and [DMP Manager](docs/dmp-manager.md) for delivery lookups and verification.
+
 In **Pick Items**, select a row and choose **Print pick label**. Printing uses the
 selected printer, template, relay preference, and saved route staging location.
 It does not mark the item picked or add a scan. Enable **Show scanned** to reprint

@@ -5,6 +5,8 @@ import { parseLookup } from "./dmp-core";
 import { isSthUnit, sthAuditPlan } from "./property-sth";
 import { missingTargets, sthPlan } from "./sth";
 import type { SthState } from "./sth-sync";
+import { pendingReceipts } from "./property-reviews";
+import { applyDirective, frozenDeliveries } from "./property-directives";
 import { labelPlan } from "./property-label-plan";
 import type { AsnUnit } from "./wms-receiving";
 import type { Delivery, SyncPlan } from "./dmp-deliveries";
@@ -38,7 +40,15 @@ const inventoryFields = {
 type Inventory = Prisma.WmsInventoryItemGetPayload<{ select: typeof inventoryFields }>;
 type Identity = Pick<PropertyUnit, "lpn" | "orderNumber" | "sku" | "serialNumber" | "trackingNumber">;
 function receipt(row: Inventory) {
-  return row.asnOnly || row.reportPending ? null : (parseLookup("date", row.receivedDate)?.query ?? null);
+  const report = !row.asnOnly && !row.reportPending && parseLookup("date", row.receivedDate)?.query;
+  if (report) return report;
+  const asn = row.asn as AsnUnit | null;
+  return asn?.received === true &&
+    asn.lpn === row.lpn &&
+    asn.orderNumber === row.orderNumber &&
+    asn.sku === row.sku
+    ? (parseLookup("date", asn.scanDate)?.query ?? null)
+    : null;
 }
 function identity(row: Identity) {
   const { lpn, orderNumber, sku, serialNumber, trackingNumber } = row;
@@ -70,7 +80,10 @@ async function preparation(tx: Tx, dispatch: string) {
     }),
     tx.dmpSync.findFirst({
       where: {
-        AND: [{ plan: { path: ["mode"], equals: "morning" } }, { plan: { path: ["dispatch"], equals: dispatch } }],
+        AND: [
+          { plan: { path: ["mode"], equals: "morning" } },
+          { plan: { path: ["dispatch"], equals: dispatch } },
+        ],
       },
       orderBy: { startedAt: "desc" },
       select: { id: true, plan: true, phase: true, startedAt: true, finishedAt: true },
@@ -80,7 +93,11 @@ async function preparation(tx: Tx, dispatch: string) {
       orderBy: { startedAt: "desc" },
       select: { id: true, phase: true, state: true, startedAt: true, finishedAt: true, revision: true },
     }),
-    tx.propertyAudit.findFirst({ orderBy: { startedAt: "desc" }, select: { id: true, active: true } }),
+    tx.propertyAudit.findFirst({
+      where: { mode: { not: "cancelled" } },
+      orderBy: { startedAt: "desc" },
+      select: { id: true, active: true },
+    }),
     tx.propertyUnit.count(),
   ]);
   const loaded = manifest?.lastLoadedAt ?? manifest?.createdAt;
@@ -117,15 +134,21 @@ async function preparation(tx: Tx, dispatch: string) {
   } else if (!sync.finishedAt) {
     dmpMessage = "Resume the unfinished Morning sync for " + dispatch + " in DMP Manager.";
   } else if (sync.phase === "limited") {
-    dmpMessage = "Partial sync for " + dispatch + ". " +
-      (plan?.skippedDates ? "Future dates omitted (" + plan.skippedDates + "). " : "Follow-up checks were left unfinished. ");
+    dmpMessage =
+      "Partial sync for " +
+      dispatch +
+      ". " +
+      (plan?.skippedDates
+        ? "Future dates omitted (" + plan.skippedDates + "). "
+        : "Follow-up checks were left unfinished. ");
   } else if (!wms || plan?.inventoryAt !== stamp(wms.createdAt)) {
     dmpMessage = "The current WMS inventory was not included. ";
   } else if (!manifest || sync.startedAt < manifest.createdAt) {
     dmpMessage = "The current manifest was not included. ";
   }
   if (!dmpReady && (!current || sync.finishedAt || sync.phase === "cancelled")) {
-    dmpMessage += "After WMS and the manifest are ready, run Morning sync for " + dispatch + " in DMP Manager.";
+    dmpMessage +=
+      "After WMS and the manifest are ready, run Morning sync for " + dispatch + " in DMP Manager.";
   }
   const sthState = sth?.state as SthState | undefined;
   const today = warehouseCalendarDay();
@@ -227,7 +250,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
         tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
         tx.dmpDelivery.findMany({
-          where: { syncId: sources.dmpId!, orderNumber: { in: orders } },
+          where: { syncId: sources.dmpId! },
           select: { orderNumber: true, day: true, outcome: true, observation: true },
           orderBy: { day: "asc" },
         }),
@@ -275,6 +298,106 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           dispatchDate: dispatch,
           startedBy: actor,
           sources: { ...sources, unmatchedLines: picks.unmatchedLines, pickCount: picks.matchedLpnCount },
+        },
+      });
+      const previous = sources.previousAudit
+        ? await tx.propertyAudit.findUnique({
+            where: { id: sources.previousAudit },
+            select: { startedAt: true },
+          })
+        : null;
+      const since = previous ? warehouseCalendarDay(previous.startedAt) : sources.day;
+      const priorReceipts =
+        previous &&
+        sources.previousAudit &&
+        (await tx.propertyReviewSnapshot.findUnique({
+          where: { auditId: sources.previousAudit },
+          select: { auditId: true },
+        }));
+      const carried =
+        priorReceipts && sources.previousAudit ? await pendingReceipts(tx, sources.previousAudit) : [];
+      const pending = new Map(carried.map((r) => [r.lpn, r]));
+      const receiptRows = await tx.wmsInventoryItem.findMany({
+        where: {
+          AND: [
+            {
+              OR: [
+                {
+                  asnOnly: false,
+                  reportPending: false,
+                  receivedDate: { gte: "2000-01-01", lte: sources.day },
+                },
+                { asn: { path: ["received"], equals: true } },
+              ],
+            },
+          ],
+          OR: [
+            { receivedDate: { gte: since } },
+            {
+              orderNumber: {
+                in: [...new Set([...evidence.keys(), ...shipping.map((x) => x.customerOrderNumber)])],
+              },
+            },
+            { lpn: { in: [...pending.keys()] } },
+          ],
+        },
+        select: inventoryFields,
+      });
+      const receipts = receiptRows.flatMap((r) => {
+        const receivedDate = receipt(r);
+        const earlier = pending.get(r.lpn);
+        return receivedDate && receivedDate <= sources.day
+          ? [
+              {
+                ...identity(r),
+                receivedDate,
+                pending: !!earlier && earlier.orderNumber === r.orderNumber && earlier.sku === r.sku,
+              },
+            ]
+          : [];
+      });
+      const priorScans = await tx.$queryRaw<
+        { lpn: string; at: Date }[]
+      >`SELECT upper(trim("scannedValue")) AS lpn, max("createdAt") AS at FROM "PickWaveScan"
+        WHERE "createdAt"<${run.startedAt} AND upper(trim("scannedValue"))=ANY(${receipts.map((r) => r.lpn)}::text[]) GROUP BY 1`;
+      const staged = await tx.finalsItem.findMany({
+        where: {
+          removedInAmendment: null,
+          finalizedAt: { lte: run.startedAt },
+          finalizedMethod: { in: ["scan", "camera"] },
+          report: { archivedAt: null, dispatchDate: { gte: sources.day } },
+        },
+        select: {
+          lpn: true,
+          customerOrderNumber: true,
+          lane: true,
+          finalizedAt: true,
+          report: { select: { dispatchDate: true } },
+        },
+      });
+      await tx.propertyReviewSnapshot.create({
+        data: {
+          staged: staged.map((f) => ({
+            lpn: f.lpn,
+            order: f.customerOrderNumber,
+            day: f.report.dispatchDate,
+            at: f.finalizedAt!.toISOString(),
+            lane: f.lane,
+          })),
+          priorScans: Object.fromEntries(priorScans.map((s) => [s.lpn, s.at.toISOString()])),
+          auditId: run.id,
+          receipts,
+          deliveries: Object.fromEntries(
+            [...evidence].map(([order, rows]) => [order, rows.map((d) => ({ ...d, events: [] }))]),
+          ),
+          unmatched: picks.items
+            .filter((i) => !i.lpn)
+            .map((i) => ({
+              orderNumber: i.orderNumber ?? "",
+              sku: i.partNumber ?? "",
+              route: i.routeNumber ?? "",
+              description: i.description ?? "",
+            })),
         },
       });
       const lines = new Map<string, Prisma.PropertyAuditLineCreateManyInput>();
@@ -327,7 +450,10 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
             l.labelReason = "Multiple LPNs match the STH completion";
           } else Object.assign(l, facts);
         } else {
-          Object.assign(l, labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous));
+          Object.assign(
+            l,
+            labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous),
+          );
         }
       }
       if (lines.size) await tx.propertyAuditLine.createMany({ data: [...lines.values()] });
@@ -346,7 +472,9 @@ export async function auditDetail(id: string) {
     },
   });
   if (!run) throw new RelayError("Audit not found.", 404);
-  const ids = [...new Set(run.observations.map((o) => o.operatorId).concat(run.startedBy, run.finishedBy ?? ""))];
+  const ids = [
+    ...new Set(run.observations.map((o) => o.operatorId).concat(run.startedBy, run.finishedBy ?? "")),
+  ];
   const people = await prisma.user.findMany({
     where: { id: { in: ids } },
     select: { id: true, displayName: true },
@@ -395,16 +523,8 @@ export async function observe(input: Scan, actor: string) {
           warehouseCalendarDay(run.startedAt),
         );
       } else if (extra) {
-        const rows = await tx.dmpDelivery.findMany({
-          where: { syncId: sources.dmpId, orderNumber: extra.orderNumber },
-          select: { observation: true },
-        });
-        facts = labelPlan(
-          extra,
-          rows.map((d) => d.observation as Delivery),
-          extra.asn as AsnUnit | null,
-          warehouseCalendarDay(run.startedAt),
-        );
+        const rows = (await frozenDeliveries(tx, auditId, extra.orderNumber)) ?? [];
+        facts = labelPlan(extra, rows, extra.asn as AsnUnit | null, warehouseCalendarDay(run.startedAt));
       }
       const lastDeliveryDate = (line?.labelDate ?? facts?.labelDate) || undefined;
       const unit = await tx.propertyUnit.upsert({
@@ -458,6 +578,10 @@ export async function observe(input: Scan, actor: string) {
     const repeats = observation.lpn
       ? await tx.propertyObservation.count({ where: { auditId, lpn: observation.lpn } })
       : 0;
+    if (line) {
+      const overlay = await applyDirective(tx, line, line, warehouseCalendarDay(run.startedAt));
+      if (overlay) line = { ...line, ...overlay };
+    }
     return { observation, line, duplicate: repeats > 1 };
   });
 }

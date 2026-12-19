@@ -52,8 +52,8 @@ test("STH launches are origin-bound, with distinct warehouse days and read-only 
   assert.ok(dmpLaunch(params, sthOrigin));
   assert.equal(dmpLaunch(params), null);
   assert.equal(dmpLaunch({ ...params, origin: "https://dmp.extapps.homedepot.com" }, sthOrigin), null);
-  assert.deepEqual(sthPlan(day, "morning", previous).dates, [day, previous, "2026-12-17"]);
-  assert.deepEqual(sthPlan(day, "morning", day).dates, [day, previous]);
+  assert.deepEqual(sthPlan(day, "morning", previous).dates, [day, previous, "2026-12-17","2026-12-21"]);
+  assert.deepEqual(sthPlan(day, "morning", day).dates, [day, previous,"2026-12-21","2026-12-22"]);
   assert.deepEqual(sthPlan(day, "date", previous).dates, [day]);
   assert.throws(() => sthPlan("2026-02-30", "date", day));
   const request = buildRelayRequest(sthOperations, "sth_by_date", { date: day, page: 2 });

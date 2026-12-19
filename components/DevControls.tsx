@@ -6,7 +6,7 @@ import { devControl } from "@/app/configuration/dev-actions";
 const actions = {
   sync: ["Refresh test copy", "REPLACE COPY", "Replace all test data with a fresh snapshot of production. This discards test edits. Nothing is sent back to production."],
   live: ["Switch to Live", "USE LIVE", "Everyone on dev will read and change real production warehouse records. Relay actions can affect WMS and printers. Returning to the copy will not undo live changes."],
-  copy: ["Return to test copy", "USE COPY", "Reconnect everyone to the saved test copy and disconnect dev relays. Live changes stay in production."],
+  copy: ["Return to test copy", "USE COPY", "Reconnect everyone to the saved test copy and limit relays to inventory and DMP reads. Live changes stay in production."],
   restart: ["Restart dev services", "RESTART DEV", "Briefly disconnect dev users and restart the dev application and any running dev relays. Both databases and production services stay up."],
 } as const;
 type Action = keyof typeof actions;
@@ -50,7 +50,7 @@ export default function DevControls({ mode }: { mode: "copy" | "live" }) {
       <h2 className="text-xl font-semibold">Development environment</h2>
       <span className={mode === "live" ? "badge badge-error" : "badge badge-info"}>{mode === "live" ? "Live warehouse" : "Test copy"}</span>
     </div>
-    <p className="text-sm">{mode === "copy" ? "Changes stay in dev. WMS and printer relays are offline." : "Everyone using dev can change real warehouse records according to their permissions."} Use your existing warehouse password. Refresh the copy to pick up account changes. Dev MCP needs its own approval.</p>
+    <p className="text-sm">{mode === "copy" ? "Changes stay in dev. Only WMS inventory and DMP reads are enabled. Printing is offline." : "Everyone using dev can change real warehouse records according to their permissions."} Use your existing warehouse password. Refresh the copy to pick up account changes. Dev MCP needs its own approval.</p>
     {state && <div className="text-sm bg-base-200 rounded-xl p-3">
       <div>Last copy · {state.synced ? new Date(state.synced).toLocaleString() : "None"}</div>
       <div className="text-xs opacity-70 break-all">Build · {state.build}</div>

@@ -450,6 +450,13 @@ function Results({
   const [query, setQuery] = useState("");
   const [flag, setFlag] = useState("");
   const [limit, setLimit] = useState(40);
+  const reviews = new Map<string, SyncReport["issues"]>();
+  for (const issue of report.issues) {
+    const key = issue.order || issue.msn || issue.id || "";
+    if (!reviews.has(key)) reviews.set(key, []);
+    reviews.get(key)!.push(issue);
+  }
+  const reviewLabel = reviews.size + (reviews.size === 1 ? " order to review" : " orders to review");
   const counts = new Map<string, number>();
   for (const d of report.decisions) counts.set(d.flag, (counts.get(d.flag) ?? 0) + 1);
   const rows = report.decisions.filter(
@@ -465,8 +472,7 @@ function Results({
         {phase[run.phase]} · {stamp(run.started)} CT
       </h2>
       <p className="text-sm">
-        {report.decisions.length} delivery IDs · {run.dates.length} planned dates · {report.issues.length}{" "}
-        unconfirmed matches
+        {report.decisions.length} delivery IDs · {run.dates.length} planned dates · {reviewLabel}
       </p>
       <p className="text-xs">
         Inventory checkpoint · {report.inventoryAt ? stamp(report.inventoryAt) + " CT" : "none"} · Dates{" "}
@@ -500,20 +506,33 @@ function Results({
           </p>)}
         </details>
       )}
-      {report.issues.length > 0 && (
+      {reviews.size > 0 && (
         <details className="text-sm">
-          <summary className="cursor-pointer font-medium">
-            Unconfirmed matches ({report.issues.length})
-          </summary>
-          <div className="max-h-52 overflow-auto">
-            {report.issues.map((s, i) => (
-              <p key={i}>
-                {parseLookup("order",s.order) ? <button className="link" onClick={() => prepare({kind:"order",query:s.order})}>
-                  {s.order}
-                </button> : <span className="break-all">{s.order || "Missing order"}</span>}{" "}
-                {s.day} {s.msn} {s.id} · {s.reason}
-              </p>
-            ))}
+          <summary className="cursor-pointer font-medium">Review by order ({reviews.size})</summary>
+          <div className="max-h-72 divide-y divide-base-300 overflow-auto">
+            {[...reviews].map(([key, issues]) => {
+              const lookup = parseLookup("order", issues[0].order);
+              return (
+                <div key={key} className="break-words py-2">
+                  {lookup ? (
+                    <button className="link font-medium" onClick={() => prepare(lookup)}>
+                      {lookup.query}
+                    </button>
+                  ) : (
+                    <span className="break-all">{issues[0].order || "Missing order"}</span>
+                  )}
+                  {issues.map((s, i) => (
+                    <p key={i}>
+                      {s.msn && `MSN ${s.msn} · `}
+                      {s.id && `Delivery ${s.id} · `}
+                      {s.dmpDays
+                        ? `Expected ${s.day} · DMP ${s.dmpDays.join(", ")}`
+                        : [s.day, s.reason].filter(Boolean).join(" · ")}
+                    </p>
+                  ))}
+                </div>
+              );
+            })}
           </div>
         </details>
       )}

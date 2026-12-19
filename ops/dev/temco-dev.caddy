@@ -1,0 +1,20 @@
+temco.dev.chronchive.com {
+	header {
+		X-Robots-Tag "noindex, nofollow"
+		Referrer-Policy "same-origin"
+		Cache-Control "private, no-store"
+	}
+	@private path /control /control/* /api/internal/*
+	handle @private {
+		respond 404
+	}
+	handle /api/api-relay/ws {
+		reverse_proxy 127.0.0.1:43203
+	}
+	handle /api/label-relay/ws {
+		reverse_proxy 127.0.0.1:43202
+	}
+	handle {
+		reverse_proxy 127.0.0.1:43200
+	}
+}

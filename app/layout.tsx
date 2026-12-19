@@ -46,7 +46,7 @@ export default async function RootLayout({
       <body className="antialiased">
         {(mode === "copy" || mode === "live") && (
           <aside className={`sticky top-0 z-[100] flex flex-wrap items-center justify-center gap-x-4 px-2 py-1.5 text-center text-xs font-bold text-white print:hidden ${mode === "live" ? "bg-red-800" : "bg-indigo-800"}`}>
-            {mode === "live" ? "DEV · LIVE — Changes affect real warehouse records" : "DEV · Test copy — Relays offline"}
+            {mode === "live" ? "DEV · LIVE — Changes affect real warehouse records" : "DEV · Test copy — WMS inventory and DMP reads only"}
             {session.role === "admin" && <a href="/configuration#development" className="underline underline-offset-2">Manage dev</a>}
           </aside>
         )}

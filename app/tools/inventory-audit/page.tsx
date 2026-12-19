@@ -1,3 +1,5 @@
+import AuditResults from "@/components/inventory/AuditResults";
+import { reviewReport, reviewManager } from "@/lib/property-reviews";
 import NavBar from "@/components/NavBar";
 import { requireAuth } from "@/lib/auth";
 import { auditHome, auditDetail } from "@/lib/property-audit";
@@ -6,10 +8,30 @@ import { notFound } from "next/navigation";
 import { RelayError } from "@/lib/api-relay/model";
 import { AuditHome, AuditWalk } from "@/components/inventory/PropertyAudit";
 
-export default async function Page({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ id?: string; results?: string }>;
+}) {
   const session = await requireAuth();
-  const { id } = await searchParams;
+  const { id, results } = await searchParams;
   const disabled = process.env.TEMCO_DEV_MODE === "live";
+  if (!disabled && id && results === "1") {
+    const report = await reviewReport(id).catch((e) => {
+      if (e instanceof RelayError && e.status === 404) notFound();
+      throw e;
+    });
+    return (
+      <div className="min-h-screen bg-base-200">
+        <div className="print:hidden">
+          <NavBar session={session} />
+        </div>
+        <main className="max-w-7xl mx-auto px-4 py-6">
+          <AuditResults initial={report} manager={reviewManager(session.role)} />
+        </main>
+      </div>
+    );
+  }
   const data = disabled
     ? null
     : id

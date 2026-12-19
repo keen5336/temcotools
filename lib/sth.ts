@@ -1,3 +1,4 @@
+import {nextDispatchDay} from "./pick-waves-manifest-core";
 import { z } from "zod";
 import { parseLookup } from "./dmp-core";
 import { RelayError } from "./api-relay/model";
@@ -64,7 +65,8 @@ export function sthPlan(dispatch: unknown, mode: unknown, today: string, order?:
   if (!date || (mode !== "morning" && mode !== "date"))
     throw new RelayError("Choose a valid STH date and sync type.");
   const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
-  return { dispatch: date, mode, dates: mode === "date" ? [date] : [...new Set([date, today, yesterday])] };
+  const next = nextDispatchDay(today);
+  return { dispatch: date, mode, dates: mode === "date" ? [date] : [...new Set([date, today, yesterday,next,nextDispatchDay(next)])] };
 }
 const field = z
   .string()

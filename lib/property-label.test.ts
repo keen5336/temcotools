@@ -93,6 +93,28 @@ test("require evidence of this specific unit before sending to MARS", () => {
   ]) {
     assert.notEqual(labelPlan(item, evidence, null, today).labelKind, "mars");
   }
-  assert.equal(labelPlan(item, [cancelled], null, today, pick).labelKind, "hold");
+  assert.equal(labelPlan(item, [cancelled], null, today, pick).labelKind, "mars");
   assert.equal(labelPlan(item, [{ ...delivery, outcome: "Delivered" }], null, today).labelKind, "hold");
+});
+
+test("only matched zero-quantity cancellations send a unit to MARS, even if staged", () => {
+  const canceled = { ...delivery, outcome: "Cancelled", lines: [{ ...line, quantity: 0 }] };
+  assert.equal(labelPlan(item, [canceled], null, today, pick).labelKind, "mars");
+  for (const lines of [
+    [{ ...line, quantity: 0, msn: "DIFFERENT" }],
+    [
+      { ...line, quantity: 0 },
+      { ...line, quantity: 0 },
+    ],
+  ])
+    assert.equal(labelPlan(item, [{ ...canceled, lines }], null, today, pick).labelKind, "hold");
+  assert.equal(labelPlan(item, [delivery, canceled], null, today, pick).labelKind, "hold");
+  const replacement = { ...delivery, lines: [{ ...line, msn: "OTHER", serial: "OTHER" }] };
+  assert.equal(labelPlan(item, [replacement, delivery], null, today, pick).labelKind, "pick");
+  assert.equal(
+    labelPlan(item, [{ ...delivery, lines: [{ ...line, quantity: 0 }] }], null, today, pick).labelKind,
+    "hold",
+  );
+  const text = drawing(item, "mars", false).texts.map((t) => t.value);
+  assert.ok(text.includes("MARS ITEM") && !text.includes("CANCELED"));
 });

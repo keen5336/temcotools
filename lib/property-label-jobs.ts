@@ -6,6 +6,8 @@ import { parseLookup } from "./dmp-core";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
 import type { Delivery } from "./dmp-deliveries";
 import type { AsnUnit } from "./wms-receiving";
+import { applyDirective } from "./property-directives";
+import { isSthUnit } from "./property-sth";
 import { labelPlan } from "./property-label-plan";
 import {
   drawing,
@@ -44,19 +46,23 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
   )
     throw new RelayError("Unit identity changed. Review the order and SKU before printing.", 409);
   const today = warehouseCalendarDay();
-  const facts =
-    active ??
-    labelPlan(
-      item,
-      (
-        await tx.dmpDelivery.findMany({
-          where: { orderNumber: item.orderNumber },
-          select: { observation: true },
-        })
-      ).map((r) => r.observation as Delivery),
-      row?.asn as AsnUnit | null,
-      today,
-    );
+  const directive = await applyDirective(tx, item, active, today);
+  const facts = active
+    ? { ...active, ...directive }
+    : labelPlan(
+        item,
+        isSthUnit(item)
+          ? []
+          : (
+              await tx.dmpDelivery.findMany({
+                where: { orderNumber: item.orderNumber },
+                select: { observation: true },
+              })
+            ).map((r) => r.observation as Delivery),
+        row?.asn as AsnUnit | null,
+        today,
+      );
+  if (!active && directive) Object.assign(facts, directive);
   const data = {
     lpn,
     orderNumber: item.orderNumber,
@@ -69,7 +75,7 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
     lane: active?.lane || "",
     route: active?.route || "",
   };
-  if (facts.labelKind === "mars") {
+  if (facts.labelKind === "mars" && !directive) {
     const otherUnit = { lpn: { not: lpn }, orderNumber: item.orderNumber, sku: item.sku };
     // The same order and model can identify both an original and a replacement.
     const competing = await tx.wmsInventoryItem.findFirst({
@@ -119,15 +125,17 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
       " · " +
       last.createdAt.toLocaleString("en-US", { timeZone: "America/Chicago" }) +
       " CT";
-    if (last.status !== "sent") {
+    if (
+      last.status !== "sent" &&
+      !(suggested === "mars" && last.kind !== "mars" && last.status !== "pending")
+    ) {
       suggested = null;
       reason = "Previous print unconfirmed. Check the printer before reprinting.";
     } else if (
       suggested &&
       last.kind === suggested &&
-      last.deliveryDate === data.deliveryDate &&
-      last.route === data.route &&
-      last.lane === data.lane
+      (suggested === "mars" ||
+        (last.deliveryDate === data.deliveryDate && last.route === data.route && last.lane === data.lane))
     ) {
       suggested = null;
       reason = "Label already sent";
@@ -167,7 +175,16 @@ export async function reservePropertyLabel(req: LabelRequest, operator: string, 
     let selection: PrintSelection;
     if (automatic) {
       if (!suggested) return { message: reason || "No label needed" };
-      if (await tx.propertyLabelJob.findFirst({ where: { auditId: req.auditId, lpn: req.lpn, test: false } }))
+      if (
+        await tx.propertyLabelJob.findFirst({
+          where: {
+            auditId: req.auditId,
+            lpn: req.lpn,
+            test: false,
+            ...(suggested === "mars" ? { kind: "mars" } : {}),
+          },
+        })
+      )
         return { message: "Already printed or awaiting confirmation" };
       selection = { kind: suggested, test: false, date: "", lane: "" };
     } else {
@@ -179,7 +196,8 @@ export async function reservePropertyLabel(req: LabelRequest, operator: string, 
     if (!test && (preview.hold || kind !== preview.operational))
       throw new RelayError("Use the recommended label or a marked test print.", 409);
     const unit = selectedData(data, selection);
-    if (unit.deliveryDate && !parseLookup("date", unit.deliveryDate)) throw new RelayError("Check delivery date.");
+    if (unit.deliveryDate && !parseLookup("date", unit.deliveryDate))
+      throw new RelayError("Check delivery date.");
     if (kind === "pick" && (!unit.deliveryDate || !/^STG-\d{1,2}-[A-E]$/.test(unit.lane)))
       throw new RelayError("Check the date and staging lane.");
     const printer = await tx.labelPrinter.findFirst({

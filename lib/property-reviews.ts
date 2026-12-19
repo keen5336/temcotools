@@ -1,0 +1,569 @@
+import { createHash } from "node:crypto";
+import type { Prisma, PropertyReviewEvent } from "@prisma/client";
+import { prisma } from "./db/warehouse";
+import { RelayError } from "./api-relay/model";
+import type { Delivery } from "./dmp-deliveries";
+import type { SthState } from "./sth-sync";
+import { daysSinceReceipt } from "./property-age";
+import { warehouseCalendarDay, matchManifestItemsToInventory } from "./pick-waves-manifest-core";
+import { isSthUnit } from "./property-sth";
+import { labelPlan } from "./property-label-plan";
+import { applianceEvidence, criticalMissing, unitKey, type UnitKey } from "./property-evidence";
+import { competing } from "./property-directives";
+
+type Tx = Prisma.TransactionClient;
+type Receipt = UnitKey & { receivedDate: string | null; pending?: boolean };
+type Gap = { orderNumber: string; sku: string; route: string; description: string };
+type Sources = {
+  day: string;
+  previousAudit?: string;
+  manifestId: string;
+  sthId: string;
+  inventoryAt: string;
+  loadedAt: string;
+  dmpAt: string;
+  sthAt: string;
+  unmatchedLines: number;
+};
+const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+type Owner = "Warehouse" | "Router";
+export type Issue = {
+  topic: string;
+  reason: string;
+  owner: Owner;
+  state: "Open" | "Snoozed" | "Resolved";
+  until: string;
+  evidence: string;
+};
+export type ResultRow = Receipt & {
+  identity: string;
+  version: string;
+  kind: string;
+  observed: string;
+  reads: number;
+  age: number | null;
+  date: string;
+  projected: number | null;
+  route: string;
+  note: string;
+  previous: string;
+  detail: string;
+  issues: Issue[];
+  category: string;
+  critical: string;
+  automatic: boolean;
+  manual: boolean;
+  moved: boolean;
+  eligible: boolean;
+  history: {
+    id: string;
+    topic: string;
+    action: string;
+    owner: string;
+    note: string;
+    actorName: string;
+    at: string;
+    until: string;
+  }[];
+};
+const blank = { lpn: "", orderNumber: "", sku: "", serialNumber: "", trackingNumber: "", receivedDate: null };
+export const reviewManager = (role?: string) => role === "admin" || role === "manager";
+
+export function makeIssue(
+  topic: string,
+  reason: string,
+  owner: Owner,
+  facts: unknown,
+  history: PropertyReviewEvent[],
+  now: Date,
+): Issue {
+  const evidence = hash([topic, reason, facts]);
+  const decision = history.find(
+    (e) => e.topic === topic && ["snooze", "resolve", "reopen", "moved"].includes(e.action),
+  );
+  const applies = decision?.evidence === evidence;
+  const until =
+    applies && decision?.action === "snooze" && decision.until && decision.until > now
+      ? decision.until.toISOString()
+      : "";
+  return {
+    topic,
+    reason,
+    owner,
+    evidence,
+    until,
+    state: until ? "Snoozed" : applies && decision?.action === "resolve" ? "Resolved" : "Open",
+  };
+}
+
+async function report(tx: Tx, id: string) {
+  const run = await tx.propertyAudit.findUnique({
+    where: { id },
+    include: { lines: { orderBy: { lpn: "asc" } }, observations: { orderBy: { observedAt: "asc" } } },
+  });
+  if (!run || run.mode !== "walk") throw new RelayError("Choose a physical audit.", 404);
+  const sources = run.sources as Sources;
+  const [latest, snap, prior, shipping] = await Promise.all([
+    tx.propertyAudit.findFirst({
+      where: { mode: "walk" },
+      orderBy: { startedAt: "desc" },
+      select: { id: true },
+    }),
+    tx.propertyReviewSnapshot.findUnique({ where: { auditId: id } }),
+    sources.previousAudit
+      ? tx.propertyAudit.findUnique({ where: { id: sources.previousAudit }, select: { startedAt: true } })
+      : null,
+    sources.sthId ? tx.sthSync.findUnique({ where: { id: sources.sthId }, select: { state: true } }) : null,
+  ]);
+  const editable = latest?.id === id && !!snap;
+  const next = editable
+    ? null
+    : await tx.propertyAudit.findFirst({
+        where: { mode: "walk", startedAt: { gt: run.startedAt } },
+        orderBy: { startedAt: "asc" },
+        select: { startedAt: true },
+      });
+  const now = next?.startedAt ?? new Date();
+  const day = sources.day;
+  const since = prior ? warehouseCalendarDay(prior.startedAt) : day;
+  const deliveries = (snap?.deliveries ?? {}) as Record<string, Delivery[]>;
+  const sth = (shipping?.state as SthState | undefined)?.rows ?? [];
+  const priorScans = (snap?.priorScans ?? {}) as Record<string, string>;
+  const staged = (snap?.staged ?? []) as {
+    lpn: string;
+    order: string;
+    at: string;
+    day: string;
+    lane: string;
+  }[];
+  const receipts = (snap?.receipts ?? []) as Receipt[];
+  let unmatched = snap?.unmatched as Gap[] | null;
+  if (!unmatched && sources.unmatchedLines) {
+    const manifest = await tx.routeManifestSnapshot.findUnique({
+      where: { id: sources.manifestId },
+      select: { items: { orderBy: { rowIndex: "asc" } } },
+    });
+    const matches = matchManifestItemsToInventory(
+      manifest?.items ?? [],
+      run.lines
+        .filter((l) => l.route)
+        .map((l) => ({ ...l, status: "", vendor: "", description: "", receivedDate: l.receivedDate ?? "" })),
+    );
+    unmatched = matches.items
+      .filter((i) => !i.lpn)
+      .map((i) => ({
+        orderNumber: i.orderNumber ?? "",
+        route: i.routeNumber ?? "",
+        sku: i.partNumber ?? "",
+        description: i.description ?? "",
+      }));
+  }
+  const known = new Map<string, Receipt>(receipts.map((r) => [r.lpn, r]));
+  const lines = new Map(run.lines.map((l) => [l.lpn, l]));
+  for (const l of run.lines) known.set(l.lpn, l);
+  function previous(u: Receipt) {
+    const at = priorScans[u.lpn];
+    const prior = lines.get(u.lpn)?.previousSeenAt?.toISOString() ?? "";
+    return (
+      [prior, typeof at === "string" ? at : ""]
+        .filter((t) => t && (!u.receivedDate || warehouseCalendarDay(new Date(t)) >= u.receivedDate))
+        .sort()
+        .pop() ?? ""
+    );
+  }
+  const seen = new Map<string, { at: string; reads: number }>();
+  const unknown = new Map<string, number>();
+  for (const o of run.observations) {
+    if (o.lpn) seen.set(o.lpn, { at: o.observedAt.toISOString(), reads: (seen.get(o.lpn)?.reads ?? 0) + 1 });
+    else unknown.set(o.value, (unknown.get(o.value) ?? 0) + 1);
+  }
+  const events = await tx.propertyReviewEvent.findMany({
+    where: { createdAt: { lte: now }, OR: [{ auditId: id }, { lpn: { in: [...known.keys()] } }] },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+  });
+  const histories = new Map<string, PropertyReviewEvent[]>();
+  for (const e of events) histories.set(e.identity, [...(histories.get(e.identity) ?? []), e]);
+  const rows: ResultRow[] = [];
+  function add(u: Receipt, identity: string, kind: string) {
+    const history = histories.get(identity) ?? [];
+    const last = history.find((e) => e.topic === "mars" && ["mars", "moved", "undo"].includes(e.action));
+    const scan = seen.get(u.lpn);
+    const line = lines.get(u.lpn);
+    const row: ResultRow = {
+      identity,
+      kind,
+      lpn: u.lpn,
+      orderNumber: u.orderNumber,
+      sku: u.sku,
+      trackingNumber: u.trackingNumber,
+      serialNumber: u.serialNumber,
+      receivedDate: u.receivedDate,
+      age: daysSinceReceipt(u.receivedDate, day),
+      observed: scan?.at ?? "",
+      reads: scan?.reads ?? 0,
+      previous: previous(u),
+      date: "",
+      projected: null,
+      route: [line?.route, line?.lane].filter(Boolean).join(" · "),
+      note: line?.note ?? "",
+      detail: "",
+      issues: [],
+      category: "",
+      critical: "",
+      automatic: false,
+      manual: last?.action === "mars",
+      moved: last?.action === "moved",
+      eligible: !!(line && u.orderNumber && u.sku && line.wmsStatus !== "Identity conflict"),
+      version: "",
+      history: history.map((e) => ({
+        id: e.id,
+        action: e.action,
+        owner: e.owner,
+        topic: e.topic,
+        actorName: e.actorName,
+        at: e.createdAt.toISOString(),
+        note: e.note,
+        until: e.until?.toISOString() ?? "",
+      })),
+    };
+    const issue = (topic: string, reason: string, owner: Owner, facts: unknown = []) =>
+      row.issues.push(makeIssue(topic, reason, owner, facts, history, now));
+    rows.push(row);
+    return { row, issue };
+  }
+  const byOrder = new Map<string, Receipt[]>();
+  for (const u of known.values()) byOrder.set(u.orderNumber, [...(byOrder.get(u.orderNumber) ?? []), u]);
+  for (const u of known.values()) {
+    const line = lines.get(u.lpn);
+    const isSth = isSthUnit(u);
+    const dmp = applianceEvidence(
+      u,
+      !isSth && Array.isArray(deliveries[u.orderNumber]) ? deliveries[u.orderNumber] : [],
+      day,
+    );
+    const reservations = isSth
+      ? sth.filter((s) => s.workOrder === u.trackingNumber && s.customerOrderNumber === u.orderNumber)
+      : [];
+    const shippingRow = reservations.length === 1 ? reservations[0] : null;
+    const scheduled =
+      shippingRow &&
+      shippingRow.scheduledDeliveryDate > day &&
+      ![shippingRow.deliveryStatus, shippingRow.detail?.status].some((s) =>
+        /cancel|compl|msd|deliver(ed)?$/i.test(s ?? ""),
+      ) &&
+      shippingRow.detail?.items.some(
+        (i) =>
+          i.quantity > 0 &&
+          [i.skuNumber, i.internetSkuNumber, i.modelNumber].some(
+            (s) => s?.toUpperCase() === u.sku.toUpperCase(),
+          ),
+      )
+        ? shippingRow.scheduledDeliveryDate
+        : "";
+    const future = isSth ? scheduled : dmp.date;
+    const critical = criticalMissing(
+      day,
+      future,
+      seen.has(u.lpn),
+      !!previous(u),
+      daysSinceReceipt(u.receivedDate, day) !== null,
+    );
+    const late = !!(shippingRow && u.receivedDate && shippingRow.scheduledDeliveryDate < u.receivedDate);
+    const newReceipt = !!(u.receivedDate && u.receivedDate >= since);
+    const specific = !!(dmp.latest?.exact && (dmp.canceled || dmp.date > day));
+    if (!line && !u.pending && !critical && !newReceipt && !specific && !late && !histories.has(unitKey(u)))
+      continue;
+    const { row, issue } = add(u, unitKey(u), isSth ? "STH" : "Appliance");
+    const conflict =
+      line?.wmsStatus === "Identity conflict" || line?.labelReason === "Check conflicting serial numbers";
+    const ambiguous =
+      dmp.canceled &&
+      byOrder
+        .get(u.orderNumber)
+        ?.some((other) =>
+          competing({ ...u, serialNumber: u.serialNumber || dmp.latest?.line.serial || "" }, other),
+        );
+    row.automatic = !!(dmp.canceled && !conflict && !ambiguous);
+    row.critical = critical;
+    row.date = row.observed ? dmp.date : future;
+    row.projected = row.date ? daysSinceReceipt(u.receivedDate, row.date) : null;
+    row.detail = isSth
+      ? "7-day storage target"
+      : dmp.date
+        ? dmp.uncertain
+          ? "Same date · verify unit"
+          : "DMP appointment"
+        : ambiguous
+          ? "Multiple LPNs match cancellation"
+          : dmp.issue;
+    if (!row.observed) {
+      const cutoff = [
+        u.receivedDate ?? "",
+        line?.previousSeenAt ? warehouseCalendarDay(line.previousSeenAt) : "",
+      ]
+        .sort()
+        .pop()!;
+      const depart = isSth
+        ? shippingRow &&
+          !late &&
+          shippingRow.scheduledDeliveryDate >= cutoff &&
+          shippingRow.scheduledDeliveryDate <= day &&
+          ["SCHEDULED", "COMPLETED", "DEP_PICKUP"].includes(shippingRow.deliveryStatus.toUpperCase()) &&
+          (shippingRow.scheduledDeliveryDate === day ||
+            shippingRow.deliveryStatus.toUpperCase() === "COMPLETED")
+        : dmp.date === day ||
+          (!dmp.date &&
+            dmp.latest?.d.outcome === "Delivered" &&
+            dmp.latest.d.day >= cutoff &&
+            dmp.latest.d.day <= day);
+      const replaced = !!(
+        dmp.exchange &&
+        dmp.prior?.exact &&
+        dmp.candidates.some((c) => c.mismatch && c.d.day === day && c.d.outcome === "Order processed")
+      );
+      const priorCompletion = !!(
+        shippingRow &&
+        !late &&
+        shippingRow.deliveryStatus === "COMPLETED" &&
+        shippingRow.scheduledDeliveryDate < cutoff
+      );
+      const finalized = staged.find(
+        (f) =>
+          f.lpn === u.lpn &&
+          f.order === u.orderNumber &&
+          f.day === (row.date || (line?.route ? run.dispatchDate : "")) &&
+          f.at >= row.previous &&
+          warehouseCalendarDay(new Date(f.at)) >= (u.receivedDate ?? ""),
+      );
+      if (finalized && !conflict && !row.automatic && !row.manual && !row.moved) {
+        row.category = "Staged";
+        row.detail = "Finals scan · " + finalized.lane + " · " + finalized.day;
+        row.critical = "";
+      } else if (
+        !row.previous &&
+        row.age === null &&
+        !line?.expected &&
+        !conflict &&
+        !row.manual &&
+        !row.moved
+      ) {
+        row.category = "Awaiting receipt";
+        row.detail = "No confirmed receipt at audit start";
+        row.automatic = false;
+      } else if (critical) {
+        row.category = "Critical missing";
+        row.detail = critical;
+        issue("critical", "Find now · delivery " + row.date, "Warehouse", [
+          id,
+          row.previous,
+          row.date,
+          u.receivedDate,
+        ]);
+      } else if ((replaced || priorCompletion) && !conflict && !row.manual && !row.moved && !line?.route) {
+        row.category = "Verify history";
+        issue(
+          "history",
+          replaced
+            ? "Prior delivery · verify original and replacement"
+            : "Previously counted after STH completion",
+          "Warehouse",
+          id,
+        );
+      } else if (depart && !conflict && !row.manual && !row.moved && !line?.route) {
+        row.category = "Verify departure";
+        row.detail = isSth
+          ? "STH · " + shippingRow?.scheduledDeliveryDate
+          : "DMP · " + (dmp.date || dmp.latest?.d.day);
+      } else {
+        row.category = "Locate";
+        issue(
+          "locate",
+          late
+            ? "Received after STH delivery window"
+            : row.automatic || row.manual
+              ? "Locate for MARS"
+              : line?.route
+                ? "Locate for dispatch"
+                : "Unaccounted for",
+          "Warehouse",
+          [id, row.previous, row.date, row.detail],
+        );
+      }
+    } else {
+      row.category = line?.expected ? "Counted" : "Found";
+    }
+    if (conflict) issue("identity", "Verify unit identity", "Warehouse", id);
+    if (row.moved) {
+      row.detail = "MARS move confirmed";
+      row.issues.push({
+        topic: "mars",
+        reason: "Moved to MARS",
+        owner: "Warehouse",
+        state: "Resolved",
+        until: "",
+        evidence: "",
+      });
+    } else if (row.automatic || row.manual) {
+      issue("mars", row.automatic ? "DMP canceled · send to MARS" : "Manager requested MARS", "Warehouse", [
+        row.automatic,
+        row.manual,
+        row.observed,
+      ]);
+    } else if (row.observed) {
+      const ageFacts = [u.receivedDate, row.date];
+      if (row.age === null) issue("age", "Check receipt date", "Router", ageFacts);
+      else if (isSth && row.age >= 5)
+        issue(
+          "age",
+          row.age > 7 ? "Over 7 days" : row.age === 7 ? "Day 7 · due today" : "Nearing 7 days",
+          "Router",
+          ageFacts,
+        );
+      else if (!isSth && (row.age > 30 || (row.projected ?? 0) > 30))
+        issue("age", row.age > 30 ? "Over 30 days" : "Will exceed 30 days", "Router", ageFacts);
+      if (!isSth) {
+        if (!row.date)
+          issue("date", "No confirmed delivery · " + row.detail, "Router", [
+            dmp.latest?.d.id,
+            dmp.latest?.d.day,
+          ]);
+        else if (row.date === day) issue("date", "Due today · still here", "Router", row.date);
+        if (line?.route) {
+          const plan = labelPlan(u, deliveries[u.orderNumber] ?? [], null, day, {
+            dispatch: run.dispatchDate ?? "",
+            route: line.route,
+            lane: line.lane,
+          });
+          if (plan.labelKind === "hold" || conflict)
+            issue(
+              "stage",
+              "Check staging · " + (conflict ? line.labelReason : plan.labelReason),
+              "Warehouse",
+              [row.route, row.date, run.dispatchDate],
+            );
+        }
+      }
+    }
+  }
+  for (const [value, reads] of unknown) {
+    const { row, issue } = add(blank, hash([id, "unknown", value]), "Unknown");
+    row.detail = value;
+    row.reads = reads;
+    row.category = "Unknown";
+    issue("unknown", "Identify scan", "Warehouse");
+  }
+  for (const [i, g] of (unmatched ?? []).entries()) {
+    const { row, issue } = add(
+      { ...blank, orderNumber: g.orderNumber, sku: g.sku },
+      hash([id, "manifest", i]),
+      "Manifest",
+    );
+    row.route = g.route;
+    row.detail = g.description;
+    row.category = "Manifest";
+    issue("manifest", "No LPN match", "Warehouse");
+  }
+  for (const row of rows)
+    row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible]);
+  return {
+    id,
+    dispatch: run.dispatchDate,
+    day,
+    open: !!run.active,
+    editable,
+    available: !!snap,
+    scans: run.observations.length,
+    notes: run.notes,
+    sources: {
+      inventory: sources.inventoryAt,
+      manifest: sources.loadedAt,
+      appliances: sources.dmpAt,
+      sth: sources.sthAt,
+    },
+    rows,
+    gaps: sources.unmatchedLines ?? 0,
+  };
+}
+export async function pendingReceipts(tx: Tx, id: string) {
+  const previous = await report(tx, id);
+  return previous.rows.filter(
+    (row) =>
+      !row.observed &&
+      row.receivedDate &&
+      row.issues.some((i) => ["locate", "critical"].includes(i.topic) && i.state !== "Resolved"),
+  );
+}
+export type ReviewReport = Awaited<ReturnType<typeof report>>;
+export function reviewReport(id: string) {
+  return prisma.$transaction((tx) => report(tx, id), { isolationLevel: "RepeatableRead", timeout: 20000 });
+}
+
+export type ReviewInput = {
+  id: string;
+  identity: string;
+  version: string;
+  topic: string;
+  note: string;
+  choice: "note" | "resolve" | "reopen" | "snooze" | "mars" | "undo" | "moved";
+  hours?: number;
+};
+export async function recordReview(input: ReviewInput, actor: { id: string; role: string; name: string }) {
+  const { id, identity, version, topic, choice, note, hours } = input;
+  const manager = reviewManager(actor.role);
+  if (choice !== "note" && choice !== "moved" && !manager)
+    throw new RelayError("Manager access required.", 403);
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "PropertyAudit" WHERE id=${id} FOR UPDATE`;
+      const data = await report(tx, id);
+      const row = data.rows.find((r) => r.identity === identity);
+      if (!data.editable || !row || row.version !== version)
+        throw new RelayError("This review changed. Refresh before saving.", 409);
+      if (row.lpn)
+        await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;
+      const issue = row.issues.find((i) => i.topic === topic);
+      if (choice === "mars" || choice === "undo" || choice === "moved") {
+        if (
+          topic !== "mars" ||
+          !row.eligible ||
+          (choice === "mars" && (row.manual || row.automatic || row.moved)) ||
+          (choice === "undo" && !row.manual && !row.moved) ||
+          (choice === "moved" && (!row.observed || row.moved || (!row.manual && !row.automatic)))
+        )
+          throw new RelayError("Check the unit and scan it before confirming a move.", 409);
+      } else if (choice === "note") {
+        if (topic !== "unit" && !issue) throw new RelayError("Choose a valid issue.");
+      } else {
+        if (!issue || topic === "mars" || (choice === "reopen") === (issue.state === "Open"))
+          throw new RelayError("Check the current issue.", 409);
+        if (choice === "snooze" && topic === "critical")
+          throw new RelayError("Critical missing units must be investigated.");
+        if (choice === "resolve" && topic === "age")
+          throw new RelayError("Choose a follow-up time for storage approval.");
+      }
+      if (!note.trim() && choice !== "moved") throw new RelayError("Add a note explaining the decision.");
+      if (
+        choice === "snooze" &&
+        (!hours || ![24, 48, 168, 336, 720].includes(hours) || (!["age"].includes(topic) && hours > 48))
+      )
+        throw new RelayError("Choose a follow-up time.");
+      const until = choice === "snooze" ? new Date(Date.now() + hours! * 3600000) : null;
+      await tx.propertyReviewEvent.create({
+        data: {
+          auditId: id,
+          identity,
+          lpn: row.lpn,
+          topic,
+          evidence: issue?.evidence ?? "",
+          actorId: actor.id,
+          actorName: actor.name,
+          owner: issue?.owner ?? (topic === "mars" ? "Warehouse" : "Router"),
+          action: choice,
+          note: note.trim(),
+          until,
+        },
+      });
+    },
+    { timeout: 20000 },
+  );
+}

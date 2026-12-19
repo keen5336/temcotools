@@ -85,12 +85,12 @@ export function drawing(d: LabelData, kind: LabelKind, test: boolean) {
   text(20, 43, 420, 83, d.orderNumber);
   text(20, 137, 420, 26, "TRACKING NUMBER");
   text(20, 171, 420, 65, d.trackingNumber);
-  text(452, 15, 338, 43, kind === "mars" ? "RETURN REVIEW" : "DELIVERY", true);
-  text(445, 80, 350, 145, kind === "mars" ? "CANCELED" : date || "UNDATED", true);
+  text(452, 15, 338, 43, kind === "mars" ? "DESTINATION" : "DELIVERY", true);
+  text(445, 80, 350, 145, kind === "mars" ? "MARS" : date || "UNDATED", true);
   band(253, 3);
   if (kind === "mars") {
     band(266, 284);
-    text(32, 291, 748, 90, "CANCELED", true, true);
+    text(32, 291, 748, 90, "MARS ITEM", true, true);
     text(32, 405, 748, 122, "SEND TO MARS", true, true);
   } else {
     text(20, 269, 772, 280, d.trackingNumber.slice(-4) || "----", true);
@@ -106,7 +106,7 @@ export function drawing(d: LabelData, kind: LabelKind, test: boolean) {
   band(852, 3);
   text(20, 864, 770, 48, d.customerName);
   if (kind === "pick") band(920, 100);
-  text(24, 930, 558, 82, kind === "mars" ? "MARS REVIEW" : d.lane || "Not Routed", false, kind === "pick");
+  text(24, 930, 558, 82, kind === "mars" ? "DO NOT STAGE" : d.lane || "Not Routed", false, kind === "pick");
   text(599, 939, 180, 66, d.route || "N/A", true, kind === "pick");
   if (test) {
     band(0, 40);

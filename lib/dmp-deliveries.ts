@@ -111,7 +111,7 @@ export type SyncProgress = {
 export type Decision = { delivery: Delivery; flag: string; nextDay: string; reason: string };
 export type SyncReport = {
   decisions: Decision[];
-  issues: Seed[];
+  issues: (Seed & { dmpDays?: string[] })[];
   recovered: { source: string; msn: string; order: string }[];
   jobs: (SyncTask & { checked: string; count: number; attempts: number; error: string })[];
   inventoryAt: string | null;
@@ -391,7 +391,7 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     if (!byOrder.has(d.order)) byOrder.set(d.order, []);
     byOrder.get(d.order)!.push(d);
   }
-  const issues: Seed[] = [];
+  const issues: SyncReport["issues"] = [];
   const recovered: SyncReport["recovered"] = [];
   const msnResults = msnOrders(jobs);
   const pending = new Set(deferred.map((t) => t.query));
@@ -427,14 +427,20 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
       recovered.push({ source: s.order, msn, order: resolved });
       order = resolved;
     }
+    // Another delivery on the same order cannot confirm this item's date.
     const matches = byOrder.get(order) ?? [];
-    if (s.id && !matches.some((d) => d.id === s.id)) issues.push({ ...s, reason: "Prior delivery unconfirmed" });
+    const attempts = s.id ? matches.filter((d) => d.id === s.id) : matches;
+    const items = s.msn ? attempts.filter((d) => d.lines.some((l) => l.msn === s.msn)) : attempts;
+    if (s.id && !attempts.length) issues.push({ ...s, reason: "Prior delivery unconfirmed" });
     else if (!matches.length)
       issues.push({ ...s, reason: pending.has(s.order) ? "Awaiting lookup" : "No order match" });
-    else if (s.msn && !matches.some((d) => d.lines.some((l) => l.msn === s.msn)))
-      issues.push({ ...s, reason: "MSN unconfirmed" });
-    else if (s.day && !matches.some((d) => d.day === s.day))
-      issues.push({ ...s, reason: "Missing from expected date" });
+    else if (!items.length) issues.push({ ...s, reason: "MSN unconfirmed" });
+    else if (s.day && !items.some((d) => d.day === s.day))
+      issues.push({
+        ...s,
+        reason: "Missing from expected date",
+        dmpDays: [...new Set(items.map((d) => d.day))].sort(),
+      });
   }
   return { decisions, issues, recovered };
 }

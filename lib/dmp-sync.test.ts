@@ -123,6 +123,24 @@ test("prioritize misses, deduplicate, escalate only after an order check and ret
   );
   assert.equal(report(p, [missing], []).issues.length, 3);
 });
+test("a different MSN or attempt on the expected day cannot hide a date discrepancy", () => {
+  const sibling = record("1", "A", day, "Order processed");
+  sibling.deliveryDetail.poDetailList[0].msNbr = "OTHER";
+  const found = job(sibling, record("2", "A", next, "Order processed"));
+  const seeds = [
+    { order: "A", msn: "M", day, reason: "Manifest" },
+    { order: "A", id: "2", day, reason: "Previous appointment" },
+    { order: "A", msn: "OTHER", day, reason: "Manifest" },
+  ];
+  const result = report({ ...plan, seeds }, [found], []);
+  assert.deepEqual(
+    result.issues.map((s) => [s.msn ?? s.id, s.dmpDays]),
+    [
+      ["M", [next]],
+      ["2", [next]],
+    ],
+  );
+});
 const placeholder = "12345678-ABCD-4123-ADEF-000000000000";
 test("invalid orders use only validated alternate identifiers, unambiguous MSN evidence recovers the order", () => {
   assert.equal(parseLookup("order", placeholder.toLowerCase()), null);
@@ -422,6 +440,114 @@ test(
       );
       await prisma.propertyUnit.deleteMany({ where: { lastAuditId: "fixture" } });
     } finally {
+      await prisma.$disconnect();
+    }
+  },
+);
+
+test(
+  "morning plans route only confirmed STH lines away and expand complete MSN bundles",
+  { skip: !url },
+  async () => {
+    assert.equal(url, process.env.DATABASE_URL);
+    assert.match(url!, /^postgresql:\/\/\w+@127\.0\.0\.1:55477\/dmp_qa$/);
+    assert.ok(!process.env.TEMCO_DEV_MODE);
+    const { prisma } = await import("./db/warehouse");
+    const { makePlan } = await import("./dmp-plan");
+    const { planTargets } = await import("./sth-sync");
+    const dispatch = "2099-01-01";
+    const a = "AGSH123456",
+      b = "ALSHABC123";
+    const lines = [
+      ["MIX", "MIX-11111111", null],
+      ["MIX", a + b + a, null],
+      ["DWO", null, "DWO-22222222"],
+      ["PART", a + "BAD", null],
+      [placeholder, b + a, null],
+    ] as const;
+    const now = new Date();
+    try {
+      await prisma.routeManifestSnapshot.create({
+        data: {
+          manifestDate: dispatch,
+          revision: 1,
+          contentHash: "routing",
+          routeCount: 1,
+          stopCount: 1,
+          itemCount: lines.length,
+          physicalCount: lines.length,
+          serviceCount: 0,
+          routesJson: [],
+          items: {
+            create: lines.map(([customerOrderNumber, msnNumber, dwoNumber], rowIndex) => ({
+              customerOrderNumber,
+              msnNumber,
+              dwoNumber,
+              rowIndex,
+              itemKey: String(rowIndex),
+              routeCode: "SH01",
+              stopNumber: 1,
+              stopType: "",
+              serviceType: "",
+              clientName: "",
+              address: "",
+              sku: "ITEM",
+              description: "",
+              qty: 1,
+            })),
+          },
+        },
+      });
+      await prisma.propertyUnit.createMany({
+        data: [
+          ["PHYS", "PHYS-33333333"],
+          ["DEVICE", a + b],
+        ].map(([orderNumber, trackingNumber]) => ({
+          lpn: "ROUTE-" + orderNumber,
+          orderNumber,
+          trackingNumber,
+          sku: "ITEM",
+          serialNumber: "",
+          firstSeenAt: now,
+          lastSeenAt: now,
+          lastAuditId: "routing",
+        })),
+      });
+      await prisma.wmsInventoryItem.createMany({
+        data: ["ASN", "NEW", "UNKNOWN"].map((orderNumber) => ({
+          lpn: "ROUTE-" + orderNumber,
+          orderNumber,
+          asnOpen: orderNumber === "ASN",
+          trackingNumber: orderNumber === "UNKNOWN" ? "OTHER-12345678" : orderNumber + "-44444444",
+          status: "Placing",
+          vendor: "",
+          receivedDate: "",
+          sku: "ITEM",
+          description: "",
+        })),
+      });
+      const draft = await makePlan(dispatch, "morning", 0);
+      const msns = (order: string) => draft.seeds.filter((s) => s.order === order).map((s) => s.msn);
+      for (const order of ["ASN", "NEW", "PHYS", "DWO"]) assert.deepEqual(msns(order), []);
+      assert.deepEqual(msns("MIX"), [a, b]);
+      assert.deepEqual(msns("DEVICE"), [a, b]);
+      assert.deepEqual(msns("PART"), [a + "BAD"]);
+      assert.deepEqual(msns("UNKNOWN"), [undefined]);
+      assert.deepEqual(msns(placeholder), [b, a]);
+      const tasks = followUps(draft, []).filter((t) => t.kind === "msn");
+      assert.deepEqual(
+        tasks.map((t) => t.query),
+        [b, a],
+      );
+      const { targets } = await planTargets({ mode: "morning", dispatch, dates: [dispatch] });
+      for (const order of ["ASN", "NEW", "PHYS", "DWO", "MIX"])
+        assert.ok(targets.some((t) => t.order === order));
+    } finally {
+      await prisma.routeManifestSnapshot.deleteMany({
+        where: { manifestDate: dispatch, contentHash: "routing" },
+      });
+      await prisma.propertyUnit.deleteMany({ where: { lastAuditId: "routing" } });
+      await prisma.wmsInventoryItem.deleteMany({ where: { lpn: { startsWith: "ROUTE-" } } });
       await prisma.$disconnect();
     }
   },

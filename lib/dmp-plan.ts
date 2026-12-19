@@ -1,13 +1,24 @@
 import { createHash } from "node:crypto";
 import { prisma } from "./db/warehouse";
+import { sthTarget } from "./sth";
 import { shippingIdentifier } from "./scan-match";
 import { parseLookup } from "./dmp-core";
 import { physical, report, type Delivery, type Seed, type SyncPlan, type SyncTask } from "./dmp-deliveries";
-import { warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { warehouseCalendarDay, nextDispatchDay } from "./pick-waves-manifest-core";
 import { RelayError } from "./api-relay/model";
 
 function offset(day: string, days: number) {
   return new Date(Date.parse(day) + days * 86400000).toISOString().slice(0, 10);
+}
+
+// Route Planner sometimes puts several appliance MSNs in one field. Only
+// split when the entire value consists of complete, recognizable identifiers.
+function applianceMsns(raw: string) {
+  if (!raw || raw.length % 10 !== 0) return [];
+  const parts = raw.match(/[A-Z0-9]{10}/g) ?? [];
+  return parts.length * 10 === raw.length && parts.every((p) => shippingIdentifier(p) === "MSN")
+    ? [...new Set(parts)]
+    : [];
 }
 
 // A snapshot of candidates, never an assertion of physical presence.
@@ -43,14 +54,27 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
   ]);
   plan.inventoryAt = sync?.createdAt.toISOString() ?? null;
   plan.previous = previous?.manifestDate ?? offset(today, -1);
-  const days = new Set([plan.previous, offset(today, -1), today, plan.dispatch]);
+  const next = nextDispatchDay(today);
+  const days = new Set([plan.previous, offset(today, -1), today, plan.dispatch, next, nextDispatchDay(next)]);
   const seeds = new Map<string, Seed>();
-  const add = (s: Seed) => {
-    // Keep the original key for the report even when only the MSN can be queried.
-    const order = s.order.trim().toUpperCase();
-    if (!order && !s.msn && !s.id) return;
-    const key = JSON.stringify([order, s.id, s.msn, s.day]);
-    if (!seeds.has(key)) seeds.set(key, { ...s, order });
+  const add = (
+    { msn, ...seed }: Seed,
+    { dwo, tracking }: { dwo?: string | null; tracking?: string } = {},
+  ) => {
+    // Classify the line, never the whole order. STH can sync independently.
+    const order = seed.order.trim().toUpperCase();
+    const raw = (tracking ?? msn)?.trim().toUpperCase() ?? "";
+    if (sthTarget(order, raw)) return;
+    const identifiers = applianceMsns(raw);
+    if (!identifiers.length && sthTarget(order, dwo ?? null)) return;
+    // Preserve other valid manifest identifiers and the original order key
+    // for UUID recovery. Physical tracking fields may also contain non-MSNs.
+    const fallback = parseLookup("msn", msn)?.query;
+    for (const value of identifiers.length ? identifiers : [fallback]) {
+      if (!order && !value && !seed.id) continue;
+      const key = JSON.stringify([order, seed.id, value, seed.day]);
+      if (!seeds.has(key)) seeds.set(key, { ...seed, order, ...(value ? { msn: value } : {}) });
+    }
   };
   const snapshots = await Promise.all(
     [...days].map((manifestDate) =>
@@ -62,7 +86,7 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
           items: {
             where: { isServiceOrAccessory: false },
             orderBy: { rowIndex: "asc" },
-            select: { customerOrderNumber: true, msnNumber: true },
+            select: { customerOrderNumber: true, msnNumber: true, dwoNumber: true },
           },
         },
       }),
@@ -71,32 +95,28 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
   for (const snapshot of snapshots)
     if (snapshot)
       for (const item of snapshot.items) {
-        const msn = parseLookup("msn", item.msnNumber);
-        add({
-          order: item.customerOrderNumber,
-          ...(msn ? { msn: msn.query } : {}),
-          day: snapshot.manifestDate,
-          reason: "Manifest",
-        });
+        add(
+          {
+            order: item.customerOrderNumber,
+            msn: item.msnNumber ?? undefined,
+            day: snapshot.manifestDate,
+            reason: "Manifest",
+          },
+          { dwo: item.dwoNumber },
+        );
       }
   // A physical sighting remains relevant even if WMS reports delivery or drops the LPN.
   const units = await prisma.propertyUnit.findMany({
     select: { orderNumber: true, trackingNumber: true }, orderBy: { lpn: "asc" },
   });
-  for (const unit of units) {
-    const tracking = unit.trackingNumber.trim().toUpperCase();
-    add({
-      order: unit.orderNumber,
-      ...(shippingIdentifier(tracking) === "MSN" ? { msn: tracking } : {}),
-      reason: "Physical inventory",
-    });
-  }
-  const [inventory, history, lastPartial] = await Promise.all([
+  for (const unit of units)
+    add({ order: unit.orderNumber, reason: "Physical inventory" }, { tracking: unit.trackingNumber });
+  const [rows, history, lastPartial] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
       where: {
         OR: [{ asnOpen: true }, { reportPending: true }, { asnOnly: false, status: { not: "Delivered" } }],
       },
-      select: { orderNumber: true, firstSeenAt: true, asnOpen: true, reportPending: true },
+      select: { orderNumber: true, trackingNumber: true, firstSeenAt: true, asnOpen: true, reportPending: true },
       orderBy: [{ firstSeenAt: "desc" }, { lpn: "asc" }],
     }),
     prisma.dmpDelivery.findMany({
@@ -110,6 +130,7 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
       select: { deferred: true, plan: true },
     }),
   ]);
+  const inventory = rows.filter((i) => !sthTarget(i.orderNumber, i.trackingNumber));
   const relevant = new Set([
     ...inventory.map((i) => i.orderNumber.trim().toUpperCase()),
     ...[...seeds.values()].map((s) => s.order),
