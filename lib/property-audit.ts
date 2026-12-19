@@ -180,6 +180,15 @@ async function preparation(tx: Tx, dispatch: string) {
   }
   // A successful search with no Shakopee match is a unit to review, never proof of delivery.
   const sthReady = !sthMessage;
+  // Return requests span all dispatch dates. A later refresh can replace only
+  // the MARS portion of a valid morning run, never satisfy the STH gate.
+  const newer = sthReady && sth?.finishedAt ? await tx.sthSync.findFirst({
+    where: { phase: "complete", mode: { in: ["mars", "date", "morning"] }, finishedAt: { gt: sth.finishedAt },
+      state: { path: ["mars", "batchId"], not: Prisma.AnyNull } },
+    orderBy: { finishedAt: "desc" },
+    select: { id: true, state: true },
+  }) : null;
+  const mars = (newer?.state as SthState | undefined)?.mars ?? sthState?.mars;
   const sources = {
     inventoryId: wms?.id ?? null,
     inventoryAt: stamp(wms?.createdAt),
@@ -193,9 +202,10 @@ async function preparation(tx: Tx, dispatch: string) {
     phase: sync?.phase ?? null,
     sthId: sth?.id ?? null,
     sthAt: stamp(sth?.finishedAt),
-    marsAt: sthState?.mars?.at ?? null,
-    marsCount: sthState?.mars?.rows.length ?? 0,
-    marsBatchId: sthState?.mars?.batchId ?? null,
+    marsSyncId: newer?.id ?? sth?.id ?? null,
+    marsAt: mars?.at ?? null,
+    marsCount: mars?.rows.length ?? 0,
+    marsBatchId: mars?.batchId ?? null,
     sthRevision: sth?.revision ?? null,
     sthUnmatched: sthReady && sthState ? missingTargets(sthState.targets ?? [], sthState.rows).length : 0,
     previousAudit: prior?.id ?? null,
@@ -262,6 +272,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         }),
       ]);
       const shipping = combined.rows;
+      const returns = sources.marsSyncId === sources.sthId ? combined : await sthData(tx, sources.marsSyncId!);
       const byLpn = new Map(wms.map((i) => [i.lpn, i]));
       const candidates = [...wms];
       for (const u of units)
@@ -461,7 +472,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
             l,
             labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous),
           );
-          const match = marsEvidence(l, combined.mars!.rows, candidates);
+          const match = marsEvidence(l, returns.mars!.rows, candidates);
           if (match && l.labelReason !== "Check conflicting serial numbers") Object.assign(l, marsHold(match));
         }
       }
@@ -523,7 +534,7 @@ export async function observe(input: Scan, actor: string) {
     if (item && !previous) {
       const receivedDate = extra ? receipt(extra) : (line?.receivedDate ?? null);
       let facts;
-      const sources = run.sources as { dmpId: string; sthId?: string };
+      const sources = run.sources as { dmpId: string; sthId?: string; marsSyncId?: string };
       if (extra && isSthUnit(extra)) {
         facts = sthAuditPlan(
           extra,
@@ -534,7 +545,8 @@ export async function observe(input: Scan, actor: string) {
       } else if (extra) {
         const rows = (await frozenDeliveries(tx, auditId, extra.orderNumber)) ?? [];
         facts = labelPlan(extra, rows, extra.asn as AsnUnit | null, warehouseCalendarDay(run.startedAt));
-        const mars = sources.sthId && (await sthData(tx, sources.sthId)).mars;
+        const returnsId = sources.marsSyncId ?? sources.sthId;
+        const mars = returnsId && (await sthData(tx, returnsId)).mars;
         const match = mars && marsEvidence(extra, mars.rows, []);
         if (match && facts.labelReason !== "Check conflicting serial numbers") Object.assign(facts, marsHold(match));
       }

@@ -40,7 +40,7 @@ export type SthLookup =
 export type SthTarget = { order: string; work: string };
 export type SthPlan = {
   dispatch: string;
-  mode: "morning" | "date" | "order";
+  mode: "morning" | "date" | "order" | "mars";
   dates: string[];
   order?: string;
   targetCount?: number;
@@ -64,6 +64,7 @@ export function missingTargets(targets: SthTarget[], rows: SthDelivery[]) {
   return targets.filter((t) => !found.has(t.order + "|" + t.work));
 }
 export function sthPlan(dispatch: unknown, mode: unknown, today: string, order?: unknown): SthPlan {
+  if (mode === "mars") return { dispatch: today, mode, dates: [] };
   if (mode === "order") {
     const customer = parseLookup("order", order)?.query;
     if (!customer || !/^[A-Z0-9_-]+$/.test(customer) || /-\d{8}$/.test(customer))

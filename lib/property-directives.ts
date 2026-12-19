@@ -41,7 +41,7 @@ export async function applyDirective(tx: Tx, item: UnitKey, active: PropertyAudi
     const newer = await tx.$queryRaw<{ entry: MarsReturn }[]>`
       WITH latest AS (
         SELECT s.state FROM "SthSync" s JOIN "PropertyAudit" a ON a.id=${active.auditId}
-        WHERE s.phase='complete' AND s.mode IN ('morning','date') AND s.state ? 'mars'
+        WHERE s.phase='complete' AND s.mode IN ('morning','date','mars') AND s.state ? 'mars'
           AND s."finishedAt" > a."startedAt" ORDER BY s."finishedAt" DESC LIMIT 1
       )
       SELECT entry FROM latest, LATERAL jsonb_array_elements(state->'mars'->'rows') entry

@@ -89,7 +89,7 @@ export async function reviewMars(
 ) {
   const [result] = await tx.$queryRaw<{ mars: MarsSnapshot }[]>`
     SELECT state->'mars' AS mars FROM "SthSync"
-    WHERE phase='complete' AND mode IN ('morning','date') AND "finishedAt" > ${after} AND "finishedAt" <= ${before}
+    WHERE phase='complete' AND mode IN ('morning','date','mars') AND "finishedAt" > ${after} AND "finishedAt" <= ${before}
       AND state ? 'mars' ORDER BY "finishedAt" DESC LIMIT 1`;
   return result?.mars ?? baseline;
 }

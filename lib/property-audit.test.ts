@@ -201,6 +201,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       await prisma.sthSync.update({ where: { id: sth.id }, data });
       return previewAudit(dispatch);
     };
+    assert.equal((await updateSth({ mode: "mars" })).sthReady, false);
     assert.equal((await updateSth({ mode: "morning", dispatch: plan.today })).sthReady, false);
     assert.equal((await updateSth({ dispatch, startedAt: new Date(0) })).sthReady, false);
     assert.equal((await updateSth({ startedAt: new Date(), phase: "details", finishedAt: null })).sthReady, false);
@@ -379,7 +380,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok((await resultRow(next,"LPN1")).moved);
     assert.equal((await auditDetail(next)).lines.find(l=>l.lpn==="LPN1")?.labelKind,"pick");
     const returns = async (returnStatus:string) => prisma.sthSync.create({data: {
-      userId:actor, mode:"morning", dispatch, phase:"complete", finishedAt:new Date(),
+      userId:actor, mode:"mars", dispatch:plan.today, phase:"complete", finishedAt:new Date(),
       state:{...state, mars:{batchId:randomUUID(), at:new Date().toISOString(), rows:[{...returnSample,orderNumber:"ORDER2",returnStatus}]}}
     }});
     await returns("NOT SHIPPED");
@@ -390,7 +391,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal((await previewPropertyLabel({lpn:"LPN2",auditId:next},actor)).hold,true);
     assert.equal((await auditDetail(next)).lines.find(l=>l.lpn==="LPN2")?.labelKind,"mars");
     await finishAudit(next, actor, 2, "");
-    await returns("SHIPPED");
+    const beforeRefresh = await previewAudit(dispatch);
+    const shipped = await returns("SHIPPED");
+    const refreshed = await previewAudit(dispatch);
+    assert.equal(refreshed.sources.sthId,beforeRefresh.sources.sthId);
+    assert.equal(refreshed.sources.sthAt,beforeRefresh.sources.sthAt);
+    assert.equal(refreshed.sources.marsSyncId,shipped.id);
+    assert.ok(refreshed.ready);
+    assert.notEqual(refreshed.digest,beforeRefresh.digest);
     const gone = await resultRow(next,"LPN2");
     assert.equal(gone.category,"MARS departed");
     assert.equal(gone.issues.length,0);

@@ -20,6 +20,7 @@ type Sources = {
   previousAudit?: string;
   manifestId: string;
   sthId: string;
+  marsSyncId?: string;
   inventoryAt: string;
   loadedAt: string;
   dmpAt: string;
@@ -131,7 +132,10 @@ async function report(tx: Tx, id: string) {
   const deliveries = (snap?.deliveries ?? {}) as Record<string, Delivery[]>;
   const combined = shipping?.state as SthState | undefined;
   const sth = combined?.rows ?? [];
-  const mars = await reviewMars(tx, run.startedAt, now, combined?.mars);
+  const baseline = sources.marsSyncId && sources.marsSyncId !== sources.sthId
+    ? (await tx.sthSync.findUniqueOrThrow({ where: { id: sources.marsSyncId }, select: { state: true } })).state as SthState
+    : combined;
+  const mars = await reviewMars(tx, run.startedAt, now, baseline?.mars);
   const priorScans = (snap?.priorScans ?? {}) as Record<string, string>;
   const staged = (snap?.staged ?? []) as {
     lpn: string;

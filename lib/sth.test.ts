@@ -57,6 +57,8 @@ test("STH launches are origin-bound, with distinct warehouse days and read-only 
     action: "date",
     date: day,
   };
+  assert.equal(dmpLaunch({ ...params, action: "mars" }, sthOrigin)?.mode, "mars");
+  assert.equal(dmpLaunch({ ...params, action: "mars", origin: "https://dmp.extapps.homedepot.com" }), null);
   assert.ok(dmpLaunch(params, sthOrigin));
   assert.equal(dmpLaunch(params), null);
   assert.equal(dmpLaunch({ ...params, origin: "https://dmp.extapps.homedepot.com" }, sthOrigin), null);
@@ -211,7 +213,7 @@ test(
     assert.match(url!, /^postgresql:\/\/\w+@127\.0\.0\.1:55477\/dmp_qa$/);
     assert.ok(!process.env.TEMCO_DEV_MODE);
     const { prisma } = await import("./db/warehouse");
-    const { startSth, stepSth: advanceOne, sthReport, recentSth } = await import("./sth-sync");
+    const { startSth, stepSth: advanceOne, sthReport, recentSth, planTargets } = await import("./sth-sync");
     const user = randomUUID();
     const body = await returnsZip();
     const download = async (lookup: Parameters<Parameters<typeof advanceOne>[4]>[0]) => {
@@ -286,6 +288,24 @@ test(
       await stepSth(next.id, user, true, false, empty);
       assert.equal((await stepSth((await begin()).id, user, false, false, empty)).phase, "complete");
       assert.equal((await recentSth(user)).filter((r) => r.phase === "complete").length, 2);
+      const only = await planTargets(sthPlan(undefined, "mars", day));
+      assert.deepEqual(only, { plan: { mode: "mars", dispatch: day, dates: [] }, targets: [] });
+      const returns = await startSth(only.plan, user);
+      assert.equal(returns.phase, "mars");
+      assert.equal(returns.total, 1);
+      const retry = await advanceOne(returns.id, user, false, false, async (lookup) => {
+        assert.equal(lookup.name, "mars_returns");
+        return { status: 403 };
+      });
+      assert.equal(retry.phase, "mars");
+      assert.match(retry.error, /MARS/);
+      const synced = await advanceOne(returns.id, user, false, false, download);
+      assert.equal(synced.mode, "mars");
+      assert.equal(synced.phase, "complete");
+      assert.equal(synced.marsCount, 1);
+      assert.equal(synced.completed, 1);
+      assert.equal(synced.orders, 0);
+      assert.deepEqual((await sthReport(synced.id, user)).rows, []);
       const known = order(11111111),
         delayed = {
           ...order(22222222),

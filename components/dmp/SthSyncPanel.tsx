@@ -50,6 +50,16 @@ function WindowTime({ start, end }: { start?: string | null; end?: string | null
 function Report({ report }: { report: SthReport }) {
   const [query, setQuery] = useState("");
   const { run, rows } = report;
+  if (run.mode === "mars")
+    return (
+      <section className={card} role="status">
+        <h2 className="text-xl font-semibold text-success">MARS sync complete</h2>
+        <p>
+          {run.marsCount} Shakopee return requests synced {run.marsAt && stamp(run.marsAt)} CT.
+        </p>
+        <p>Refresh the audit worklist to see updated returns. STH schedules are unchanged.</p>
+      </section>
+    );
   const term = query.trim().toUpperCase();
   const visible = rows.filter((r) =>
     [
@@ -227,6 +237,8 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
   const [report, setReport] = useState<SthReport>();
   const pause = useRef(false);
   const active = runs.find((r) => !r.finished);
+  const marsOnly = (active?.mode ?? mode) === "mars";
+  const differentWorkflow = launch && active && (launch.mode === "mars") !== (active.mode === "mars");
   const connectionId = tabs.length === 1 ? tabs[0].id : tabs.find((t) => t.id === chosen)?.id;
   async function preview() {
     const p = await request<SthPlan>("preview", { dispatch, mode, order });
@@ -319,7 +331,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm opacity-75">DMP Manager · Shakopee 5288</p>
-          <h1 className="text-2xl font-semibold">Sync STH/MARS</h1>
+          <h1 className="text-2xl font-semibold">{marsOnly ? "Sync MARS only" : "Sync STH/MARS"}</h1>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           {tabs.length > 1 ? (
@@ -382,13 +394,19 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     : active.phase === "orders"
                       ? "Look up customer orders"
                       : "Check work orders"}{" "}
-                · {active.order || active.dispatch}
+                · {marsOnly ? "Shakopee 5288" : active.order || active.dispatch}
               </h2>
-              {launch && launch.dispatch !== active.dispatch && (
+              {differentWorkflow && (
+                <p className="alert alert-warning">
+                  Another workflow is open. Finish it in its original window before starting this sync.
+                </p>
+              )}
+              {launch && !differentWorkflow && !marsOnly && launch.dispatch !== active.dispatch && (
                 <p className="alert alert-warning">Finish the open sync before starting {launch.dispatch}.</p>
               )}
               <div role="status">
-                {active.completed} of {active.total} checks saved · {active.orders} work orders
+                {active.completed} of {active.total} checks saved
+                {!marsOnly && <> · {active.orders} work orders</>}
                 {!!active.reused && <> · {active.reused} saved completions</>}
               </div>
               <progress
@@ -397,17 +415,21 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                 value={active.completed}
               />
               <p className="text-sm">
-                {active.phase === "mars"
-                  ? "STH checks saved. Reading Shakopee return requests…"
-                  : active.phase === "orders"
-                    ? (active.checkedOrders ?? 0) + " of " + active.followUps + " orders checked"
-                    : active.phase === "dates"
-                      ? "The total grows as schedules load."
-                      : "Up to " + active.pacing.limit + " parallel checks"}{" "}
+                {marsOnly
+                  ? "Refreshing Shakopee return requests…"
+                  : active.phase === "mars"
+                    ? "STH checks saved. Reading Shakopee return requests…"
+                    : active.phase === "orders"
+                      ? (active.checkedOrders ?? 0) + " of " + active.followUps + " orders checked"
+                      : active.phase === "dates"
+                        ? "The total grows as schedules load."
+                        : "Up to " + active.pacing.limit + " parallel checks"}{" "}
                 {active.pacing.perMinute ? active.pacing.perMinute + " checks/min" : ""}
               </p>
               {active.error && <p className="alert alert-warning">{active.error}</p>}
-              {active.pacing.retryMs > 0 && running && <p>STH is busy. Retrying automatically…</p>}
+              {active.pacing.retryMs > 0 && running && (
+                <p>{active.phase === "mars" ? "MARS" : "STH"} is busy. Retrying automatically…</p>
+              )}
               {!active.mine && <p>Another operator owns this run. Refresh to check progress.</p>}
               <div className="flex flex-wrap gap-2">
                 {running && (
@@ -422,7 +444,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     {pausing ? "Pausing…" : "Pause after active checks"}
                   </button>
                 )}
-                {!busy && active.mine && (
+                {!busy && active.mine && !differentWorkflow && (
                   <button
                     className="btn btn-primary"
                     disabled={!connectionId}
@@ -431,11 +453,11 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     Resume sync
                   </button>
                 )}
-                {!busy && (active.mine || admin) && (
+                {!busy && !differentWorkflow && (active.mine || admin) && (
                   <button
                     className="btn btn-outline"
                     onClick={() => {
-                      if (window.confirm("Cancel this STH run? Completed reports will stay available."))
+                      if (window.confirm("Cancel this sync? Completed reports will stay available."))
                         void handle(() => run("cancel"));
                     }}
                   >
@@ -452,7 +474,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                   Workflow
                   <select
                     className="select block mt-1"
-                    disabled={busy}
+                    disabled={busy || !!launch}
                     value={mode}
                     onChange={(e) => {
                       setPlan(undefined);
@@ -461,10 +483,11 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                   >
                     <option value="morning">Morning · STH/MARS</option>
                     <option value="date">One date · STH/MARS</option>
+                    <option value="mars">Sync MARS only</option>
                     <option value="order">Look up customer order</option>
                   </select>
                 </label>
-                {mode === "order" ? (
+                {mode === "mars" ? null : mode === "order" ? (
                   <label>
                     Customer order number
                     <input
@@ -506,7 +529,12 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     ))}
                   </div>
                   <p>
-                    {plan.order ? (
+                    {plan.mode === "mars" ? (
+                      <>
+                        Download all Shakopee MARS requests and update the audit worklist. This skips STH
+                        schedules and delivery checks.
+                      </>
+                    ) : plan.order ? (
                       <>
                         Check all Shakopee work orders for <strong>{plan.order}</strong> across dates.
                       </>
@@ -529,13 +557,13 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     disabled={busy || !connectionId}
                     onClick={() => handle(() => run("start"))}
                   >
-                    {plan.order ? "Look up order" : "Sync STH/MARS"}
+                    {plan.mode === "mars" ? "Sync MARS only" : plan.order ? "Look up order" : "Sync STH/MARS"}
                   </button>
                 </>
               ) : (
                 <button
                   className="btn btn-primary"
-                  disabled={busy || (mode === "order" ? !order.trim() : !dispatch)}
+                  disabled={busy || (mode === "order" ? !order.trim() : mode !== "mars" && !dispatch)}
                   onClick={() => handle(preview)}
                 >
                   {mode === "order" ? "Preview lookup" : "Preview sync"}
@@ -559,10 +587,10 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
               onClick={() => handle(() => show(r.id))}
             >
               <span>
-                {r.order || r.dispatch} · {r.phase}
+                {r.mode === "mars" ? "MARS only" : r.order || r.dispatch} · {r.phase}
               </span>
               <span className="text-xs font-normal">
-                {stamp(r.started)} CT · {r.orders} work orders
+                {stamp(r.started)} CT{r.mode !== "mars" && <> · {r.orders} work orders</>}
                 {r.marsCount ? " · " + r.marsCount + " returns" : ""}
               </span>
             </button>

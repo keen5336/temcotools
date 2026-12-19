@@ -147,7 +147,7 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
       url: "/tools/dmp/sth?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.sthReady
         ? "Completed " +
-          time(s?.sthAt) + " · " + s?.marsCount + " MARS requests" +
+          time(s?.sthAt) + " · " + s?.marsCount + " MARS requests at " + time(s?.marsAt) +
           (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
         : plan?.sthMessage || "Check the STH/MARS morning sync for this date.",
     },

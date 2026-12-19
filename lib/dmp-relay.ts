@@ -14,7 +14,7 @@ export type DmpLaunch = {
   dispatch: string;
 };
 
-export type SthLaunch = Omit<DmpLaunch, "mode"> & { mode: DmpLaunch["mode"] | "order" };
+export type SthLaunch = Omit<DmpLaunch, "mode"> & { mode: DmpLaunch["mode"] | "order" | "mars" };
 export function dmpLaunch(query: Record<string, unknown>): DmpLaunch | null;
 export function dmpLaunch(query: Record<string, unknown>, expected: typeof sthOrigin): SthLaunch | null;
 export function dmpLaunch(
@@ -27,7 +27,7 @@ export function dmpLaunch(
     query.origin !== expected ||
     !uuid(nonce) ||
     !uuid(connectionId) ||
-    (action !== "morning" && action !== "date" && !(expected === sthOrigin && action === "order")) ||
+    (action !== "morning" && action !== "date" && !(expected === sthOrigin && (action === "order" || action === "mars"))) ||
     !dispatch
   )
     return null;

@@ -72,7 +72,7 @@ For each scenario, compare the four lookup types where identifiers are available
 
 ## Sync STH/MARS
 
-From the signed-in Ship to Home tab, open **Connect Temco → Actions → Sync STH/MARS**. Run the morning workflow for the dispatch date after refreshing inventory and the manifest. One-date sync also checks all Shakopee returns. Individual order lookups remain separate.
+From the signed-in Ship to Home tab, open **Connect Temco → Actions → Sync STH/MARS**. Run the morning workflow for the dispatch date after refreshing inventory and the manifest. One-date sync also checks all Shakopee returns. Choose **Sync MARS only** to refresh returns and the worklist without reading schedules or orders. This uses the same connection and leaves the STH morning sync timestamp unchanged. Individual order lookups remain separate.
 
 The last step reads the Shakopee 5288 MARS ZIP. If it fails, check access and resume in the same window. The completed STH checks stay saved. Only a successful import publishes the combined run and updates MARS inventory by request number. A missing row in this export cannot archive an older return. No request is submitted to Home Depot.
 

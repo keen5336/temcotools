@@ -20,7 +20,7 @@ import {
 } from "./sth";
 
 export async function planTargets(plan: SthPlan) {
-  if (plan.mode === "order") return { plan, targets: [] };
+  if (plan.mode === "order" || plan.mode === "mars") return { plan, targets: [] };
   const targets = new Map<string, SthTarget>();
   function add(order: string, work: string | null) {
     const target = sthTarget(order, work);
@@ -246,7 +246,7 @@ function summary(run: SthSync, user: string): SthRun {
     id: run.id,
     mine: run.userId === user,
     dispatch: run.dispatch,
-    mode: run.mode === "order" ? "order" : run.mode === "date" ? "date" : "morning",
+    mode: run.mode === "order" || run.mode === "date" || run.mode === "mars" ? run.mode : "morning",
     order: run.mode === "order" ? s.orders?.[0] : undefined,
     followUps: s.orders?.length,
     checkedOrders: s.orderIndex,
@@ -306,7 +306,7 @@ export async function startSth(plan: SthPlan, userId: string, targets: SthTarget
         userId,
         dispatch: plan.dispatch,
         mode: plan.mode,
-        phase: plan.order ? "orders" : "dates",
+        phase: plan.mode === "mars" ? "mars" : plan.order ? "orders" : "dates",
         active: "5288",
         state,
       },
@@ -314,7 +314,7 @@ export async function startSth(plan: SthPlan, userId: string, targets: SthTarget
     return summary(run, userId);
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")
-      throw new RelayError("An STH sync is already open. Refresh to resume.", 409);
+      throw new RelayError("A sync is already open. Refresh to resume.", 409);
     throw e;
   }
 }

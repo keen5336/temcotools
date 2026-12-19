@@ -105,7 +105,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   toggle.onclick = () => { if (!dialog.open) dialog.showModal(); };
 
   let active, popup, nonce, watch, syncStage = 1;
-  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
+  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
   };
@@ -118,6 +118,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const syncSteps = ["DMP connection", "Review plan", "Sync deliveries", "Result"];
   const titles = {
     morning: syncSteps, date: syncSteps, order: syncSteps,
+    mars: ["DMP connection", "Review plan", "Sync returns", "Result"],
     staging: ["Dispatch date", "Manifest", "Review lanes", "WMS result"],
     inventory: ["WMS connection", "Update inventory", "Result"],
     wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
@@ -145,13 +146,14 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     heading.textContent = planner ? "Load Manifest to Temco" : entries[id];
     const staging = id === "staging";
-    dates.hidden = planner || id === "inventory" || id === "order";
-    question.textContent = id === "order" ? "Find a Shakopee order across dates" : dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
+    dates.hidden = planner || id === "inventory" || id === "order" || id === "mars";
+    question.textContent = id === "mars" ? "Refresh all Shakopee returns" : id === "order" ? "Find a Shakopee order across dates" : dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
       planner ? "Check the date and selected drivers" :
       staging ? "What date are you setting lanes for?" :
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
+      mars: "Download all MARS requests for Shakopee 5288 and refresh the audit worklist. This skips STH schedules and order checks.",
       order: "Enter the customer order number in TemcoTools to see work orders, delivery windows and item details.",
       morning: sth ? "Read the Shakopee schedules, then check missing work orders from the manifest, physical inventory and incoming stock by customer order. Finish with all Shakopee MARS returns." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
       date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day, plus all Shakopee MARS returns. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
@@ -189,7 +191,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       confirm.disabled = !busy && !connected && ui.controls.firstElementChild.disabled;
       confirm.textContent = busy ? "Return to sync →" : connected ? active === "order" ? "Enter order →" : "Preview sync →" : "Connect DMP";
       note.textContent = busy ? "Keep this tab open. Continue in the TemcoTools window." :
-        connected ? "This DMP tab is connected. You’ll confirm the plan before any delivery checks." : ui.status.textContent;
+        connected && active === "mars" ? "Review the return sync in TemcoTools." : connected ? "This DMP tab is connected. You’ll confirm the plan before any delivery checks." : ui.status.textContent;
       progress(!connected ? 0 : syncStage);
     } else if (usesTemco(active)) {
       const connected = Boolean(getConnectionId());
@@ -266,14 +268,14 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       if (type !== "temco-dmp-progress" || !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
           completed < 0 || total < completed || !/^20\d\d-\d\d-\d\d$/.test(dispatch)) return;
       const states = {
-        preview: [1, "Review the plan in TemcoTools."], running: [2, sth && active !== "order" ? "Syncing STH and MARS…" : "Syncing deliveries…"],
+        preview: [1, "Review the plan in TemcoTools."], running: [2, active === "mars" ? "Syncing MARS returns…" : sth && active !== "order" ? "Syncing STH and MARS…" : "Syncing deliveries…"],
         paused: [2, "Sync paused. Resume in TemcoTools."], review: [2, "Review remaining checks in TemcoTools."],
-        complete: [4, sth && active !== "order" ? "STH and MARS synced." : "Sync complete."], limited: [3, "Partial report saved."], cancelled: [1, "Sync cancelled."],
+        complete: [4, active === "mars" ? "MARS returns synced." : sth && active !== "order" ? "STH and MARS synced." : "Sync complete."], limited: [3, "Partial report saved."], cancelled: [1, "Sync cancelled."],
         error: [1, "Check the TemcoTools window for details."],
       };
       if (!Object.hasOwn(states, state)) return;
       syncStage = states[state][0];
-      output.textContent = (active === "order" ? "Order lookup" : dispatch) + " · " + states[state][1] + (total ? " " + completed + " of " + total + " checks saved." : "");
+      output.textContent = (active === "mars" ? "Shakopee" : active === "order" ? "Order lookup" : dispatch) + " · " + states[state][1] + (total ? " " + completed + " of " + total + " checks saved." : "");
       return;
     }
     if (event.data.type === "temco-staging-lanes-applied" && active === "staging" && event.data.date) {
