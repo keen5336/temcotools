@@ -58,7 +58,7 @@ function Report({ report }: { report: SthReport }) {
       r.promisedDeliveryDate,
       r.deliveryStartDateTime,
       r.detail?.deliveryStartDateTime,
-      r.byOrder ? "Order lookup" : "Schedule",
+      r.detailFrom ? "Saved completion" : r.byOrder ? "Order lookup" : "Schedule",
       r.deliveryStatus,
       statusLabel(r),
       r.detail?.promiseDate,
@@ -79,10 +79,15 @@ function Report({ report }: { report: SthReport }) {
         A different window can indicate a follow-up. A completed work order does not confirm delivery of every
         component.
       </p>
+      {!!run.reused && (
+        <p className="text-sm">
+          {run.reused} completed work orders used saved details. Choose Look up customer order to check one again.
+        </p>
+      )}
       {!run.order && !!run.followUps && (
         <p>
-          {run.followUps} customer orders checked outside the date search · {rows.filter((r) => r.byOrder).length}{" "}
-          additional reservations
+          {run.followUps} customer orders checked outside the date search ·{" "}
+          {rows.filter((r) => r.byOrder && !r.detailFrom).length} additional reservations
         </p>
       )}
       {!!report.rejected?.length && (
@@ -143,7 +148,16 @@ function Report({ report }: { report: SthReport }) {
                       <td className="whitespace-nowrap">
                         <strong>{r.workOrder}</strong>
                         <div className="text-xs">{d.service}</div>
-                        {r.byOrder && <span className="badge badge-info badge-sm">Order lookup</span>}
+                        {r.detailFrom && (
+                          <div className="text-xs mt-1">
+                            <span className="badge badge-outline badge-sm">Saved completion</span>
+                            <br />
+                            {stamp(r.detailFrom)} CT
+                          </div>
+                        )}
+                        {r.byOrder && !r.detailFrom && (
+                          <span className="badge badge-info badge-sm">Order lookup</span>
+                        )}
                       </td>
                       <td className="whitespace-nowrap">{r.scheduledDeliveryDate}</td>
                       <td className="whitespace-nowrap">
@@ -364,6 +378,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
               )}
               <div role="status">
                 {active.completed} of {active.total} checks saved · {active.orders} work orders
+                {!!active.reused && <> · {active.reused} saved completions</>}
               </div>
               <progress
                 className="progress progress-primary w-full"
@@ -488,7 +503,8 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                         {plan.mode === "morning"
                           ? "manifests, physical inventory, open ASNs and recent WMS arrivals"
                           : "the selected manifest"}
-                        . Only missing work orders trigger a customer order search.
+                        . Reuse completed deliveries unless warehouse activity or delivery changes call for another
+                        check. Look up remaining missing orders individually.
                       </>
                     )}{" "}
                     Keep both windows open. You can pause and resume.

@@ -251,7 +251,98 @@ test(
       const rejected = await startSth(sthPlan(day, "order", day, "WN123"), user);
       await stepSth(rejected.id, user, false, false, async () => ({ status: 400 }));
       assert.deepEqual((await sthReport(rejected.id, user)).rejected, [{ order: "WN123", status: 400 }]);
+      const delivered = { ...order(88888888), deliveryStatus: "COMPLETED" };
+      const completedDetail = { ...detail(delivered), deliveryStatus: { status: "COMPLETED" } };
+      const first = await begin();
+      const dates = async () => ok(page([delivered]));
+      assert.equal((await stepSth(first.id, user, false, false, dates)).phase, "details");
+      await stepSth(first.id, user, false, false, async () => ok(completedDetail));
+      const runAgain = async () => stepSth((await begin()).id, user, false, false, dates);
+      const cached = await runAgain();
+      assert.equal(cached.reused, 1);
+      assert.equal(cached.completed, 1);
+      assert.equal(cached.total, 1);
+      assert.equal(cached.phase, "complete");
+      const saved = (await sthReport(cached.id, user)).rows[0];
+      assert.equal(saved.detailFrom, first.started);
+      assert.equal(saved.detail?.items[0].skuNumber, "12345");
+      const past = await startSth(sthPlan(previous, "date", day), user, [target(delivered)]);
+      const result = await stepSth(past.id, user, false, false, async () =>
+        ok({
+          ...page([]),
+          metadata: {
+            ...page([]).metadata,
+            filters: { ...page([]).metadata.filters, scheduledDeliveryDate: previous },
+          },
+        }),
+      );
+      assert.equal(result.phase, "complete");
+      assert.equal(result.followUps, 0);
+      assert.equal((await sthReport(result.id, user)).rows[0].detailFrom, first.started);
+      const override = await startSth(sthPlan(null, "order", day, "WN123"), user);
+      assert.equal(
+        (await stepSth(override.id, user, false, false, async () => ok(orderPage([delivered])))).phase,
+        "details",
+      );
+      await stepSth(override.id, user, true, false, empty);
+      for (const change of [
+        { reservationId: randomUUID() },
+        { deliveryStatus: "COMP_W_EXP" },
+        { deliveryStatus: "CANCELLED" },
+        { deliveryStatus: "" },
+        { deliveryStartDateTime: "2026-12-23T08:00:00" },
+      ]) {
+        const check = await begin();
+        const fresh = await stepSth(check.id, user, false, false, async () =>
+          ok(page([{ ...delivered, ...change }])),
+        );
+        assert.equal(fresh.reused, 0);
+        assert.equal(fresh.phase, "details");
+        await stepSth(check.id, user, true, false, empty);
+      }
+      await prisma.propertyUnit.create({
+        data: {
+          orderNumber: "WN123",
+          trackingNumber: delivered.workOrder,
+          sku: "12345",
+          serialNumber: "",
+          lpn: user,
+          firstSeenAt: new Date(),
+          lastSeenAt: new Date(),
+          lastAuditId: user,
+        },
+      });
+      const stillHere = await runAgain();
+      assert.equal(stillHere.phase, "details");
+      await stepSth(stillHere.id, user, true, false, empty);
+      await prisma.propertyUnit.update({ where: { lpn: user }, data: { unverifiedSince: new Date() } });
+      assert.equal((await runAgain()).reused, 1);
+      await prisma.wmsInventoryItem.create({
+        data: {
+          lpn: user,
+          orderNumber: "WN123",
+          trackingNumber: delivered.workOrder,
+          status: "In Transit",
+          vendor: "",
+          receivedDate: "",
+          sku: "12345",
+          description: "",
+          asnOpen: true,
+        },
+      });
+      const arrived = await runAgain();
+      assert.equal(arrived.phase, "details");
+      await stepSth(arrived.id, user, true, false, empty);
+      await prisma.wmsInventoryItem.delete({ where: { lpn: user } });
+      const revise = await startSth(sthPlan(null, "order", day, "WN123"), user);
+      await stepSth(revise.id, user, false, false, async () => ok(orderPage([delivered])));
+      await stepSth(revise.id, user, false, false, async () => ok(detail(delivered)));
+      const newer = await runAgain();
+      assert.equal(newer.reused, 0);
+      assert.equal(newer.phase, "details");
     } finally {
+      await prisma.wmsInventoryItem.deleteMany({ where: { lpn: user } });
+      await prisma.propertyUnit.deleteMany({ where: { lastAuditId: user } });
       await prisma.sthSync.deleteMany({ where: { userId: user } });
       await prisma.$disconnect();
     }

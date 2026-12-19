@@ -134,7 +134,11 @@ const detail = z.object({
     }),
   ),
 });
-export type SthDelivery = z.infer<typeof summary> & { detail?: ReturnType<typeof readDetail>; byOrder?: boolean };
+export type SthDelivery = z.infer<typeof summary> & {
+  detail?: ReturnType<typeof readDetail>;
+  byOrder?: boolean;
+  detailFrom?: string;
+};
 export type SthRun = SthPlan & {
   id: string;
   mine: boolean;
@@ -145,6 +149,7 @@ export type SthRun = SthPlan & {
   completed: number;
   total: number;
   orders: number;
+  reused?: number;
   followUps?: number;
   checkedOrders?: number;
   pacing: PacingStats;
