@@ -13,6 +13,13 @@ export function warehouseCalendarDay(date: Date = new Date()): string {
   }).format(date);
 }
 
+// Advance a warehouse calendar day, independent of the browser time zone and DST.
+export function nextDispatchDay(today: string) {
+  const date = new Date(today + "T00:00:00Z");
+  date.setUTCDate(date.getUTCDate() + (date.getUTCDay() === 6 ? 2 : 1));
+  return date.toISOString().slice(0, 10);
+}
+
 export function isSameWarehouseDay(timestamp: Date | string, now: Date = new Date()): boolean {
   const target = typeof timestamp === "string" ? new Date(timestamp) : timestamp;
   if (Number.isNaN(target.getTime())) return false;

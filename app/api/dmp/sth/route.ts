@@ -10,7 +10,7 @@ export const maxDuration = 320;
 export async function POST(req: NextRequest) {
   try {
     const { user, session } = await relayUser(req);
-    if (process.env.TEMCO_DEV_MODE) throw new RelayError("Ship to Home is available in production only.", 403);
+    if (process.env.TEMCO_DEV_MODE === "live") throw new RelayError("Use production or the dev copy for Ship to Home.", 403);
     const { action, id, mode, dispatch, dates, order, digest, connectionId } = await relayBody(req);
     const admin = user.role === "admin";
     if (action === "status") return relayReply({ runs: await recentSth(user.id), admin });

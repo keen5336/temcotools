@@ -1,11 +1,9 @@
 import { createHash } from "node:crypto";
-import { isSameWarehouseDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { isSameWarehouseDay, nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
 import { StagingLaneValidationError, type StagingPlanResult, type StagingLaneRuleState, type WmsWarehouseRoute } from "./staging-lanes-core";
 
 export function nextDispatchDate(now = new Date()) {
-  const day = new Date(warehouseCalendarDay(now) + "T00:00:00Z");
-  day.setUTCDate(day.getUTCDate() + 1);
-  return day.toISOString().slice(0, 10);
+  return nextDispatchDay(warehouseCalendarDay(now));
 }
 
 export function stagingReadiness(snapshot: {

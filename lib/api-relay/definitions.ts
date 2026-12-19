@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { dmpConfig } from "./config";
+import { sthOperations } from "../sth";
+import { sthOrigin } from "../dmp-relay";
+import { copyInventory } from "./copy-inventory";
+import { deliveryOperations, dmpConfig } from "./config";
 import { DEFAULT_RELAY_PROGRAM, RelayError, relaySaveInput, relayDefinitionsOverlap, resolveRelayDefinition, validateRelayFields, type RelayDefinition } from "./model";
 import { livePasswordSession, liveAccountSession } from "@/lib/auth/sessions";
 
@@ -13,6 +16,16 @@ export function builtinDmpDefinition(): RelayDefinition {
 const decode = (row: { operations: unknown } & Omit<RelayDefinition, "operations">) => ({ ...row, operations: row.operations as RelayDefinition["operations"] });
 
 export async function listRelayDefinitions(db: Pick<Prisma.TransactionClient, "apiRelayDefinition"> = prisma): Promise<RelayDefinition[]> {
+  if (process.env.TEMCO_DEV_MODE === "copy") return [copyInventory, {
+    id: "dmp", name: "Dev · DMP lookups", enabled: true, revision: 1,
+    origins: ["https://dmp.extapps.homedepot.com"], pathPrefix: "/",
+    identityPath: "/identity/me", subjectPath: "subject",
+    operations: deliveryOperations(), program: DEFAULT_RELAY_PROGRAM,
+  }, {
+    id: "dmp-sth", name: "Dev · Ship to Home lookups", enabled: true, revision: 1,
+    origins: [sthOrigin], pathPrefix: "/", identityPath: "/api/dmp/user/v2", subjectPath: "ldapId",
+    operations: sthOperations, program: DEFAULT_RELAY_PROGRAM,
+  }];
   const rows = (await db.apiRelayDefinition.findMany({ orderBy: { name: "asc" } })).map(decode);
   // Preserve current DMP environment settings until an admin explicitly saves
   // its managed definition. Reads never insert or re-enable a disabled relay.
@@ -31,6 +44,7 @@ export async function getRelayManager(userId: string) {
 }
 
 export async function saveRelayDefinition(userId: string, input: unknown) {
+  if (process.env.TEMCO_DEV_MODE === "copy") throw new RelayError("Copy mode uses fixed read-only relay definitions.", 403);
   const parsed = relaySaveInput.safeParse(input);
   if (!parsed.success) throw new RelayError(parsed.error.issues[0]?.message || "Invalid relay definition.");
   const { expectedRevision, operationId, ...raw } = parsed.data;

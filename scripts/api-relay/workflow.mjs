@@ -62,7 +62,10 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
   }).formatToParts(new Date());
   const today = ["year", "month", "day"].map(type => parts.find(p => p.type === type).value).join("-");
-  const tomorrow = new Date(Date.parse(today + "T00:00:00Z") + 86400000).toISOString().slice(0,10);
+  const next = new Date(today + "T00:00:00Z");
+  const saturday = next.getUTCDay() === 6;
+  next.setUTCDate(next.getUTCDate() + (saturday ? 2 : 1));
+  const tomorrow = next.toISOString().slice(0,10);
   const setDate = value => {
     syncStage = 1;
     date.value = value;
@@ -70,7 +73,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     update();
   };
   const todayButton = button("Today", () => setDate(today));
-  const tomorrowButton = button("Tomorrow", () => setDate(tomorrow));
+  const tomorrowButton = button(saturday ? "Monday" : "Tomorrow", () => setDate(tomorrow));
   const boardButton = button("Use WMS board date", board);
   dates.append(date, todayButton, tomorrowButton, boardButton);
   dates.hidden = planner;

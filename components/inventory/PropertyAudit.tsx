@@ -74,7 +74,10 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     // The operator completes each prerequisite in a separate window.
-    const recheck = () => update((n) => n + 1);
+    const recheck = () => {
+      setPlan(undefined);
+      update((n) => n + 1);
+    };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
   }, []);
@@ -113,28 +116,36 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
   const s = plan?.sources;
   const steps = [
     {
-      title: "Sync WMS inventory",
+      title: "Sync WMS inventory and ASNs",
       ok: plan?.inventoryReady,
       url: "/tools/inventory",
-      text: s?.inventoryAt
+      text: plan?.inventoryReady && s?.inventoryAt
         ? time(s.inventoryAt) + " · " + s.lpns.toLocaleString() + " LPNs"
-        : "Update Inventory from your WMS tab.",
+        : "Run Update Inventory from WMS today to include the LPN report and receiving data.",
     },
     {
       title: "Load dispatch manifest",
       ok: plan?.manifestReady,
-      url: "/tools/manifests",
-      text: s?.loadedAt
+      url: "/tools/manifests?date=" + encodeURIComponent(dispatch),
+      text: plan?.manifestReady && s?.loadedAt
         ? "Rev " + s.revision + " · " + time(s.loadedAt) + " · " + s.physical + " items"
-        : "Load the selected date in Route Planner.",
+        : "Load the selected dispatch manifest from Route Planner today.",
     },
     {
-      title: "Sync with DMP",
+      title: "Sync appliance DMP",
       ok: plan?.dmpReady,
       url: "/tools/dmp?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.dmpReady
         ? "Completed " + time(s?.dmpAt)
         : plan?.dmpMessage || "Choose the dispatch date and check Morning sync status.",
+    },
+    {
+      title: "Sync Ship to Home DMP",
+      ok: plan?.sthReady,
+      url: "/tools/dmp/sth?dispatch=" + encodeURIComponent(dispatch),
+      text: plan?.sthReady
+        ? "Completed " + time(s?.sthAt) + (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
+        : plan?.sthMessage || "Check Ship to Home Morning sync for this date.",
     },
   ];
   return (
@@ -157,7 +168,8 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
         </label>
       </div>
       <p className="text-sm opacity-75">
-        Use today’s data in Central time. You can repeat a walk with the same sources.
+        Refresh WMS and the manifest today (Central time), then run both Morning syncs for the selected dispatch.
+        You can run them in parallel and reuse all four sources for another walk today.
       </p>
       {steps.map((step, i) => (
         <div key={step.title} className="flex gap-3 items-start border-t border-base-300 pt-4">
@@ -369,7 +381,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
     "Over 30 days": run.lines.filter(
       (l) => seen.has(l.lpn) && (daysSinceReceipt(l.receivedDate, auditDay) ?? 0) > 30,
     ),
-    Review: run.lines.filter((l) => !!warning(l)),
+    Review: run.lines.filter((l) => !!warning(l) && (l.expected || l.route || seen.has(l.lpn))),
     Repeats: run.lines.filter((l) => (counts.get(l.lpn) ?? 0) > 1),
   };
   const targets = useMemo<ScanTarget[]>(
@@ -491,8 +503,9 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
               · {picks.filter((l) => seen.has(l.lpn)).length} of {picks.length} dispatch units seen
             </p>
             <p className="text-sm opacity-75">
-              WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · DMP {time(sources.dmpAt)} CT.
-              Lanes follow saved staging rules. Labels use item matches. DMP history shows the full order.
+              WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · Appliance DMP {time(sources.dmpAt)}
+              {sources.sthAt && <> · STH {time(sources.sthAt)}</>} CT.
+              Lanes follow saved staging rules. STH matches use the work order and item.
             </p>
             {!!sources.unmatchedLines && (
               <p className="alert alert-warning">{sources.unmatchedLines} manifest lines have no LPN match.</p>
@@ -635,7 +648,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                             "Missing"
                           )
                         ) : (
-                          "Dispatch only"
+                          l.route ? "Dispatch only" : "Delivered in STH"
                         )}
                       </td>
                       <td>
@@ -649,7 +662,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
                         {l.delivery}
                       </td>
                       <td>
-                        {warning(l) && <strong className="block">{warning(l)}</strong>}
+                        {(l.expected || l.route || o) && warning(l) && <strong className="block">{warning(l)}</strong>}
                         {l.note}
                         {open && (
                           <button

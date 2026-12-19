@@ -66,7 +66,7 @@ export async function planTargets(plan: SthPlan) {
   const digest = createHash("sha256").update(JSON.stringify(sorted)).digest("hex");
   return { plan: { ...plan, targetCount: sorted.length, digest }, targets: sorted };
 }
-type State = {
+export type SthState = {
   targets?: SthTarget[];
   orders?: string[];
   rejected?: { order: string; status: number }[];
@@ -131,7 +131,7 @@ function sameReservation(current: SthDelivery, saved: SthDelivery) {
 
 // Run once, after all schedule pages. Do not suppress fresh schedule evidence,
 // a warehouse sighting, a new manifest assignment or a late receipt.
-async function reuseCompleted(s: State) {
+async function reuseCompleted(s: SthState) {
   const targets = s.targets ?? [];
   const orders = [
     ...new Set([
@@ -226,7 +226,7 @@ async function reuseCompleted(s: State) {
 }
 
 function summary(run: SthSync, user: string): SthRun {
-  const s = run.state as State;
+  const s = run.state as SthState;
   const now = Date.now();
   const reused = s.rows.filter((r) => r.detailFrom).length;
   return {
@@ -262,7 +262,7 @@ export async function recentSth(user: string) {
 export async function sthReport(id: string, user: string) {
   const run = await prisma.sthSync.findFirst({ where: { id, phase: "complete" } });
   if (!run) throw new RelayError("A complete STH report is not available.", 404);
-  const s = run.state as State;
+  const s = run.state as SthState;
   return {
     run: summary(run, user),
     rows: s.rows,
@@ -271,7 +271,7 @@ export async function sthReport(id: string, user: string) {
   };
 }
 export async function startSth(plan: SthPlan, userId: string, targets: SthTarget[] = []) {
-  const state: State = {
+  const state: SthState = {
     targets,
     orders: plan.order ? [plan.order] : [],
     orderIndex: 0,
@@ -363,7 +363,7 @@ export async function stepSth(id: string, user: string, cancel: boolean, admin: 
     if (!changed.count) throw new RelayError("Sync already closed. Refresh.", 409);
     return summary(await prisma.sthSync.findUniqueOrThrow({ where: { id } }), user);
   }
-  const s = run.state as State;
+  const s = run.state as SthState;
   const started = Date.now(),
     pace = currentPace(s.pace, started);
   if (pace.retryAt > started) return summary(run, user);

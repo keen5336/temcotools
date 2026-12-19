@@ -7,8 +7,25 @@ import { inventoryRead, inventoryPair, LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_
 // Independent of app configuration and any programs restored in the dev snapshot.
 function copyLookup(connection, request) {
   if (connection.relayId === "wms") return Boolean(inventoryRead(request));
-  if (connection.relayId !== "dmp" || request.method !== "GET" ||
-      request.responseType || Object.keys(request.headers).length) return false;
+  if (request.method !== "GET" || request.responseType || Object.keys(request.headers).length) return false;
+  if (connection.relayId === "dmp-sth") {
+    if (request.path === "/api/dmp/user/v2") return true;
+    const [path, query, ...extra] = request.path.split("?");
+    if (extra.length || !query) return false;
+    const q = new URLSearchParams(query);
+    const code = key => /^[A-Za-z0-9_-]{1,100}$/.test(q.get(key) || "");
+    if (path === "/api/dmp/v1/dmp/deliveryDetails") {
+      return q.size === 3 && code("workOrderNumber") && code("customerOrderNumber") &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(q.get("reservationId") || "");
+    }
+    if (path !== "/api/dmp/v3/dmp/deliveryInfo" || q.get("deliveryType") !== "SHIP_TO_HOME" ||
+        q.get("latestReservationsOnly") !== "true" || q.get("pageSize") !== "100" ||
+        !/^[1-9]\d{0,6}$/.test(q.get("pageNumber") || "")) return false;
+    if (q.get("searchType") === "customerOrderNumber") return q.size === 6 && code("searchTerm");
+    return q.size === 7 && q.get("searchType") === "scheduledDeliveryDate" && q.get("deliveryLocation") === "5288" &&
+      /^20\d\d-\d\d-\d\d$/.test(q.get("searchTerm") || "");
+  }
+  if (connection.relayId !== "dmp") return false;
   if (request.path === "/identity/me") return true;
   const prefix = "/api/dashboard/v1/driversDeliveries?";
   if (!request.path.startsWith(prefix)) return false;
@@ -198,7 +215,8 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if (inventoryOnly) {
           const wms = data.relayId === "wms" && data.origin === "https://temco.podirect.descartes.com" && data.identity?.path === "/PODWeb/";
           const dmp = data.relayId === "dmp" && data.origin === "https://dmp.extapps.homedepot.com" && data.identity?.path === "/identity/me";
-          if ((!wms && !dmp) || data.identity.method !== "GET" || data.subjectPath !== "subject" ||
+          const sth = data.relayId === "dmp-sth" && data.origin === "https://delivery-management.homedepot.com" && data.identity?.path === "/api/dmp/user/v2";
+          if ((!wms && !dmp && !sth) || data.identity.method !== "GET" || data.subjectPath !== (sth ? "ldapId" : "subject") ||
               Object.keys(data.identity.headers ?? {}).length) throw fault("This site is unavailable in Copy mode.", 403);
         }
         let validOrigin = false;

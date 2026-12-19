@@ -1,5 +1,6 @@
 "use client";
 
+import { nextDispatchDay } from "@/lib/pick-waves-manifest-core";
 import { useEffect, useRef, useState } from "react";
 import { dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
 import { lookupNames, parseLookup, type Lookup } from "@/lib/dmp-core";
@@ -91,7 +92,7 @@ function SyncSpeed({ run, running }: { run: SyncProgress; running: boolean }) {
 
 export default function DmpSyncPanel({ initialDispatch, launch, today, connectionId, bookmark, prepare }: Props) {
   const requestedDispatch = launch?.dispatch ?? initialDispatch;
-  const [dispatch, setDispatch] = useState(requestedDispatch ?? new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10));
+  const [dispatch, setDispatch] = useState(requestedDispatch ?? nextDispatchDay(today));
   const [mode, setMode] = useState<string>(launch?.mode ?? "morning");
   const [budget, setBudget] = useState(defaultBudget);
   const [plan, setPlan] = useState<Preview>();

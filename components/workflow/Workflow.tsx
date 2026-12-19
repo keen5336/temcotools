@@ -107,7 +107,7 @@ export function DispatchDate({ value, today, tomorrow, onChange }: {
     <input id="dispatch" type="date" required value={value} onChange={e => onChange(e.target.value)}/>
     <div className="tf-row">
       <button type="button" aria-pressed={value === today} onClick={() => onChange(today)}>Today</button>
-      <button type="button" aria-pressed={value === tomorrow} onClick={() => onChange(tomorrow)}>Tomorrow</button>
+      <button type="button" aria-pressed={value === tomorrow} onClick={() => onChange(tomorrow)}>{Date.parse(tomorrow) - Date.parse(today) > 86400000 ? "Monday" : "Tomorrow"}</button>
     </div>
   </div>;
 }

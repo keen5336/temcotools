@@ -2,6 +2,9 @@ import { Prisma, type PropertyUnit } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "./db/warehouse";
 import { parseLookup } from "./dmp-core";
+import { isSthUnit, sthAuditPlan } from "./property-sth";
+import { missingTargets, sthPlan } from "./sth";
+import type { SthState } from "./sth-sync";
 import { labelPlan } from "./property-label-plan";
 import type { AsnUnit } from "./wms-receiving";
 import type { Delivery, SyncPlan } from "./dmp-deliveries";
@@ -55,10 +58,10 @@ export async function auditHome() {
 
 async function preparation(tx: Tx, dispatch: string) {
   if (!parseLookup("date", dispatch)) throw new RelayError("Choose a valid dispatch date.");
-  const [wms, manifest, sync, prior, expected] = await Promise.all([
+  const [wms, manifest, sync, sth, prior, expected] = await Promise.all([
     tx.wmsInventorySync.findFirst({
       orderBy: { createdAt: "desc" },
-      select: { id: true, createdAt: true, uniqueLpns: true },
+      select: { id: true, createdAt: true, uniqueLpns: true, asnSummary: true },
     }),
     tx.routeManifestSnapshot.findFirst({
       where: { manifestDate: dispatch },
@@ -72,12 +75,17 @@ async function preparation(tx: Tx, dispatch: string) {
       orderBy: { startedAt: "desc" },
       select: { id: true, plan: true, phase: true, startedAt: true, finishedAt: true },
     }),
+    tx.sthSync.findFirst({
+      where: { dispatch, mode: "morning" },
+      orderBy: { startedAt: "desc" },
+      select: { id: true, phase: true, state: true, startedAt: true, finishedAt: true, revision: true },
+    }),
     tx.propertyAudit.findFirst({ orderBy: { startedAt: "desc" }, select: { id: true, active: true } }),
     tx.propertyUnit.count(),
   ]);
   const loaded = manifest?.lastLoadedAt ?? manifest?.createdAt;
   const plan = sync?.plan as SyncPlan | undefined;
-  const inventoryReady = !!wms && isSameWarehouseDay(wms.createdAt) && wms.uniqueLpns > 0;
+  const inventoryReady = !!wms && isSameWarehouseDay(wms.createdAt) && wms.uniqueLpns > 0 && !!wms.asnSummary;
   const manifestReady = !!loaded && isSameWarehouseDay(loaded) && !!manifest?.physicalCount;
   const dmpReady =
     !!sync?.finishedAt &&
@@ -119,6 +127,33 @@ async function preparation(tx: Tx, dispatch: string) {
   if (!dmpReady && (!current || sync.finishedAt || sync.phase === "cancelled")) {
     dmpMessage += "After WMS and the manifest are ready, run Morning sync for " + dispatch + " in DMP Manager.";
   }
+  const sthState = sth?.state as SthState | undefined;
+  const today = warehouseCalendarDay();
+  const required = sthPlan(dispatch, "morning", today).dates;
+  const rerun = "Run Ship to Home Morning sync for " + dispatch + " after WMS and the manifest.";
+  let sthMessage = "";
+  if (!sth || !isSameWarehouseDay(sth.startedAt) || sth.phase === "cancelled") {
+    sthMessage = rerun;
+  } else if (!wms || !manifest || sth.startedAt < wms.createdAt || sth.startedAt < manifest.createdAt) {
+    sthMessage = "The latest inventory or manifest was not included. " + rerun;
+  } else if (!sth.finishedAt || sth.phase !== "complete") {
+    sthMessage = "Resume Ship to Home Morning sync for " + dispatch + ".";
+  } else if (sthState?.rejected?.length) {
+    sthMessage = sthState.rejected.length + " STH lookups were rejected. " + rerun;
+  } else if (
+    !sthState ||
+    sthState.error ||
+    !Array.isArray(sthState.rows) ||
+    !Array.isArray(sthState.dates) ||
+    !required.every((day) => sthState.dates.includes(day)) ||
+    sthState.dayIndex !== sthState.dates.length ||
+    (sthState.orderIndex ?? 0) !== (sthState.orders?.length ?? 0) ||
+    sthState.rows.some((r) => !r.detail)
+  ) {
+    sthMessage = "Ship to Home checks are incomplete. " + rerun;
+  }
+  // A successful search with no Shakopee match is a unit to review, never proof of delivery.
+  const sthReady = !sthMessage;
   const sources = {
     inventoryId: wms?.id ?? null,
     inventoryAt: stamp(wms?.createdAt),
@@ -130,10 +165,14 @@ async function preparation(tx: Tx, dispatch: string) {
     dmpId: sync?.id ?? null,
     dmpAt: stamp(sync?.finishedAt),
     phase: sync?.phase ?? null,
+    sthId: sth?.id ?? null,
+    sthAt: stamp(sth?.finishedAt),
+    sthRevision: sth?.revision ?? null,
+    sthUnmatched: sthReady && sthState ? missingTargets(sthState.targets ?? [], sthState.rows).length : 0,
     previousAudit: prior?.id ?? null,
     expected,
     dispatch,
-    day: warehouseCalendarDay(),
+    day: today,
   };
   return {
     sources,
@@ -141,12 +180,19 @@ async function preparation(tx: Tx, dispatch: string) {
     manifestReady,
     dmpReady,
     dmpMessage,
-    ready: inventoryReady && manifestReady && dmpReady && !prior?.active,
+    sthReady,
+    sthMessage,
+    ready: inventoryReady && manifestReady && dmpReady && sthReady && !prior?.active,
     digest: fingerprint(sources),
   };
 }
 export function previewAudit(dispatch: string) {
   return preparation(prisma, dispatch);
+}
+
+async function sthRows(tx: Tx, id: string) {
+  const sync = await tx.sthSync.findUniqueOrThrow({ where: { id }, select: { state: true } });
+  return (sync.state as SthState).rows;
 }
 
 export async function beginAudit(dispatch: string, digest: string, actor: string) {
@@ -172,7 +218,8 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           ].filter(Boolean),
         ),
       ];
-      const [wms, config, rules, deliveries] = await Promise.all([
+      const [shipping, wms, config, rules, deliveries] = await Promise.all([
+        sthRows(tx, sources.sthId!),
         tx.wmsInventoryItem.findMany({
           where: { OR: [{ orderNumber: { in: orders } }, { lpn: { in: units.map((u) => u.lpn) } }] },
           select: inventoryFields,
@@ -258,20 +305,30 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         lines.set(p.lpn, l);
       }
       const prior = new Map(units.map((u) => [u.lpn, u.lastDeliveryDate]));
+      const productKey = (l: Identity) => JSON.stringify([l.orderNumber, l.trackingNumber, l.sku]);
+      const counts = new Map<string, number>();
+      for (const l of lines.values()) {
+        const key = productKey(l);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
       for (const l of lines.values()) {
         const pick = l.route ? { dispatch, route: l.route, lane: l.lane ?? "" } : undefined;
-        const facts = labelPlan(
-          l,
-          evidence.get(normalize(l.orderNumber)) ?? [],
-          byLpn.get(l.lpn)?.asn as AsnUnit | null,
-          sources.day,
-          pick,
-          prior.get(l.lpn),
-        );
+        const asn = byLpn.get(l.lpn)?.asn as AsnUnit | null;
+        const previous = prior.get(l.lpn);
         if (l.wmsStatus === "Identity conflict") {
           l.labelKind = "hold";
           l.labelReason = "Check unit identity";
-        } else Object.assign(l, facts);
+        } else if (isSthUnit(l)) {
+          const facts = sthAuditPlan(l, shipping, asn, sources.day, pick, previous);
+          if ("expected" in facts && counts.get(productKey(l)) !== 1) {
+            // A single delivered line cannot resolve two physical units.
+            l.delivery = facts.delivery;
+            l.labelKind = "hold";
+            l.labelReason = "Multiple LPNs match the STH completion";
+          } else Object.assign(l, facts);
+        } else {
+          Object.assign(l, labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous));
+        }
       }
       if (lines.size) await tx.propertyAuditLine.createMany({ data: [...lines.values()] });
       return run.id;
@@ -329,9 +386,17 @@ export async function observe(input: Scan, actor: string) {
     if (item && !previous) {
       const receivedDate = extra ? receipt(extra) : (line?.receivedDate ?? null);
       let facts;
-      if (extra) {
+      const sources = run.sources as { dmpId: string; sthId?: string };
+      if (extra && isSthUnit(extra)) {
+        facts = sthAuditPlan(
+          extra,
+          sources.sthId ? await sthRows(tx, sources.sthId) : [],
+          extra.asn as AsnUnit | null,
+          warehouseCalendarDay(run.startedAt),
+        );
+      } else if (extra) {
         const rows = await tx.dmpDelivery.findMany({
-          where: { syncId: (run.sources as { dmpId: string }).dmpId, orderNumber: extra.orderNumber },
+          where: { syncId: sources.dmpId, orderNumber: extra.orderNumber },
           select: { observation: true },
         });
         facts = labelPlan(

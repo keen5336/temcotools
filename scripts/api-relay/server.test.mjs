@@ -486,3 +486,32 @@ test("only DMP results carry bounded Retry-After milliseconds", async (t) => {
     assert.equal((await pending).retryAfter, expected);
   }
 });
+
+test("Copy STH permits only the signed-in site, Shakopee schedule, order and detail GETs", async t => {
+  const f = await fixture(t, { inventoryOnly: true, managedOrigins: true, authorize: async () => true });
+  const spec = {
+    relayId: "dmp-sth", origin: "https://delivery-management.homedepot.com", subjectPath: "ldapId",
+    identity: { method: "GET", path: "/api/dmp/user/v2" },
+  };
+  for (const override of [{ origin }, { subjectPath: "subject" }, { identity: { method: "GET", path: "/identity/me" } }])
+    assert.equal((await f.control("pair", alice, { ...spec, ...override })).status, 403);
+  const c = await f.connect((await f.control("pair", alice, spec)).token, spec.origin);
+  const { connectionId } = await c.next("paired");
+  c.send({ type: "identity", subject: "test" });
+  await c.next("ready");
+  const base = "/api/dmp/v3/dmp/deliveryInfo?searchType=";
+  const params = "&pageNumber=1&pageSize=100&latestReservationsOnly=true";
+  const schedule = base + "scheduledDeliveryDate&searchTerm=2026-12-21" + params + "&deliveryLocation=5288&deliveryType=SHIP_TO_HOME";
+  const order = base + "customerOrderNumber&searchTerm=WN123" + params + "&deliveryType=SHIP_TO_HOME";
+  const detail = "/api/dmp/v1/dmp/deliveryDetails?workOrderNumber=WN123-12345678&customerOrderNumber=WN123&reservationId=41d09f34-3ac7-44eb-9270-e1da4d0e98a9";
+  for (const request of [
+    { path: schedule.replace("5288", "5257") }, { path: order + "&searchTerm=another" },
+    { path: detail + "&other=x" }, { path: order, method: "POST" }, { path: "/identity/me" },
+    { path: schedule, headers: { "X-Test": "bad" } }, { path: order.replace("SHIP_TO_HOME", "OTHER") },
+  ]) assert.equal((await f.control("request", alice, { connectionId, request })).status, 403);
+  for (const path of [spec.identity.path, schedule, order, detail]) {
+    const result = f.request({ id: connectionId }, path);
+    f.respond({ ...c, subject: "test" }, await c.next("request"), '{"ldapId":"test"}');
+    assert.equal((await result).ok, true);
+  }
+});

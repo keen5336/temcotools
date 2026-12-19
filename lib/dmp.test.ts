@@ -42,6 +42,23 @@ test("incomplete, empty, unknown and failed responses remain distinguishable", (
   assert.equal(many.evidence.rows.length,2000);
 });
 
+test("copy mode ignores environment extensions and fixes both DMP read paths",async()=>{
+  const old = process.env.TEMCO_DEV_MODE, ext=process.env.DMP_API_OPERATIONS;
+  try {
+    process.env.TEMCO_DEV_MODE="copy";
+    process.env.DMP_API_OPERATIONS='{"extra":{"path":"/other","method":"POST","label":"extra"}}';
+    const {listRelayDefinitions}=await import("./api-relay/definitions");
+    const definitions=await listRelayDefinitions();
+    assert.deepEqual(definitions.map(d=>d.id),["wms","dmp","dmp-sth"]);
+    assert.deepEqual(Object.keys(definitions[2].operations),["sth_by_date","sth_by_order","sth_delivery_details"]);
+    assert.ok(Object.values(definitions[2].operations).every(op=>op.method==="GET"));
+    assert.deepEqual(Object.keys(definitions[1].operations),["session","deliveries","delivery_by_id","delivery_by_order_number","delivery_by_ms_number"]);
+  } finally {
+    if(old===undefined) delete process.env.TEMCO_DEV_MODE; else process.env.TEMCO_DEV_MODE=old;
+    if(ext===undefined) delete process.env.DMP_API_OPERATIONS; else process.env.DMP_API_OPERATIONS=ext;
+  }
+});
+
 test("lookup history survives repeat checks and failures, scoped to the operator", {skip:!process.env.DMP_TEST_DATABASE_URL}, async()=>{
   const url=new URL(process.env.DMP_TEST_DATABASE_URL!);
   assert.equal(url.host,"127.0.0.1:55477");

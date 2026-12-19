@@ -14,6 +14,9 @@ test("staging uses the warehouse calendar, including unchanged reloads and DST b
   assert.equal(stagingReadiness(snapshot, now)?.fresh, false);
   assert.equal(stagingReadiness({ ...snapshot, lastLoadedAt: now }, now)?.fresh, true);
   assert.equal(stagingReadiness({ ...snapshot, createdAt: now }, now)?.fresh, true);
+  assert.equal(nextDispatchDate(new Date("2026-12-19T05:59:59Z")), "2026-12-19");
+  assert.equal(nextDispatchDate(new Date("2026-12-19T06:00:00Z")), "2026-12-21");
+  assert.equal(nextDispatchDate(new Date("2026-12-20T05:59:59Z")), "2026-12-21");
   assert.equal(nextDispatchDate(now), "2026-12-14");
   assert.equal(nextDispatchDate(new Date("2026-11-01T05:30:00Z")), "2026-11-02");
   assert.equal(nextDispatchDate(new Date("2026-03-09T04:30:00Z")), "2026-03-09");

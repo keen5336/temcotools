@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 
+import { sthPlan } from "./sth";
 import { daysSinceReceipt } from "./property-age";
 test("warehouse receipt age counts calendar days and ignores invalid or future dates", () => {
   assert.equal(daysSinceReceipt("2026-11-18", "2026-12-18"), 30);
@@ -184,7 +185,36 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
         checkedAt: new Date(),
       },
     });
-    const review = await previewAudit(dispatch);
+    const missing = await previewAudit(dispatch);
+    assert.ok(!missing.ready && !missing.sthReady && !missing.inventoryReady);
+    await assert.rejects(beginAudit(dispatch, missing.digest, actor));
+    await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { asnSummary: { shipments: 0 } } });
+    const dates = sthPlan(dispatch, "morning", plan.today).dates;
+    const state = { dates, dayIndex: dates.length, pages: dates.length, page: 1, error: "", targets: [], rows: [] };
+    const sth = await prisma.sthSync.create({
+      data: { userId: actor, mode: "date", dispatch, phase: "complete", finishedAt: new Date(), state },
+    });
+    assert.equal((await previewAudit(dispatch)).sthReady, false);
+    const updateSth = async (data: import("@prisma/client").Prisma.SthSyncUpdateInput) => {
+      await prisma.sthSync.update({ where: { id: sth.id }, data });
+      return previewAudit(dispatch);
+    };
+    assert.equal((await updateSth({ mode: "morning", dispatch: plan.today })).sthReady, false);
+    assert.equal((await updateSth({ dispatch, startedAt: new Date(0) })).sthReady, false);
+    assert.equal((await updateSth({ startedAt: new Date(), phase: "details", finishedAt: null })).sthReady, false);
+    assert.equal((await updateSth({ phase: "cancelled", finishedAt: new Date() })).sthReady, false);
+    assert.equal((await updateSth({ phase: "complete", state: { ...state, rejected: [{ order: "X", status: 400 }] } })).sthReady, false);
+    assert.equal((await updateSth({ state: { ...state, rows: [{}] } })).sthReady, false);
+    const unmatched = await updateSth({ state: {
+      ...state, orders: ["WN999"], orderIndex: 1, targets: [{ order: "WN999", work: "WN999-12345678" }],
+    } });
+    assert.ok(unmatched.ready);
+    assert.equal(unmatched.sources.sthUnmatched, 1);
+    const stale = await updateSth({ state });
+    assert.ok(stale.ready);
+    const review = await updateSth({ revision: { increment: 1 } });
+    await assert.rejects(beginAudit(dispatch, stale.digest, actor));
+    assert.equal(review.sources.sthId, sth.id);
     assert.ok(review.ready);
     assert.equal(review.dmpMessage, "");
     await assert.rejects(beginAudit(dispatch, "changed", actor));
@@ -281,6 +311,42 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       (await prisma.routeManifestSnapshot.findUniqueOrThrow({ where: { id: manifest.id } })).revision,
       1,
     );
+    // An unplanned unit uses the same completed STH run as the rest of this audit.
+    const workOrder = "WN123-12345678";
+    const lpn = "DTR12345678";
+    const row = {
+      workOrder, customerOrderNumber: "WN123", scheduledDeliveryDate: dispatch, deliveryStatus: "CANCELLED",
+      detail: { status: "Cancelled", items: [{ skuNumber: "SKU1", quantity: 1 }] },
+    };
+    await prisma.wmsInventoryItem.create({ data: {
+      lpn, trackingNumber: workOrder, orderNumber: "WN123", sku: "SKU1", status: "Placing",
+      receivedDate: plan.today, description: "", vendor: "",
+    } });
+    const cancelledReview = await updateSth({ state: { ...state, rows: [row] }, revision: { increment: 1 } });
+    const walk = await beginAudit(dispatch, cancelledReview.digest, actor);
+    const delivered = { ...row, deliveryStatus: "COMPLETED", detail: { ...row.detail, status: "COMPLETED" } };
+    await prisma.sthSync.create({ data: {
+      userId: actor, mode: "morning", dispatch, phase: "complete", finishedAt: new Date(),
+      state: { ...state, rows: [delivered] },
+    } });
+    const scanId = randomUUID();
+    const scanned = await observe({ value: lpn, operationId: scanId, source: "scanner", id: walk }, actor);
+    assert.match(scanned.line!.labelReason, /STH canceled/);
+    assert.equal(scanned.line!.labelKind, "hold");
+    assert.equal((await reservePropertyLabel({ lpn, auditId: walk, observationId: scanId }, actor, { printerId })).id, undefined);
+    await finishAudit(walk, actor, 1, "");
+    const next = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
+    const found = await observe({ value: lpn, operationId: randomUUID(), source: "scanner", id: next }, actor);
+    assert.equal(found.line!.expected, false);
+    assert.match(found.line!.labelReason, /STH delivered/);
+    await finishAudit(next, actor, 1, "");
+    await prisma.routeManifestSnapshot.update({ where: { id: manifest.id }, data: { createdAt: new Date() } });
+    const changedManifest = await previewAudit(dispatch);
+    assert.ok(!changedManifest.ready && !changedManifest.sthReady && !changedManifest.dmpReady);
+    await prisma.routeManifestSnapshot.update({ where: { id: manifest.id }, data: { createdAt: manifest.createdAt } });
+    await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { createdAt: new Date() } });
+    const newer = await previewAudit(dispatch);
+    assert.ok(!newer.ready && !newer.dmpReady && !newer.sthReady);
     await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { createdAt: new Date(0) } });
     assert.equal((await previewAudit(dispatch)).ready, false);
   } finally {
