@@ -378,7 +378,6 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(held.hold,true);
     assert.ok((await resultRow(next,"LPN1")).moved);
     assert.equal((await auditDetail(next)).lines.find(l=>l.lpn==="LPN1")?.labelKind,"pick");
-    await finishAudit(next, actor, 2, "");
     const returns = async (returnStatus:string) => prisma.sthSync.create({data: {
       userId:actor, mode:"morning", dispatch, phase:"complete", finishedAt:new Date(),
       state:{...state, mars:{batchId:randomUUID(), at:new Date().toISOString(), rows:[{...returnSample,orderNumber:"ORDER2",returnStatus}]}}
@@ -388,6 +387,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(registered.marsRequest, "123");
     assert.equal(registered.automatic, false);
     assert.ok(!registered.issues.some(i=>i.topic==="mars"));
+    assert.equal((await previewPropertyLabel({lpn:"LPN2",auditId:next},actor)).hold,true);
+    assert.equal((await auditDetail(next)).lines.find(l=>l.lpn==="LPN2")?.labelKind,"mars");
+    await finishAudit(next, actor, 2, "");
     await returns("SHIPPED");
     const gone = await resultRow(next,"LPN2");
     assert.equal(gone.category,"MARS departed");

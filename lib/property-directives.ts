@@ -2,6 +2,8 @@ import type { Prisma, PropertyAuditLine } from "@prisma/client";
 import { unitKey, type UnitKey } from "./property-evidence";
 import { isSthUnit } from "./property-sth";
 import type { Delivery } from "./dmp-deliveries";
+import { marsEvidence, marsHold, returnHoldPrefix } from "./property-mars";
+import type { MarsReturn } from "./mars/sync";
 import { labelPlan } from "./property-label-plan";
 
 type Tx = Prisma.TransactionClient;
@@ -32,8 +34,22 @@ export async function applyDirective(tx: Tx, item: UnitKey, active: PropertyAudi
   });
   const hold = (labelReason: string) => ({ labelKind: "hold", labelReason, labelDate: "" });
   if (active?.wmsStatus === "Identity conflict") return hold("Check unit identity");
-  if (active?.labelKind === "hold" && (active.labelReason.startsWith("Return on file · ") || active.labelReason === "Check conflicting serial numbers"))
-    return hold(active.labelReason);
+  if (active?.labelReason === "Check conflicting serial numbers") return hold(active.labelReason);
+  if (active && !isSthUnit(item)) {
+    // Recheck new returns at scan AND print reservation, including walks started
+    // before combined sync was introduced. Fetch only this order's candidates.
+    const newer = await tx.$queryRaw<{ entry: MarsReturn }[]>`
+      WITH latest AS (
+        SELECT s.state FROM "SthSync" s JOIN "PropertyAudit" a ON a.id=${active.auditId}
+        WHERE s.phase='complete' AND s.mode IN ('morning','date') AND s.state ? 'mars'
+          AND s."finishedAt" > a."startedAt" ORDER BY s."finishedAt" DESC LIMIT 1
+      )
+      SELECT entry FROM latest, LATERAL jsonb_array_elements(state->'mars'->'rows') entry
+      WHERE upper(trim(entry->>'orderNumber'))=${item.orderNumber.trim().toUpperCase()}`;
+    const match = marsEvidence(item, newer.map(r => r.entry), []);
+    if (match) return marsHold(match);
+    if (active.labelKind === "hold" && active.labelReason.startsWith(returnHoldPrefix)) return hold(active.labelReason);
+  }
   if (decision?.action === "moved") return hold("In MARS · keep separate");
   if (decision?.action === "mars")
     return { labelKind: "mars", labelDate: "", labelReason: "Manager request · send to MARS" };

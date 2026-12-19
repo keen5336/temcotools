@@ -131,7 +131,7 @@ async function report(tx: Tx, id: string) {
   const deliveries = (snap?.deliveries ?? {}) as Record<string, Delivery[]>;
   const combined = shipping?.state as SthState | undefined;
   const sth = combined?.rows ?? [];
-  const mars = run.active ? combined?.mars : await reviewMars(tx, run.startedAt, now, combined?.mars);
+  const mars = await reviewMars(tx, run.startedAt, now, combined?.mars);
   const priorScans = (snap?.priorScans ?? {}) as Record<string, string>;
   const staged = (snap?.staged ?? []) as {
     lpn: string;

@@ -62,12 +62,13 @@ export function marsEvidence(unit: UnitKey, rows: MarsReturn[], peers: UnitKey[]
   return { kind, request, detail };
 }
 
+export const returnHoldPrefix = "Return on file · ";
 export function marsHold(match: MarsEvidence) {
   return {
     labelKind: "hold",
     labelDate: "",
     labelReason:
-      "Return on file · " +
+      returnHoldPrefix +
       match.detail +
       " · " +
       (match.kind === "pending"
@@ -78,7 +79,7 @@ export function marsHold(match: MarsEvidence) {
   };
 }
 
-// The walk uses its pinned run. A later sync can update the open reconciliation
+// A later sync can also update the open reconciliation
 // until the next walk begins, without rewriting scans or original label plans.
 export async function reviewMars(
   tx: Prisma.TransactionClient,
