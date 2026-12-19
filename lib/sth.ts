@@ -5,6 +5,14 @@ import { RelayError } from "./api-relay/model";
 import type { PacingStats } from "./dmp-pacing";
 
 export const sthOperations = {
+  mars_returns: {
+    label: "Shakopee MARS return requests",
+    method: "GET",
+    path: "/api/mars/ApplianceReturnRequests/v1/returnRequests/download?deliveryAgentNbr=5288",
+    responseType: "base64" as const,
+    maxResponseBytes: 4 * 1024 * 1024,
+    timeoutMs: 90000,
+  },
   sth_by_date: {
     label: "Shakopee STH schedule",
     method: "GET",
@@ -22,6 +30,7 @@ export const sthOperations = {
   },
 };
 export type SthLookup =
+  | { name: "mars_returns"; input: Record<string, never> }
   | { name: "sth_by_order"; input: { orderNumber: string; page: number } }
   | { name: "sth_by_date"; input: { date: string; page: number } }
   | {
@@ -144,6 +153,8 @@ export type SthDelivery = z.infer<typeof summary> & {
 export type SthRun = SthPlan & {
   id: string;
   mine: boolean;
+  marsCount?: number;
+  marsAt?: string;
   phase: string;
   started: string;
   finished: string | null;

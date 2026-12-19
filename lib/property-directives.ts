@@ -32,6 +32,8 @@ export async function applyDirective(tx: Tx, item: UnitKey, active: PropertyAudi
   });
   const hold = (labelReason: string) => ({ labelKind: "hold", labelReason, labelDate: "" });
   if (active?.wmsStatus === "Identity conflict") return hold("Check unit identity");
+  if (active?.labelKind === "hold" && (active.labelReason.startsWith("Return on file · ") || active.labelReason === "Check conflicting serial numbers"))
+    return hold(active.labelReason);
   if (decision?.action === "moved") return hold("In MARS · keep separate");
   if (decision?.action === "mars")
     return { labelKind: "mars", labelDate: "", labelReason: "Manager request · send to MARS" };
@@ -40,7 +42,6 @@ export async function applyDirective(tx: Tx, item: UnitKey, active: PropertyAudi
   if (!evidence) return null;
   const facts = labelPlan(item, evidence, null, day);
   if (facts.labelKind !== "mars") return null;
-  if (active.labelReason === "Check conflicting serial numbers") return hold(active.labelReason);
   const where = { lpn: { not: item.lpn }, orderNumber: item.orderNumber, sku: item.sku };
   const select = { lpn: true, orderNumber: true, sku: true, serialNumber: true, trackingNumber: true };
   const others = [

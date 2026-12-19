@@ -69,3 +69,11 @@ For each scenario, compare the four lookup types where identifiers are available
 - Sync stores only projected identifiers, dates, item evidence and delivery events. Repeated event timestamps remain visible. A successful run updates the shared delivery view atomically and keeps historical job results. Unseen delivery IDs are never deleted. Manual checks do not update this shared view.
 - One operator runs one sync at a time. **Pause after this check** or leave the page to stop scheduling requests. Reconnect and **Resume sync** to retry the unfinished lookup. A lost request can hold a claim for up to 330 seconds. Malformed data, unexpected paging or mismatched results stop the run. The initiating operator or an administrator can cancel a run. The cancelled report retains completed observations without publishing them.
 - There is no scheduler. Inventory, dispatch, physical return status, labels and MARS remain separate. A future audit can compare this evidence with actual scans. A fresh dev copy replaces dev-only data.
+
+## Sync STH/MARS
+
+From the signed-in Ship to Home tab, open **Connect Temco → Actions → Sync STH/MARS**. Run the morning workflow for the dispatch date after refreshing inventory and the manifest. One-date sync also checks all Shakopee returns. Individual order lookups remain separate.
+
+The last step reads the Shakopee 5288 MARS ZIP. If it fails, check access and resume in the same window. The completed STH checks stay saved. Only a successful import publishes the combined run and updates MARS inventory by request number. A missing row in this export cannot archive an older return. No request is submitted to Home Depot.
+
+New audits require a combined morning sync. The scan uses that snapshot. After the walk, another combined sync can refresh the worklist until the next audit starts. **MARS** on the results page includes the request number, return status and reason. Pending requests stay separate from confirmed physical moves. Check the pickup area for missing previously seen units. Shipped or received units scanned on site, ambiguous matches and conflicting dispatch plans need review. Only a unique confirmed match can explain a departure.

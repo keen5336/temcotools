@@ -9,6 +9,7 @@ import { warehouseCalendarDay, matchManifestItemsToInventory } from "./pick-wave
 import { isSthUnit } from "./property-sth";
 import { labelPlan } from "./property-label-plan";
 import { applianceEvidence, criticalMissing, unitKey, type UnitKey } from "./property-evidence";
+import { marsEvidence, reviewMars } from "./property-mars";
 import { competing } from "./property-directives";
 
 type Tx = Prisma.TransactionClient;
@@ -51,6 +52,7 @@ export type ResultRow = Receipt & {
   issues: Issue[];
   category: string;
   critical: string;
+  marsRequest: string;
   automatic: boolean;
   manual: boolean;
   moved: boolean;
@@ -127,7 +129,9 @@ async function report(tx: Tx, id: string) {
   const day = sources.day;
   const since = prior ? warehouseCalendarDay(prior.startedAt) : day;
   const deliveries = (snap?.deliveries ?? {}) as Record<string, Delivery[]>;
-  const sth = (shipping?.state as SthState | undefined)?.rows ?? [];
+  const combined = shipping?.state as SthState | undefined;
+  const sth = combined?.rows ?? [];
+  const mars = run.active ? combined?.mars : await reviewMars(tx, run.startedAt, now, combined?.mars);
   const priorScans = (snap?.priorScans ?? {}) as Record<string, string>;
   const staged = (snap?.staged ?? []) as {
     lpn: string;
@@ -210,6 +214,7 @@ async function report(tx: Tx, id: string) {
       issues: [],
       category: "",
       critical: "",
+      marsRequest: "",
       automatic: false,
       manual: last?.action === "mars",
       moved: last?.action === "moved",
@@ -296,6 +301,26 @@ async function report(tx: Tx, id: string) {
         : ambiguous
           ? "Multiple LPNs match cancellation"
           : dmp.issue;
+    const match = !isSth && mars && marsEvidence(u, mars.rows, byOrder.get(u.orderNumber) ?? []);
+    if (match) {
+      row.marsRequest = match.request;
+      row.automatic = false;
+      row.eligible = false;
+      row.detail = match.detail;
+      const verify = conflict || !!ambiguous || match.kind === "review" || !!row.date || !!line?.route;
+      if (verify || (row.observed && match.kind === "departed")) {
+        issue("return", verify ? "Check MARS match and delivery" : "Scanned here · MARS reports departure",
+          "Warehouse", [id, match.detail, row.observed, row.date, row.route, conflict]);
+      }
+      if (!verify) {
+        row.category = match.kind === "departed" ? row.observed ? "Check departure" : "MARS departed" : "MARS pickup";
+        if (match.kind === "pending" && !row.observed && !row.moved && (row.previous || line?.expected)) {
+          row.category = "Locate";
+          issue("locate", "Verify in MARS pickup area", "Warehouse", [id, match.detail]);
+        }
+        continue;
+      }
+    }
     if (!row.observed) {
       const cutoff = [
         u.receivedDate ?? "",
@@ -393,7 +418,9 @@ async function report(tx: Tx, id: string) {
       row.category = line?.expected ? "Counted" : "Found";
     }
     if (conflict) issue("identity", "Verify unit identity", "Warehouse", id);
-    if (row.moved) {
+    if (match) {
+      row.detail = match.detail;
+    } else if (row.moved) {
       row.detail = "MARS move confirmed";
       row.issues.push({
         topic: "mars",
@@ -464,7 +491,7 @@ async function report(tx: Tx, id: string) {
     issue("manifest", "No LPN match", "Warehouse");
   }
   for (const row of rows)
-    row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible]);
+    row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible, row.marsRequest, row.detail]);
   return {
     id,
     dispatch: run.dispatchDate,
@@ -479,6 +506,7 @@ async function report(tx: Tx, id: string) {
       manifest: sources.loadedAt,
       appliances: sources.dmpAt,
       sth: sources.sthAt,
+      mars: mars?.at ?? "",
     },
     rows,
     gaps: sources.unmatchedLines ?? 0,

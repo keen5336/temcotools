@@ -105,7 +105,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   toggle.onclick = () => { if (!dialog.open) dialog.showModal(); };
 
   let active, popup, nonce, watch, syncStage = 1;
-  const entries = dmp ? { morning: "Morning sync", date: "Sync one date", ...(sth ? {order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
+  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
   };
@@ -153,8 +153,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
       order: "Enter the customer order number in TemcoTools to see work orders, delivery windows and item details.",
-      morning: sth ? "Read the Shakopee schedules, then check missing work orders from the manifest, physical inventory and incoming stock by customer order." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
-      date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
+      morning: sth ? "Read the Shakopee schedules, then check missing work orders from the manifest, physical inventory and incoming stock by customer order. Finish with all Shakopee MARS returns." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
+      date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day, plus all Shakopee MARS returns. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
       staging: "We’ll check for a manifest loaded today in Shakopee. Review the proposed lanes before approving any changes.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
       wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
@@ -266,9 +266,9 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       if (type !== "temco-dmp-progress" || !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
           completed < 0 || total < completed || !/^20\d\d-\d\d-\d\d$/.test(dispatch)) return;
       const states = {
-        preview: [1, "Review the plan in TemcoTools."], running: [2, "Syncing deliveries…"],
+        preview: [1, "Review the plan in TemcoTools."], running: [2, sth && active !== "order" ? "Syncing STH and MARS…" : "Syncing deliveries…"],
         paused: [2, "Sync paused. Resume in TemcoTools."], review: [2, "Review remaining checks in TemcoTools."],
-        complete: [4, "Sync complete."], limited: [3, "Partial report saved."], cancelled: [1, "Sync cancelled."],
+        complete: [4, sth && active !== "order" ? "STH and MARS synced." : "Sync complete."], limited: [3, "Partial report saved."], cancelled: [1, "Sync cancelled."],
         error: [1, "Check the TemcoTools window for details."],
       };
       if (!Object.hasOwn(states, state)) return;

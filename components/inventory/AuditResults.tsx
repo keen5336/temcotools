@@ -49,7 +49,7 @@ function include(row: ResultRow, tab: Tab) {
     case "Verify departure":
       return row.category === tab;
     case "MARS":
-      return row.manual || row.automatic || row.moved;
+      return !!row.marsRequest || row.manual || row.automatic || row.moved;
     case "Warehouse":
     case "Router":
       return row.issues.some((i) => i.owner === tab && i.state === "Open");
@@ -369,7 +369,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       </div>
       <p className="text-xs">
         WMS {time(data.sources.inventory)} · Manifest {time(data.sources.manifest)} · Appliance DMP{" "}
-        {time(data.sources.appliances)} · STH {time(data.sources.sth)} · {data.gaps} manifest lines without
+        {time(data.sources.appliances)} · STH {time(data.sources.sth)} · MARS {data.sources.mars ? time(data.sources.mars) : "not synced"} · {data.gaps} manifest lines without
         LPN
       </p>
       {data.notes && <p>{data.notes}</p>}

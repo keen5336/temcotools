@@ -509,6 +509,15 @@ test("Copy STH permits only the signed-in site, Shakopee schedule, order and det
     { path: detail + "&other=x" }, { path: order, method: "POST" }, { path: "/identity/me" },
     { path: schedule, headers: { "X-Test": "bad" } }, { path: order.replace("SHIP_TO_HOME", "OTHER") },
   ]) assert.equal((await f.control("request", alice, { connectionId, request })).status, 403);
+  const mars = { path: "/api/mars/ApplianceReturnRequests/v1/returnRequests/download?deliveryAgentNbr=5288",
+    responseType: "base64", maxResponseBytes: 4194304 };
+  for (const change of [{path: mars.path.replace("5288","5257")},{method:"POST"},{responseType:"text"},
+    {headers:{"X-Other":"1"}},{path:mars.path+"&extra=x"}]) {
+    assert.equal((await f.control("request", alice, {connectionId, request:{...mars,...change}})).status,403);
+  }
+  const binary = f.control("request",alice,{connectionId,request:mars});
+  f.respond({...c,subject:"test"},await c.next("request"),"UEs=",{bodyEncoding:"base64"});
+  assert.equal((await binary).body,"UEs=");
   for (const path of [spec.identity.path, schedule, order, detail]) {
     const result = f.request({ id: connectionId }, path);
     f.respond({ ...c, subject: "test" }, await c.next("request"), '{"ldapId":"test"}');

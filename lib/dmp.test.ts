@@ -50,7 +50,7 @@ test("copy mode ignores environment extensions and fixes both DMP read paths",as
     const {listRelayDefinitions}=await import("./api-relay/definitions");
     const definitions=await listRelayDefinitions();
     assert.deepEqual(definitions.map(d=>d.id),["wms","dmp","dmp-sth"]);
-    assert.deepEqual(Object.keys(definitions[2].operations),["sth_by_date","sth_by_order","sth_delivery_details"]);
+    assert.deepEqual(Object.keys(definitions[2].operations),["mars_returns","sth_by_date","sth_by_order","sth_delivery_details"]);
     assert.ok(Object.values(definitions[2].operations).every(op=>op.method==="GET"));
     assert.deepEqual(Object.keys(definitions[1].operations),["session","deliveries","delivery_by_id","delivery_by_order_number","delivery_by_ms_number"]);
   } finally {

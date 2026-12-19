@@ -5,6 +5,7 @@ import { parseLookup } from "./dmp-core";
 import { isSthUnit, sthAuditPlan } from "./property-sth";
 import { missingTargets, sthPlan } from "./sth";
 import type { SthState } from "./sth-sync";
+import { marsEvidence, marsHold } from "./property-mars";
 import { pendingReceipts } from "./property-reviews";
 import { applyDirective, frozenDeliveries } from "./property-directives";
 import { labelPlan } from "./property-label-plan";
@@ -153,14 +154,16 @@ async function preparation(tx: Tx, dispatch: string) {
   const sthState = sth?.state as SthState | undefined;
   const today = warehouseCalendarDay();
   const required = sthPlan(dispatch, "morning", today).dates;
-  const rerun = "Run Ship to Home Morning sync for " + dispatch + " after WMS and the manifest.";
+  const rerun = "Run Sync STH/MARS (Morning) for " + dispatch + " after WMS and the manifest.";
   let sthMessage = "";
   if (!sth || !isSameWarehouseDay(sth.startedAt) || sth.phase === "cancelled") {
     sthMessage = rerun;
   } else if (!wms || !manifest || sth.startedAt < wms.createdAt || sth.startedAt < manifest.createdAt) {
     sthMessage = "The latest inventory or manifest was not included. " + rerun;
   } else if (!sth.finishedAt || sth.phase !== "complete") {
-    sthMessage = "Resume Ship to Home Morning sync for " + dispatch + ".";
+    sthMessage = "Resume Sync STH/MARS (Morning) for " + dispatch + ".";
+  } else if (!sthState?.mars?.batchId || !sthState.mars.rows?.length || !isSameWarehouseDay(new Date(sthState.mars.at))) {
+    sthMessage = "Missing today's MARS export. " + rerun;
   } else if (sthState?.rejected?.length) {
     sthMessage = sthState.rejected.length + " STH lookups were rejected. " + rerun;
   } else if (
@@ -190,6 +193,9 @@ async function preparation(tx: Tx, dispatch: string) {
     phase: sync?.phase ?? null,
     sthId: sth?.id ?? null,
     sthAt: stamp(sth?.finishedAt),
+    marsAt: sthState?.mars?.at ?? null,
+    marsCount: sthState?.mars?.rows.length ?? 0,
+    marsBatchId: sthState?.mars?.batchId ?? null,
     sthRevision: sth?.revision ?? null,
     sthUnmatched: sthReady && sthState ? missingTargets(sthState.targets ?? [], sthState.rows).length : 0,
     previousAudit: prior?.id ?? null,
@@ -213,9 +219,9 @@ export function previewAudit(dispatch: string) {
   return preparation(prisma, dispatch);
 }
 
-async function sthRows(tx: Tx, id: string) {
+async function sthData(tx: Tx, id: string) {
   const sync = await tx.sthSync.findUniqueOrThrow({ where: { id }, select: { state: true } });
-  return (sync.state as SthState).rows;
+  return sync.state as SthState;
 }
 
 export async function beginAudit(dispatch: string, digest: string, actor: string) {
@@ -241,8 +247,8 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           ].filter(Boolean),
         ),
       ];
-      const [shipping, wms, config, rules, deliveries] = await Promise.all([
-        sthRows(tx, sources.sthId!),
+      const [combined, wms, config, rules, deliveries] = await Promise.all([
+        sthData(tx, sources.sthId!),
         tx.wmsInventoryItem.findMany({
           where: { OR: [{ orderNumber: { in: orders } }, { lpn: { in: units.map((u) => u.lpn) } }] },
           select: inventoryFields,
@@ -255,6 +261,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           orderBy: { day: "asc" },
         }),
       ]);
+      const shipping = combined.rows;
       const byLpn = new Map(wms.map((i) => [i.lpn, i]));
       const candidates = [...wms];
       for (const u of units)
@@ -454,6 +461,8 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
             l,
             labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous),
           );
+          const match = marsEvidence(l, combined.mars!.rows, candidates);
+          if (match && l.labelReason !== "Check conflicting serial numbers") Object.assign(l, marsHold(match));
         }
       }
       if (lines.size) await tx.propertyAuditLine.createMany({ data: [...lines.values()] });
@@ -518,13 +527,16 @@ export async function observe(input: Scan, actor: string) {
       if (extra && isSthUnit(extra)) {
         facts = sthAuditPlan(
           extra,
-          sources.sthId ? await sthRows(tx, sources.sthId) : [],
+          sources.sthId ? (await sthData(tx, sources.sthId)).rows : [],
           extra.asn as AsnUnit | null,
           warehouseCalendarDay(run.startedAt),
         );
       } else if (extra) {
         const rows = (await frozenDeliveries(tx, auditId, extra.orderNumber)) ?? [];
         facts = labelPlan(extra, rows, extra.asn as AsnUnit | null, warehouseCalendarDay(run.startedAt));
+        const mars = sources.sthId && (await sthData(tx, sources.sthId)).mars;
+        const match = mars && marsEvidence(extra, mars.rows, []);
+        if (match && facts.labelReason !== "Check conflicting serial numbers") Object.assign(facts, marsHold(match));
       }
       const lastDeliveryDate = (line?.labelDate ?? facts?.labelDate) || undefined;
       const unit = await tx.propertyUnit.upsert({

@@ -190,7 +190,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await assert.rejects(beginAudit(dispatch, missing.digest, actor));
     await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { asnSummary: { shipments: 0 } } });
     const dates = sthPlan(dispatch, "morning", plan.today).dates;
-    const state = { dates, dayIndex: dates.length, pages: dates.length, page: 1, error: "", targets: [], rows: [] };
+    const returnSample = { orderNumber: "OTHER", msNumber: "MS1", requestNumber: "123", modelNumber: "ITEM2",
+      serialNumber: "1234562", returnStatus: "NOT SHIPPED", requested: plan.today, reasonCode: "CANCELLATION", vendorRaNumber: "" };
+    const state = { mars: { batchId:"first", at:new Date().toISOString(), rows:[returnSample] }, dates, dayIndex: dates.length, pages: dates.length, page: 1, error: "", targets: [], rows: [] };
     const sth = await prisma.sthSync.create({
       data: { userId: actor, mode: "date", dispatch, phase: "complete", finishedAt: new Date(), state },
     });
@@ -205,6 +207,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal((await updateSth({ phase: "cancelled", finishedAt: new Date() })).sthReady, false);
     assert.equal((await updateSth({ phase: "complete", state: { ...state, rejected: [{ order: "X", status: 400 }] } })).sthReady, false);
     assert.equal((await updateSth({ state: { ...state, rows: [{}] } })).sthReady, false);
+    assert.equal((await updateSth({state:{...state,mars:null}})).sthReady, false);
     const unmatched = await updateSth({ state: {
       ...state, orders: ["WN999"], orderIndex: 1, targets: [{ order: "WN999", work: "WN999-12345678" }],
     } });
@@ -376,6 +379,27 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok((await resultRow(next,"LPN1")).moved);
     assert.equal((await auditDetail(next)).lines.find(l=>l.lpn==="LPN1")?.labelKind,"pick");
     await finishAudit(next, actor, 2, "");
+    const returns = async (returnStatus:string) => prisma.sthSync.create({data: {
+      userId:actor, mode:"morning", dispatch, phase:"complete", finishedAt:new Date(),
+      state:{...state, mars:{batchId:randomUUID(), at:new Date().toISOString(), rows:[{...returnSample,orderNumber:"ORDER2",returnStatus}]}}
+    }});
+    await returns("NOT SHIPPED");
+    const registered = await resultRow(next,"LPN2");
+    assert.equal(registered.marsRequest, "123");
+    assert.equal(registered.automatic, false);
+    assert.ok(!registered.issues.some(i=>i.topic==="mars"));
+    await returns("SHIPPED");
+    const gone = await resultRow(next,"LPN2");
+    assert.equal(gone.category,"MARS departed");
+    assert.equal(gone.issues.length,0);
+    const checkMars = await beginAudit(dispatch,(await previewAudit(dispatch)).digest,actor);
+    const returnOp = randomUUID();
+    const match = await observe({ value:"LPN2", operationId:returnOp, source:"scanner", id:checkMars }, actor);
+    assert.equal(match.line?.labelKind,"hold");
+    assert.match(match.line!.labelReason,/MARS #123/);
+    assert.equal((await reservePropertyLabel({lpn:"LPN2",auditId:checkMars,observationId:returnOp},actor,{printerId})).id,undefined);
+    assert.ok((await resultRow(checkMars,"LPN2")).issues.some(i=>i.topic==="return"));
+    await finishAudit(checkMars,actor,1,"");
     await prisma.routeManifestSnapshot.update({ where: { id: manifest.id }, data: { createdAt: new Date() } });
     const changedManifest = await previewAudit(dispatch);
     assert.ok(!changedManifest.ready && !changedManifest.sthReady && !changedManifest.dmpReady);

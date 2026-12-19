@@ -41,7 +41,8 @@ function WindowTime({ start, end }: { start?: string | null; end?: string | null
       {start.slice(0, 10)}
       <div className="text-xs">
         {start.slice(11, 16)}
-        {end && " – " + (end.slice(0, 10) === start.slice(0, 10) ? "" : end.slice(0, 10) + " ") + end.slice(11, 16)}
+        {end &&
+          " – " + (end.slice(0, 10) === start.slice(0, 10) ? "" : end.slice(0, 10) + " ") + end.slice(11, 16)}
       </div>
     </>
   );
@@ -79,9 +80,15 @@ function Report({ report }: { report: SthReport }) {
         A different window can indicate a follow-up. A completed work order does not confirm delivery of every
         component.
       </p>
+      {run.marsCount && run.marsAt && (
+        <p className="text-success font-semibold">
+          MARS · {run.marsCount} requests synced at {stamp(run.marsAt)} CT
+        </p>
+      )}
       {!!run.reused && (
         <p className="text-sm">
-          {run.reused} completed work orders used saved details. Choose Look up customer order to check one again.
+          {run.reused} completed work orders used saved details. Choose Look up customer order to check one
+          again.
         </p>
       )}
       {!run.order && !!run.followUps && (
@@ -165,7 +172,8 @@ function Report({ report }: { report: SthReport }) {
                         {r.deliveryStartDateTime &&
                           (r.deliveryStartDateTime.slice(0, 10) !== r.scheduledDeliveryDate ||
                             (d.deliveryStartDateTime &&
-                              d.deliveryStartDateTime.slice(0, 10) !== r.deliveryStartDateTime.slice(0, 10))) && (
+                              d.deliveryStartDateTime.slice(0, 10) !==
+                                r.deliveryStartDateTime.slice(0, 10))) && (
                             <div className="badge badge-warning badge-sm">Review dates</div>
                           )}
                       </td>
@@ -185,7 +193,8 @@ function Report({ report }: { report: SthReport }) {
                         {d.items.length
                           ? d.items.map((i, n) => (
                               <div className="whitespace-nowrap" key={n}>
-                                {i.skuNumber || i.internetSkuNumber || i.modelNumber || "Unknown"} × {i.quantity}
+                                {i.skuNumber || i.internetSkuNumber || i.modelNumber || "Unknown"} ×{" "}
+                                {i.quantity}
                                 {i.comboLineType && <span className="ml-1 text-xs">{i.comboLineType}</span>}
                               </div>
                             ))
@@ -310,7 +319,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm opacity-75">DMP Manager · Shakopee 5288</p>
-          <h1 className="text-2xl font-semibold">Ship to Home sync</h1>
+          <h1 className="text-2xl font-semibold">Sync STH/MARS</h1>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           {tabs.length > 1 ? (
@@ -366,11 +375,13 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
           {active ? (
             <>
               <h2 className="text-xl font-semibold">
-                {active.phase === "dates"
-                  ? "Read schedules"
-                  : active.phase === "orders"
-                    ? "Look up customer orders"
-                    : "Check work orders"}{" "}
+                {active.phase === "mars"
+                  ? "Download MARS returns"
+                  : active.phase === "dates"
+                    ? "Read schedules"
+                    : active.phase === "orders"
+                      ? "Look up customer orders"
+                      : "Check work orders"}{" "}
                 · {active.order || active.dispatch}
               </h2>
               {launch && launch.dispatch !== active.dispatch && (
@@ -386,11 +397,13 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                 value={active.completed}
               />
               <p className="text-sm">
-                {active.phase === "orders"
-                  ? (active.checkedOrders ?? 0) + " of " + active.followUps + " orders checked"
-                  : active.phase === "dates"
-                    ? "The total grows as schedules load."
-                    : "Up to " + active.pacing.limit + " parallel checks"}{" "}
+                {active.phase === "mars"
+                  ? "STH checks saved. Reading Shakopee return requests…"
+                  : active.phase === "orders"
+                    ? (active.checkedOrders ?? 0) + " of " + active.followUps + " orders checked"
+                    : active.phase === "dates"
+                      ? "The total grows as schedules load."
+                      : "Up to " + active.pacing.limit + " parallel checks"}{" "}
                 {active.pacing.perMinute ? active.pacing.perMinute + " checks/min" : ""}
               </p>
               {active.error && <p className="alert alert-warning">{active.error}</p>}
@@ -446,8 +459,8 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                       setMode(e.target.value as SthPlan["mode"]);
                     }}
                   >
-                    <option value="morning">Morning sync</option>
-                    <option value="date">Sync one date</option>
+                    <option value="morning">Morning · STH/MARS</option>
+                    <option value="date">One date · STH/MARS</option>
                     <option value="order">Look up customer order</option>
                   </select>
                 </label>
@@ -499,12 +512,14 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                       </>
                     ) : (
                       <>
-                        Read the Shakopee schedule and item details. Compare {plan.targetCount} work orders from{" "}
+                        Read the Shakopee schedule and item details. Compare {plan.targetCount} work orders
+                        from{" "}
                         {plan.mode === "morning"
                           ? "manifests, physical inventory, open ASNs and recent WMS arrivals"
                           : "the selected manifest"}
-                        . Reuse completed deliveries unless warehouse activity or delivery changes call for another
-                        check. Look up remaining missing orders individually.
+                        . Reuse completed deliveries unless warehouse activity or delivery changes call for
+                        another check. Look up remaining missing orders individually. Then refresh all
+                        Shakopee MARS requests, including returns from other dates.
                       </>
                     )}{" "}
                     Keep both windows open. You can pause and resume.
@@ -514,7 +529,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                     disabled={busy || !connectionId}
                     onClick={() => handle(() => run("start"))}
                   >
-                    {plan.order ? "Look up order" : "Start STH sync"}
+                    {plan.order ? "Look up order" : "Sync STH/MARS"}
                   </button>
                 </>
               ) : (
@@ -527,14 +542,14 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                 </button>
               )}
               <p className="text-sm opacity-75">
-                Read-only in Home Depot. STH reports are saved separately in TemcoTools. Inventory Audit still
-                requires the appliance Morning sync.
+                Home Depot is read-only. For Inventory Audit, run both the STH/MARS and appliance morning
+                syncs.
               </p>
             </>
           )}
         </section>
         <aside className={card}>
-          <h2 className="font-semibold">Recent STH runs</h2>
+          <h2 className="font-semibold">Recent runs</h2>
           {!runs.length && <p className="text-sm">No saved runs yet.</p>}
           {runs.map((r) => (
             <button
@@ -548,6 +563,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
               </span>
               <span className="text-xs font-normal">
                 {stamp(r.started)} CT · {r.orders} work orders
+                {r.marsCount ? " · " + r.marsCount + " returns" : ""}
               </span>
             </button>
           ))}

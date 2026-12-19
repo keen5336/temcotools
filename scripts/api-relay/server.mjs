@@ -7,6 +7,9 @@ import { inventoryRead, inventoryPair, LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_
 // Independent of app configuration and any programs restored in the dev snapshot.
 function copyLookup(connection, request) {
   if (connection.relayId === "wms") return Boolean(inventoryRead(request));
+  if (connection.relayId === "dmp-sth" && request.method === "GET" && request.responseType === "base64" &&
+      !Object.keys(request.headers).length && request.maxResponseBytes === 4 * 1024 * 1024 &&
+      request.path === "/api/mars/ApplianceReturnRequests/v1/returnRequests/download?deliveryAgentNbr=5288") return true;
   if (request.method !== "GET" || request.responseType || Object.keys(request.headers).length) return false;
   if (connection.relayId === "dmp-sth") {
     if (request.path === "/api/dmp/user/v2") return true;

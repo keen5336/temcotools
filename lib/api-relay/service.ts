@@ -94,7 +94,8 @@ export async function requireSthConnection(owner: RelayOwner, connectionId: stri
   const { definition, connection } = await boundRelay(owner, connectionId);
   const configured = Object.entries(sthOperations).every(([name, spec]) => {
     const op = definition.operations[name];
-    return op?.path === spec.path && (op.method || "GET") === "GET";
+    return op?.path === spec.path && (op.method || "GET") === "GET" &&
+      (name !== "mars_returns" || op.responseType === "base64");
   });
   if (definition.id !== "dmp-sth" || connection.origin !== sthOrigin || !connection.ready || connection.sleeping ||
       definition.identityPath !== "/api/dmp/user/v2" || definition.subjectPath !== "ldapId" || !configured)

@@ -5,8 +5,13 @@ import { prisma } from "@/lib/db/warehouse";
 type WorksheetValue = ExcelJS.CellValue | null | undefined;
 export type WorkbookInputBuffer = Parameters<ExcelJS.Workbook["xlsx"]["load"]>[0];
 
-const COLUMN_ALIASES: Record<string, keyof MarsImportedFields> = {
+const COLUMN_ALIASES: Record<string, keyof ParsedMarsRow> = {
   requestnumber: "requestNumber",
+  h: "orderNumber",
+  ms: "msNumber",
+  msn: "msNumber",
+  reasoncode: "reasonCode",
+  deliveryagent: "deliveryAgent",
   order: "orderNumber",
   ordernumber: "orderNumber",
   vendor: "vendor",
@@ -65,6 +70,9 @@ export interface MarsImportedFields {
 }
 
 interface ParsedMarsRow extends MarsImportedFields {
+  msNumber: string | null;
+  reasonCode: string | null;
+  deliveryAgent: string | null;
   rowNumber: number;
 }
 
@@ -123,9 +131,16 @@ export async function importMarsWorkbook({
   uploadedByUserId,
 }: ImportWorkbookOptions): Promise<MarsImportSummary> {
   const parsed = await parseMarsWorkbook(fileBuffer);
-  const importedAt = new Date();
+  return prisma.$transaction(tx => saveMarsImport(tx, parsed, filename, uploadedByUserId, true), { timeout: 60000 });
+}
 
-  return prisma.$transaction(async (tx: MarsImportTransaction): Promise<MarsImportSummary> => {
+// A rolling export can omit older returns. Only a manual replacement may archive missing units.
+export async function saveMarsImport(
+  tx: MarsImportTransaction, parsed: ParsedWorksheet, filename: string,
+  uploadedByUserId: string | null | undefined, replace = false,
+): Promise<MarsImportSummary> {
+    const importedAt = new Date();
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(8110120)`;
     const batch = await tx.marsImportBatch.create({
       data: {
         filename,
@@ -231,7 +246,7 @@ export async function importMarsWorkbook({
       });
     }
 
-    const unitsMissingFromLatestImport = await tx.marsUnit.findMany({
+    const unitsMissingFromLatestImport = !replace ? [] : await tx.marsUnit.findMany({
       where: {
         presentInLatestImport: true,
         requestNumber: {
@@ -293,7 +308,6 @@ export async function importMarsWorkbook({
       skippedCount: parsed.skippedCount,
       warnings: parsed.warnings,
     };
-  });
 }
 
 export async function parseMarsWorkbook(fileBuffer: WorkbookInputBuffer): Promise<ParsedWorksheet> {
@@ -321,7 +335,7 @@ export async function parseMarsWorkbook(fileBuffer: WorkbookInputBuffer): Promis
   let rowCount = 0;
   let skippedCount = 0;
 
-  for (let rowNumber = 2; rowNumber <= worksheet.actualRowCount; rowNumber += 1) {
+  for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
     rowCount += 1;
 
@@ -348,8 +362,8 @@ export async function parseMarsWorkbook(fileBuffer: WorkbookInputBuffer): Promis
   };
 }
 
-function buildHeaderMap(row: ExcelJS.Row): Partial<Record<keyof MarsImportedFields, number>> {
-  const headerMap: Partial<Record<keyof MarsImportedFields, number>> = {};
+function buildHeaderMap(row: ExcelJS.Row): Partial<Record<keyof ParsedMarsRow, number>> {
+  const headerMap: Partial<Record<keyof ParsedMarsRow, number>> = {};
 
   row.eachCell({ includeEmpty: true }, (cell: ExcelJS.Cell, columnNumber: number) => {
     const normalized = normalizeHeaderKey(cell.value);
@@ -365,10 +379,13 @@ function buildHeaderMap(row: ExcelJS.Row): Partial<Record<keyof MarsImportedFiel
 function normalizeWorksheetRow(
   row: ExcelJS.Row,
   rowNumber: number,
-  headerMap: Partial<Record<keyof MarsImportedFields, number>>
+  headerMap: Partial<Record<keyof ParsedMarsRow, number>>
 ): ParsedMarsRow | { requestNumber: null } {
   return {
     rowNumber,
+    msNumber: normalizeOptionalString(getCellValue(row, headerMap.msNumber)),
+    reasonCode: normalizeOptionalString(getCellValue(row, headerMap.reasonCode)),
+    deliveryAgent: normalizeOptionalString(getCellValue(row, headerMap.deliveryAgent)),
     requestNumber:
       normalizeRequiredString(getCellValue(row, headerMap.requestNumber)) ?? null,
     orderNumber: normalizeOptionalString(getCellValue(row, headerMap.orderNumber)),
@@ -507,6 +524,8 @@ function buildImportEventPayload(
     imported: {
       requestNumber: row.requestNumber,
       orderNumber: row.orderNumber,
+      msNumber: row.msNumber,
+      reasonCode: row.reasonCode,
       vendor: row.vendor,
       serialNumber: row.serialNumber,
       modelNumber: row.modelNumber,

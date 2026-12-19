@@ -1,3 +1,5 @@
+import { readMarsExport, type MarsSnapshot } from "./mars/sync";
+import { saveMarsImport } from "./mars/import";
 import { Prisma, type SthSync } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
@@ -54,7 +56,10 @@ export async function planTargets(plan: SthPlan) {
             {
               asnOnly: false,
               status: { not: "Delivered" },
-              OR: [{ firstSeenAt: { gte: since } }, { receivedDate: { gte: since.toISOString().slice(0, 10) } }],
+              OR: [
+                { firstSeenAt: { gte: since } },
+                { receivedDate: { gte: since.toISOString().slice(0, 10) } },
+              ],
             },
           ],
         },
@@ -67,6 +72,7 @@ export async function planTargets(plan: SthPlan) {
   return { plan: { ...plan, targetCount: sorted.length, digest }, targets: sorted };
 }
 export type SthState = {
+  mars?: MarsSnapshot;
   targets?: SthTarget[];
   orders?: string[];
   rejected?: { order: string; status: number }[];
@@ -136,7 +142,9 @@ async function reuseCompleted(s: SthState) {
   const orders = [
     ...new Set([
       ...targets.map((t) => t.order),
-      ...s.rows.filter((r) => r.deliveryStatus.toUpperCase() === "COMPLETED").map((r) => r.customerOrderNumber),
+      ...s.rows
+        .filter((r) => r.deliveryStatus.toUpperCase() === "COMPLETED")
+        .map((r) => r.customerOrderNumber),
     ]),
   ];
   if (!orders.length) return;
@@ -165,7 +173,11 @@ async function reuseCompleted(s: SthState) {
         isServiceOrAccessory: false,
         OR: [{ dwoNumber: { in: work } }, { msnNumber: { in: work } }],
       },
-      select: { dwoNumber: true, msnNumber: true, snapshot: { select: { createdAt: true, manifestDate: true } } },
+      select: {
+        dwoNumber: true,
+        msnNumber: true,
+        snapshot: { select: { createdAt: true, manifestDate: true } },
+      },
     }),
   ]);
   for (const u of physical) {
@@ -194,7 +206,8 @@ async function reuseCompleted(s: SthState) {
       const prev = saved.get(key);
       if (
         prev &&
-        (m.snapshot.createdAt.toISOString() > prev.from || m.snapshot.manifestDate > prev.row.scheduledDeliveryDate)
+        (m.snapshot.createdAt.toISOString() > prev.from ||
+          m.snapshot.manifestDate > prev.row.scheduledDeliveryDate)
       )
         saved.delete(key);
     }
@@ -244,8 +257,11 @@ function summary(run: SthSync, user: string): SthRun {
     error: s.error,
     orders: s.rows.length,
     reused,
-    completed: s.pages + s.rows.filter((r) => r.detail).length - reused,
+    marsCount: s.mars?.rows.length,
+    marsAt: s.mars?.at,
+    completed: Number(!!s.mars) + s.pages + s.rows.filter((r) => r.detail).length - reused,
     total:
+      Number(!!s.mars || (run.mode !== "order" && !!run.active)) +
       s.pages +
       s.rows.length -
       reused +
@@ -257,7 +273,9 @@ function summary(run: SthSync, user: string): SthRun {
   };
 }
 export async function recentSth(user: string) {
-  return (await prisma.sthSync.findMany({ orderBy: { startedAt: "desc" }, take: 12 })).map((r) => summary(r, user));
+  return (await prisma.sthSync.findMany({ orderBy: { startedAt: "desc" }, take: 12 })).map((r) =>
+    summary(r, user),
+  );
 }
 export async function sthReport(id: string, user: string) {
   const run = await prisma.sthSync.findFirst({ where: { id, phase: "complete" } });
@@ -304,7 +322,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function attempt(
   read: Reader,
   lookup: SthLookup,
-  accept: (data: unknown) => void,
+  accept: (data: unknown) => void | Promise<void>,
   reject?: (status: number) => void,
 ) {
   const start = Date.now();
@@ -314,7 +332,12 @@ async function attempt(
   const busy = "STH is busy or timed out. Wait and resume.";
   try {
     const r = await read(lookup);
-    if (r.status === 408 || r.status === 429 || (r.status && r.status >= 500) || /timed? ?out/i.test(r.error ?? ""))
+    if (
+      r.status === 408 ||
+      r.status === 429 ||
+      (r.status && r.status >= 500) ||
+      /timed? ?out/i.test(r.error ?? "")
+    )
       return result("busy", busy, r.retryAfter);
     if (reject && r.status && [400, 404, 422].includes(r.status)) {
       reject(r.status);
@@ -323,7 +346,7 @@ async function attempt(
     if (!r.ok || r.status !== 200 || !r.body)
       return result("error", "Check your STH sign-in and resume." + (r.status ? " HTTP " + r.status : ""));
     try {
-      accept(JSON.parse(r.body));
+      await accept(lookup.name === "mars_returns" ? r.body : JSON.parse(r.body));
       return result("ok");
     } catch (e) {
       return result(
@@ -378,8 +401,57 @@ export async function stepSth(id: string, user: string, cancel: boolean, admin: 
     data: { revision: { increment: 1 }, claimedAt: new Date() },
   });
   if (!lease.count) throw new RelayError("Another window is checking STH. Wait for it to finish.", 409);
+  // A separate last step keeps all completed STH reads if the download or import fails.
+  if (run.phase === "mars") {
+    let download: Awaited<ReturnType<typeof readMarsExport>> | undefined;
+    const result = await attempt(read, { name: "mars_returns", input: {} }, async (body) => {
+      download = await readMarsExport(String(body));
+    });
+    const where = { id, active: "5288", revision: run.revision + 1 };
+    const now = Date.now();
+    if (download) {
+      const { parsed, rows, filename } = download;
+      try {
+        await prisma.$transaction(
+          async (tx) => {
+            // Win the lease before writing any returns. The batch and completed run publish together.
+            const claimed = await tx.sthSync.updateMany({
+              where,
+              data: { revision: { increment: 1 }, claimedAt: null, active: null, phase: "complete" },
+            });
+            if (!claimed.count) return;
+            const batch = await saveMarsImport(tx, parsed, filename, user);
+            const mars = { at: new Date(now).toISOString(), batchId: batch.batchId, rows };
+            await tx.sthSync.update({
+              where: { id },
+              data: {
+                state: { ...s, mars, error: "" },
+                finishedAt: new Date(),
+              },
+            });
+          },
+          { timeout: 60000 },
+        );
+        return summary(await prisma.sthSync.findUniqueOrThrow({ where: { id } }), user);
+      } catch {
+        s.error = "MARS could not be saved. Resume to retry the download.";
+      }
+    } else {
+      s.pace = tune(pace, [result.timing], started, now, true);
+      s.error =
+        result.timing.outcome === "busy" && s.pace.failures <= 2 && s.pace.retryAt - now <= 60000
+          ? ""
+          : "MARS · " + result.error;
+    }
+    await prisma.sthSync.updateMany({
+      where,
+      data: { state: s, claimedAt: null, revision: { increment: 1 } },
+    });
+    return summary(await prisma.sthSync.findUniqueOrThrow({ where: { id } }), user);
+  }
   const dates = s.dayIndex < s.dates.length;
-  const tasks: { lookup: SthLookup; accept: (data: unknown) => void; reject?: (status: number) => void }[] = [];
+  const tasks: { lookup: SthLookup; accept: (data: unknown) => void; reject?: (status: number) => void }[] =
+    [];
   const order = s.orders?.[s.orderIndex ?? 0];
   const listing = dates || !!order;
   if (listing) {
@@ -399,7 +471,9 @@ export async function stepSth(id: string, user: string, cancel: boolean, admin: 
             }
           : undefined,
       accept(data) {
-        const batch = order ? readOrderPage(data, order, page, s.expected) : readPage(data, date, page, s.expected);
+        const batch = order
+          ? readOrderPage(data, order, page, s.expected)
+          : readPage(data, date, page, s.expected);
         // A customer can have several work orders. Only import expected ones during an automatic follow-up.
         const wanted =
           order && run.mode !== "order"
@@ -493,8 +567,17 @@ export async function stepSth(id: string, user: string, cancel: boolean, admin: 
     hard?.error ||
     (paceNext.failures > 2 || paceNext.retryAt - now > 60000 ? settled.find((r) => r.error)?.error : "") ||
     "";
-  const complete = s.dayIndex === s.dates.length && !moreOrders && s.rows.every((r) => r.detail);
-  const phase = complete ? "complete" : s.dayIndex < s.dates.length ? "dates" : moreOrders ? "orders" : "details";
+  const sthDone = s.dayIndex === s.dates.length && !moreOrders && s.rows.every((r) => r.detail);
+  const complete = sthDone && run.mode === "order";
+  const phase = complete
+    ? "complete"
+    : sthDone
+      ? "mars"
+      : s.dayIndex < s.dates.length
+        ? "dates"
+        : moreOrders
+          ? "orders"
+          : "details";
   await prisma.sthSync.updateMany({
     where: { id, active: "5288", revision: run.revision + 1 },
     data: {

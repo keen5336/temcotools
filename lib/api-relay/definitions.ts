@@ -22,7 +22,7 @@ export async function listRelayDefinitions(db: Pick<Prisma.TransactionClient, "a
     identityPath: "/identity/me", subjectPath: "subject",
     operations: deliveryOperations(), program: DEFAULT_RELAY_PROGRAM,
   }, {
-    id: "dmp-sth", name: "Dev · Ship to Home lookups", enabled: true, revision: 1,
+    id: "dmp-sth", name: "Dev · STH/MARS", enabled: true, revision: 2,
     origins: [sthOrigin], pathPrefix: "/", identityPath: "/api/dmp/user/v2", subjectPath: "ldapId",
     operations: sthOperations, program: DEFAULT_RELAY_PROGRAM,
   }];

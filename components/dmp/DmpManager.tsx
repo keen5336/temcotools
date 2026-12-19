@@ -97,7 +97,7 @@ export default function DmpManager({history, today, copy, launch, initialDispatc
     </header>
     {(!launch || !sync) && <div role="group" aria-label="DMP workflow" className="join">
       <button className={"join-item btn "+(sync?"btn-primary":"")} disabled={!!busy} aria-pressed={sync} onClick={()=>setSync(true)}>Delivery sync</button>
-      {showSth && !launch && <a className="join-item btn" href="/tools/dmp/sth">Ship to Home</a>}
+      {showSth && !launch && <a className="join-item btn" href="/tools/dmp/sth">Sync STH/MARS</a>}
       <button className={"join-item btn "+(!sync?"btn-primary":"")} aria-pressed={!sync} onClick={()=>setSync(false)}>Individual lookup</button>
     </div>}
     {sync ? <DmpSyncPanel initialDispatch={initialDispatch} launch={launch} today={today} bookmark={bookmark} connectionId={connected?.id} prepare={lookup=>{setSync(false); prepare(lookup);}}/> :

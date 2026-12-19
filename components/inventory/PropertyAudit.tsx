@@ -142,14 +142,14 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
         : plan?.dmpMessage || "Choose the dispatch date and check Morning sync status.",
     },
     {
-      title: "Sync Ship to Home DMP",
+      title: "Sync STH/MARS",
       ok: plan?.sthReady,
       url: "/tools/dmp/sth?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.sthReady
         ? "Completed " +
-          time(s?.sthAt) +
+          time(s?.sthAt) + " · " + s?.marsCount + " MARS requests" +
           (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
-        : plan?.sthMessage || "Check Ship to Home Morning sync for this date.",
+        : plan?.sthMessage || "Check the STH/MARS morning sync for this date.",
     },
   ];
   return (
@@ -535,7 +535,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             <p className="text-sm opacity-75">
               WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · Appliance DMP{" "}
               {time(sources.dmpAt)}
-              {sources.sthAt && <> · STH {time(sources.sthAt)}</>} CT. Lanes follow saved staging rules. STH
+              {sources.sthAt && <> · STH {time(sources.sthAt)}</>}{sources.marsAt && <> · MARS {time(sources.marsAt)}</>} CT. Lanes follow saved staging rules. STH
               matches use the work order and item.
             </p>
             {!!sources.unmatchedLines && (

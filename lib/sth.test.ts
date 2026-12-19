@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import JSZip from "jszip";
+import ExcelJS from "exceljs";
 import test from "node:test";
 import { readOrderPage, sthTarget, readPage, readDetail, sthPlan, sthOperations } from "./sth";
 import { dmpLaunch, sthOrigin } from "./dmp-relay";
@@ -48,12 +50,18 @@ function detail(r: ReturnType<typeof order>) {
   };
 }
 test("STH launches are origin-bound, with distinct warehouse days and read-only Shakopee requests", () => {
-  const params = { origin: sthOrigin, nonce: randomUUID(), connectionId: randomUUID(), action: "date", date: day };
+  const params = {
+    origin: sthOrigin,
+    nonce: randomUUID(),
+    connectionId: randomUUID(),
+    action: "date",
+    date: day,
+  };
   assert.ok(dmpLaunch(params, sthOrigin));
   assert.equal(dmpLaunch(params), null);
   assert.equal(dmpLaunch({ ...params, origin: "https://dmp.extapps.homedepot.com" }, sthOrigin), null);
-  assert.deepEqual(sthPlan(day, "morning", previous).dates, [day, previous, "2026-12-17","2026-12-21"]);
-  assert.deepEqual(sthPlan(day, "morning", day).dates, [day, previous,"2026-12-21","2026-12-22"]);
+  assert.deepEqual(sthPlan(day, "morning", previous).dates, [day, previous, "2026-12-17", "2026-12-21"]);
+  assert.deepEqual(sthPlan(day, "morning", day).dates, [day, previous, "2026-12-21", "2026-12-22"]);
   assert.deepEqual(sthPlan(day, "date", previous).dates, [day]);
   assert.throws(() => sthPlan("2026-02-30", "date", day));
   const request = buildRelayRequest(sthOperations, "sth_by_date", { date: day, page: 2 });
@@ -112,7 +120,13 @@ function orderPage(rows: ReturnType<typeof order>[], index = 0, total = rows.len
   };
 }
 test("customer search uses the exact unscoped GET and keeps only Shakopee results", () => {
-  const launch = { origin: sthOrigin, nonce: randomUUID(), connectionId: randomUUID(), action: "order", date: day };
+  const launch = {
+    origin: sthOrigin,
+    nonce: randomUUID(),
+    connectionId: randomUUID(),
+    action: "order",
+    date: day,
+  };
   assert.equal(dmpLaunch(launch, sthOrigin)?.mode, "order");
   assert.equal(dmpLaunch({ ...launch, origin: "https://dmp.extapps.homedepot.com" }), null);
   const plan = sthPlan(null, "order", day, " wn123 ");
@@ -144,6 +158,50 @@ test("customer search uses the exact unscoped GET and keeps only Shakopee result
   assert.equal(readOrderPage(orderPage([order(3)], 1, 101), "WN123", 2, 101).rows.length, 1);
   assert.throws(() => readOrderPage(orderPage([order(3)], 1, 101), "WN123", 2, 102));
 });
+async function returnsZip(agent = "5288") {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("Return Requests");
+  sheet.addRow([
+    "H# ",
+    "MS# ",
+    "Delivery Agent ",
+    "Request Number ",
+    "Model # ",
+    "Serial # ",
+    "Date Requested ",
+    "Return Status ",
+    "Reason Code ",
+  ]);
+  sheet.addRow(["ORD", "MS1", agent, "123", "MOD", "00123456", "2026-12-18", "NOT SHIPPED", "CANCELLATION"]);
+  return new JSZip().file("returns.xlsx", await book.xlsx.writeBuffer()).generateAsync({ type: "base64" });
+}
+test("MARS reads the Shakopee workbook, preserves identifiers and rejects incomplete or foreign downloads", async () => {
+  const { readMarsExport } = await import("./mars/sync");
+  const req = buildRelayRequest(sthOperations, "mars_returns", {});
+  assert.equal(
+    req.path,
+    "/api/mars/ApplianceReturnRequests/v1/returnRequests/download?deliveryAgentNbr=5288",
+  );
+  assert.equal(req.responseType, "base64");
+  assert.equal(req.method, "GET");
+  const { rows } = await readMarsExport(await returnsZip());
+  assert.deepEqual(rows, [
+    {
+      orderNumber: "ORD",
+      msNumber: "MS1",
+      requestNumber: "123",
+      modelNumber: "MOD",
+      serialNumber: "00123456",
+      returnStatus: "NOT SHIPPED",
+      requested: "2026-12-18",
+      reasonCode: "CANCELLATION",
+      vendorRaNumber: "",
+    },
+  ]);
+  await assert.rejects(readMarsExport(await returnsZip("5257")), /5288/);
+  await assert.rejects(readMarsExport("html"), /ZIP/);
+  await assert.rejects(readMarsExport(await new JSZip().generateAsync({ type: "base64" })), /ZIP/);
+});
 const url = process.env.DMP_TEST_DATABASE_URL;
 test(
   "only complete STH runs publish, failed details resume, cancellation supersedes a late response",
@@ -153,8 +211,18 @@ test(
     assert.match(url!, /^postgresql:\/\/\w+@127\.0\.0\.1:55477\/dmp_qa$/);
     assert.ok(!process.env.TEMCO_DEV_MODE);
     const { prisma } = await import("./db/warehouse");
-    const { startSth, stepSth, sthReport, recentSth } = await import("./sth-sync");
+    const { startSth, stepSth: advanceOne, sthReport, recentSth } = await import("./sth-sync");
     const user = randomUUID();
+    const body = await returnsZip();
+    const download = async (lookup: Parameters<Parameters<typeof advanceOne>[4]>[0]) => {
+      assert.deepEqual(lookup, { name: "mars_returns", input: {} });
+      return { ok: true, status: 200, body };
+    };
+    const stepSth = async (...args: Parameters<typeof advanceOne>) => {
+      const r = await advanceOne(...args);
+      return r.phase === "mars" ? advanceOne(r.id, user, false, false, download) : r;
+    };
+    await prisma.user.create({ data: { id: user, username: user, displayName: "Test", pinHash: "unused" } });
     const begin = () => startSth(sthPlan(day, "date", day), user);
     const ok = (data: unknown) => ({ ok: true, status: 200, body: JSON.stringify(data) });
     const empty = async () => ok(page([]));
@@ -171,13 +239,34 @@ test(
       assert.ok(paused.error);
       assert.equal(paused.completed, 2);
       await assert.rejects(() => sthReport(id, user));
-      const done = await step(async (lookup) => {
+      const waiting = await advanceOne(id, user, false, false, async (lookup) => {
         assert.equal(lookup.name, "sth_delivery_details");
         assert.deepEqual(lookup.input, detail(b).deliveryIdentifiers);
         return ok(detail(b));
       });
+      assert.equal(waiting.phase, "mars");
+      assert.equal(waiting.completed, 3);
+      const invalid = await advanceOne(id, user, false, false, async () => ok({}));
+      assert.match(invalid.error, /MARS/);
+      assert.equal(invalid.phase, "mars");
+      await assert.rejects(sthReport(id, user));
+      assert.equal(await prisma.marsImportBatch.count({ where: { uploadedByUserId: user } }), 0);
+      const done = await advanceOne(id, user, false, false, download);
       assert.equal(done.phase, "complete");
-      assert.equal(done.completed, 3);
+      assert.equal(done.completed, 4);
+      assert.equal(done.marsCount, 1);
+      assert.equal(
+        (await prisma.marsUnit.findUniqueOrThrow({ where: { requestNumber: "123" } })).orderNumber,
+        "ORD",
+      );
+      const canceled = await begin();
+      await advanceOne(canceled.id, user, false, false, empty);
+      const lateMars = await advanceOne(canceled.id, user, false, false, async (lookup) => {
+        await advanceOne(canceled.id, user, true, false, empty);
+        return download(lookup);
+      });
+      assert.equal(lateMars.phase, "cancelled");
+      assert.equal(await prisma.marsImportBatch.count({ where: { uploadedByUserId: user } }), 1);
       assert.equal((await sthReport(id, user)).rows.length, 2);
       const run = await begin();
       const late = await stepSth(run.id, user, false, false, async () => {
@@ -188,7 +277,10 @@ test(
       assert.equal(late.phase, "cancelled");
       await assert.rejects(() => sthReport(run.id, user));
       const next = await begin();
-      const busy = await stepSth(next.id, user, false, false, async () => ({ status: 429, retryAfter: 3000 }));
+      const busy = await stepSth(next.id, user, false, false, async () => ({
+        status: 429,
+        retryAfter: 3000,
+      }));
       assert.ok(busy.pacing.retryMs > 0);
       assert.equal(busy.completed, 0);
       await stepSth(next.id, user, true, false, empty);
@@ -205,7 +297,11 @@ test(
         };
       const target = (r: ReturnType<typeof order>) => sthTarget(r.customerOrderNumber, r.workOrder)!;
       const missing = target(order(33333333));
-      const follow = await startSth(sthPlan(day, "date", day), user, [target(known), target(delayed), missing]);
+      const follow = await startSth(sthPlan(day, "date", day), user, [
+        target(known),
+        target(delayed),
+        missing,
+      ]);
       const advance = (read: Parameters<typeof stepSth>[4]) => stepSth(follow.id, user, false, false, read);
       const afterDate = await advance(async () => ok(page([known])));
       assert.equal(afterDate.followUps, 1);
@@ -247,7 +343,10 @@ test(
       );
       await stepSth(manual.id, user, true, false, empty);
       const none = await startSth(sthPlan(day, "order", day, "WN123"), user);
-      assert.equal((await stepSth(none.id, user, false, false, async () => ok(orderPage([])))).phase, "complete");
+      assert.equal(
+        (await stepSth(none.id, user, false, false, async () => ok(orderPage([])))).phase,
+        "complete",
+      );
       const rejected = await startSth(sthPlan(day, "order", day, "WN123"), user);
       await stepSth(rejected.id, user, false, false, async () => ({ status: 400 }));
       assert.deepEqual((await sthReport(rejected.id, user)).rejected, [{ order: "WN123", status: 400 }]);
@@ -260,8 +359,8 @@ test(
       const runAgain = async () => stepSth((await begin()).id, user, false, false, dates);
       const cached = await runAgain();
       assert.equal(cached.reused, 1);
-      assert.equal(cached.completed, 1);
-      assert.equal(cached.total, 1);
+      assert.equal(cached.completed, 2);
+      assert.equal(cached.total, 2);
       assert.equal(cached.phase, "complete");
       const saved = (await sthReport(cached.id, user)).rows[0];
       assert.equal(saved.detailFrom, first.started);
@@ -344,6 +443,10 @@ test(
       await prisma.wmsInventoryItem.deleteMany({ where: { lpn: user } });
       await prisma.propertyUnit.deleteMany({ where: { lastAuditId: user } });
       await prisma.sthSync.deleteMany({ where: { userId: user } });
+      await prisma.marsEvent.deleteMany({ where: { userId: user } });
+      await prisma.marsUnit.deleteMany({ where: { requestNumber: "123" } });
+      await prisma.marsImportBatch.deleteMany({ where: { uploadedByUserId: user } });
+      await prisma.user.delete({ where: { id: user } });
       await prisma.$disconnect();
     }
   },
