@@ -4,25 +4,25 @@ import { RelayError } from "@/lib/api-relay/model";
 import { requestSthLookup, requireSthConnection } from "@/lib/api-relay/service";
 import { warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import { sthPlan } from "@/lib/sth";
-import { recentSth, sthReport, startSth, stepSth } from "@/lib/sth-sync";
+import { planTargets, recentSth, sthReport, startSth, stepSth } from "@/lib/sth-sync";
 export const runtime = "nodejs";
 export const maxDuration = 320;
 export async function POST(req: NextRequest) {
   try {
     const { user, session } = await relayUser(req);
     if (process.env.TEMCO_DEV_MODE) throw new RelayError("Ship to Home is available in production only.", 403);
-    const { action, id, mode, dispatch, dates, connectionId } = await relayBody(req);
+    const { action, id, mode, dispatch, dates, order, digest, connectionId } = await relayBody(req);
     const admin = user.role === "admin";
     if (action === "status") return relayReply({ runs: await recentSth(user.id), admin });
     if (action === "preview" || action === "start") {
-      const plan = sthPlan(dispatch, mode, warehouseCalendarDay());
+      const { plan, targets } = await planTargets(sthPlan(dispatch, mode, warehouseCalendarDay(), order));
       if (action === "preview") return relayReply(plan);
-      if (JSON.stringify(plan.dates) !== JSON.stringify(dates))
-        throw new RelayError("Dates changed. Preview again.", 409);
+      if (plan.digest !== digest || JSON.stringify(plan.dates) !== JSON.stringify(dates))
+        throw new RelayError("Dates or STH orders changed. Preview again.", 409);
       if (!session.apiRelaySessionId || typeof connectionId !== "string" || !connectionId)
         throw new RelayError("Connect a Ship to Home tab first.", 409);
       await requireSthConnection({ userId: user.id, sessionId: session.apiRelaySessionId }, connectionId);
-      return relayReply(await startSth(plan, user.id));
+      return relayReply(await startSth(plan, user.id, targets));
     }
     if (typeof id !== "string") throw new RelayError("Select a saved STH sync.");
     if (action === "report") return relayReply(await sthReport(id, user.id));

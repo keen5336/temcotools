@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
-import { sthOrigin, dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
+import { sthOrigin, dmpProgress, type SthLaunch } from "@/lib/dmp-relay";
 import type { RelayStatus } from "@/lib/api-relay/types";
 import type { SthRun, SthReport, SthPlan } from "@/lib/sth";
 
@@ -23,7 +23,7 @@ async function request<T>(action: string, fields: object = {}): Promise<T> {
   if (!res.ok) throw Error(data.error || "Refresh to check saved progress.");
   return data;
 }
-function notify(launch: DmpLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SthRun) {
+function notify(launch: SthLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SthRun) {
   if (launch && window.opener && !window.opener.closed)
     window.opener.postMessage(dmpProgress(launch, state, run), launch.openerOrigin);
 }
@@ -32,6 +32,18 @@ function statusLabel(r: SthReport["rows"][number]) {
     [r.detail?.status, r.deliveryStatus]
       .map((x) => x?.trim().toUpperCase())
       .find((x) => x && x !== "NA" && x !== "N/A") || "Unreported"
+  );
+}
+function WindowTime({ start, end }: { start?: string | null; end?: string | null }) {
+  if (!start) return <>—</>;
+  return (
+    <>
+      {start.slice(0, 10)}
+      <div className="text-xs">
+        {start.slice(11, 16)}
+        {end && " – " + (end.slice(0, 10) === start.slice(0, 10) ? "" : end.slice(0, 10) + " ") + end.slice(11, 16)}
+      </div>
+    </>
   );
 }
 function Report({ report }: { report: SthReport }) {
@@ -44,6 +56,9 @@ function Report({ report }: { report: SthReport }) {
       r.customerOrderNumber,
       r.scheduledDeliveryDate,
       r.promisedDeliveryDate,
+      r.deliveryStartDateTime,
+      r.detail?.deliveryStartDateTime,
+      r.byOrder ? "Order lookup" : "Schedule",
       r.deliveryStatus,
       statusLabel(r),
       r.detail?.promiseDate,
@@ -55,15 +70,48 @@ function Report({ report }: { report: SthReport }) {
   );
   return (
     <section className={card}>
-      <h2 className="font-semibold text-xl">Ship to Home · {run.dispatch}</h2>
+      <h2 className="font-semibold text-xl">Ship to Home · {run.order || run.dispatch}</h2>
       <p>
         {rows.length} work orders · {new Set(rows.map((r) => r.customerOrderNumber)).size} customer orders ·{" "}
-        {run.dates.join(" · ")}
+        {run.order ? "Shakopee" : run.dates.join(" · ")}
       </p>
       <p className="text-sm">
-        Scheduled dates come from Shakopee’s delivery list. A promise date can differ. Unreported status does not
-        imply cancellation.
+        A different window can indicate a follow-up. A completed work order does not confirm delivery of every
+        component.
       </p>
+      {!run.order && !!run.followUps && (
+        <p>
+          {run.followUps} customer orders checked outside the date search · {rows.filter((r) => r.byOrder).length}{" "}
+          additional reservations
+        </p>
+      )}
+      {!!report.rejected?.length && (
+        <div className="alert alert-warning">
+          <div>
+            STH rejected these lookups. Delivery status remains unknown.
+            {report.rejected.map((r) => (
+              <div key={r.order}>
+                {r.order} · HTTP {r.status}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {run.order && !report.rejected?.length && !rows.length && (
+        <p className="alert alert-warning">
+          No Shakopee reservation returned for {run.order}. The order’s status is unknown.
+        </p>
+      )}
+      {!!report.unmatched?.length && (
+        <details className="p-3 rounded-lg bg-warning/10">
+          <summary className="cursor-pointer font-semibold">
+            {report.unmatched.length} work orders still unmatched · status unknown
+          </summary>
+          {report.unmatched.map((t) => (
+            <div key={t.work}>{t.work}</div>
+          ))}
+        </details>
+      )}
       {rows.length > 0 && (
         <>
           <input
@@ -79,6 +127,8 @@ function Report({ report }: { report: SthReport }) {
                 <tr>
                   <th>Work order</th>
                   <th>Scheduled</th>
+                  <th>Search window</th>
+                  <th>Detail window</th>
                   <th>Promised</th>
                   <th>Status</th>
                   <th>SKU × qty</th>
@@ -93,8 +143,21 @@ function Report({ report }: { report: SthReport }) {
                       <td className="whitespace-nowrap">
                         <strong>{r.workOrder}</strong>
                         <div className="text-xs">{d.service}</div>
+                        {r.byOrder && <span className="badge badge-info badge-sm">Order lookup</span>}
                       </td>
                       <td className="whitespace-nowrap">{r.scheduledDeliveryDate}</td>
+                      <td className="whitespace-nowrap">
+                        <WindowTime start={r.deliveryStartDateTime} end={r.deliveryEndDateTime} />
+                        {r.deliveryStartDateTime &&
+                          (r.deliveryStartDateTime.slice(0, 10) !== r.scheduledDeliveryDate ||
+                            (d.deliveryStartDateTime &&
+                              d.deliveryStartDateTime.slice(0, 10) !== r.deliveryStartDateTime.slice(0, 10))) && (
+                            <div className="badge badge-warning badge-sm">Review dates</div>
+                          )}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <WindowTime start={d.deliveryStartDateTime} end={d.deliveryEndDateTime} />
+                      </td>
                       <td className="whitespace-nowrap">
                         {r.promisedDeliveryDate || d.promiseDate.slice(0, 10) || "—"}
                       </td>
@@ -109,6 +172,7 @@ function Report({ report }: { report: SthReport }) {
                           ? d.items.map((i, n) => (
                               <div className="whitespace-nowrap" key={n}>
                                 {i.skuNumber || i.internetSkuNumber || i.modelNumber || "Unknown"} × {i.quantity}
+                                {i.comboLineType && <span className="ml-1 text-xs">{i.comboLineType}</span>}
                               </div>
                             ))
                           : "No item lines"}
@@ -124,9 +188,10 @@ function Report({ report }: { report: SthReport }) {
     </section>
   );
 }
-export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch | null; tomorrow: string }) {
+export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch | null; tomorrow: string }) {
   const [dispatch, setDispatch] = useState(launch?.dispatch ?? tomorrow);
   const [mode, setMode] = useState<SthPlan["mode"]>(launch?.mode ?? "morning");
+  const [order, setOrder] = useState("");
   const [runs, setRuns] = useState<SthRun[]>([]);
   const [tabs, setTabs] = useState<RelayStatus["connections"]>([]);
   const [chosen, choose] = useState("");
@@ -141,7 +206,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
   const active = runs.find((r) => !r.finished);
   const connectionId = tabs.length === 1 ? tabs[0].id : tabs.find((t) => t.id === chosen)?.id;
   async function preview() {
-    const p = await request<SthPlan>("preview", { dispatch, mode });
+    const p = await request<SthPlan>("preview", { dispatch, mode, order });
     setPlan(p);
     notify(launch, "preview");
   }
@@ -167,7 +232,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
     setTabs(connected);
     const open = data.runs.find((r) => !r.finished);
     if (launch && open) notify(launch, "paused", open);
-    if (launch && !open) {
+    if (launch && !open && launch.mode !== "order") {
       const p = await request<SthPlan>("preview", { dispatch: launch.dispatch, mode: launch.mode });
       setPlan(p);
       setMode(p.mode);
@@ -287,7 +352,12 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
           {active ? (
             <>
               <h2 className="text-xl font-semibold">
-                {active.phase === "dates" ? "Read schedules" : "Check work orders"} · {active.dispatch}
+                {active.phase === "dates"
+                  ? "Read schedules"
+                  : active.phase === "orders"
+                    ? "Look up customer orders"
+                    : "Check work orders"}{" "}
+                · {active.order || active.dispatch}
               </h2>
               {launch && launch.dispatch !== active.dispatch && (
                 <p className="alert alert-warning">Finish the open sync before starting {launch.dispatch}.</p>
@@ -301,9 +371,11 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
                 value={active.completed}
               />
               <p className="text-sm">
-                {active.phase === "dates"
-                  ? "The total grows as schedules load."
-                  : "Up to " + active.pacing.limit + " parallel checks"}{" "}
+                {active.phase === "orders"
+                  ? (active.checkedOrders ?? 0) + " of " + active.followUps + " orders checked"
+                  : active.phase === "dates"
+                    ? "The total grows as schedules load."
+                    : "Up to " + active.pacing.limit + " parallel checks"}{" "}
                 {active.pacing.perMinute ? active.pacing.perMinute + " checks/min" : ""}
               </p>
               {active.error && <p className="alert alert-warning">{active.error}</p>}
@@ -356,26 +428,45 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
                     value={mode}
                     onChange={(e) => {
                       setPlan(undefined);
-                      setMode(e.target.value === "date" ? "date" : "morning");
+                      setMode(e.target.value as SthPlan["mode"]);
                     }}
                   >
                     <option value="morning">Morning sync</option>
                     <option value="date">Sync one date</option>
+                    <option value="order">Look up customer order</option>
                   </select>
                 </label>
-                <label>
-                  {mode === "morning" ? "Dispatch date" : "Scheduled date"}
-                  <input
-                    className="input block mt-1"
-                    type="date"
-                    value={dispatch}
-                    disabled={busy}
-                    onChange={(e) => {
-                      setPlan(undefined);
-                      setDispatch(e.target.value);
-                    }}
-                  />
-                </label>
+                {mode === "order" ? (
+                  <label>
+                    Customer order number
+                    <input
+                      className="input block mt-1"
+                      value={order}
+                      maxLength={80}
+                      disabled={busy}
+                      autoComplete="off"
+                      placeholder="Order without work order suffix"
+                      onChange={(e) => {
+                        setPlan(undefined);
+                        setOrder(e.target.value);
+                      }}
+                    />
+                  </label>
+                ) : (
+                  <label>
+                    {mode === "morning" ? "Dispatch date" : "Scheduled date"}
+                    <input
+                      className="input block mt-1"
+                      type="date"
+                      value={dispatch}
+                      disabled={busy}
+                      onChange={(e) => {
+                        setPlan(undefined);
+                        setDispatch(e.target.value);
+                      }}
+                    />
+                  </label>
+                )}
               </div>
               {plan ? (
                 <>
@@ -387,20 +478,36 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
                     ))}
                   </div>
                   <p>
-                    Read every Shakopee schedule page and check each work order for item details. Keep both windows
-                    open. You can pause and resume.
+                    {plan.order ? (
+                      <>
+                        Check all Shakopee work orders for <strong>{plan.order}</strong> across dates.
+                      </>
+                    ) : (
+                      <>
+                        Read the Shakopee schedule and item details. Compare {plan.targetCount} work orders from{" "}
+                        {plan.mode === "morning"
+                          ? "manifests, physical inventory, open ASNs and recent WMS arrivals"
+                          : "the selected manifest"}
+                        . Only missing work orders trigger a customer order search.
+                      </>
+                    )}{" "}
+                    Keep both windows open. You can pause and resume.
                   </p>
                   <button
                     className="btn btn-primary"
                     disabled={busy || !connectionId}
                     onClick={() => handle(() => run("start"))}
                   >
-                    Start STH sync
+                    {plan.order ? "Look up order" : "Start STH sync"}
                   </button>
                 </>
               ) : (
-                <button className="btn btn-primary" disabled={busy || !dispatch} onClick={() => handle(preview)}>
-                  Preview sync
+                <button
+                  className="btn btn-primary"
+                  disabled={busy || (mode === "order" ? !order.trim() : !dispatch)}
+                  onClick={() => handle(preview)}
+                >
+                  {mode === "order" ? "Preview lookup" : "Preview sync"}
                 </button>
               )}
               <p className="text-sm opacity-75">
@@ -421,7 +528,7 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: DmpLaunch |
               onClick={() => handle(() => show(r.id))}
             >
               <span>
-                {r.dispatch} · {r.phase}
+                {r.order || r.dispatch} · {r.phase}
               </span>
               <span className="text-xs font-normal">
                 {stamp(r.started)} CT · {r.orders} work orders

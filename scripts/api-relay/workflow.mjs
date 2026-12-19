@@ -102,7 +102,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   toggle.onclick = () => { if (!dialog.open) dialog.showModal(); };
 
   let active, popup, nonce, watch, syncStage = 1;
-  const entries = dmp ? { morning: "Morning sync", date: "Sync one date" } : planner ? { manifest: "Route Manifest" } : {
+  const entries = dmp ? { morning: "Morning sync", date: "Sync one date", ...(sth ? {order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     checkout: "Check Out Ready Drivers", blockers: "Scan Blockers",
   };
@@ -114,7 +114,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   nav.append(make("div", "tf-foot", "Shakopee, MN · Central time"));
   const syncSteps = ["DMP connection", "Review plan", "Sync deliveries", "Result"];
   const titles = {
-    morning: syncSteps, date: syncSteps,
+    morning: syncSteps, date: syncSteps, order: syncSteps,
     staging: ["Dispatch date", "Manifest", "Review lanes", "WMS result"],
     inventory: ["WMS connection", "Update inventory", "Result"],
     wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
@@ -142,14 +142,15 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     heading.textContent = planner ? "Load Manifest to Temco" : entries[id];
     const staging = id === "staging";
-    dates.hidden = planner || id === "inventory";
-    question.textContent = dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
+    dates.hidden = planner || id === "inventory" || id === "order";
+    question.textContent = id === "order" ? "Find a Shakopee order across dates" : dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
       planner ? "Check the date and selected drivers" :
       staging ? "What date are you setting lanes for?" :
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
     help.textContent = {
-      morning: sth ? "Review Shakopee Ship to Home dates, then sync schedules and individual work orders. Existing appliance syncs stay separate." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
+      order: "Enter the customer order number in TemcoTools to see work orders, delivery windows and item details.",
+      morning: sth ? "Read the Shakopee schedules, then check missing work orders from the manifest, physical inventory and incoming stock by customer order." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
       date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
       staging: "We’ll check for a manifest loaded today in Shakopee. Review the proposed lanes before approving any changes.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
@@ -183,7 +184,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       const connected = Boolean(getConnectionId());
       todayButton.disabled = tomorrowButton.disabled = busy;
       confirm.disabled = !busy && !connected && ui.controls.firstElementChild.disabled;
-      confirm.textContent = busy ? "Return to sync →" : connected ? "Preview sync →" : "Connect DMP";
+      confirm.textContent = busy ? "Return to sync →" : connected ? active === "order" ? "Enter order →" : "Preview sync →" : "Connect DMP";
       note.textContent = busy ? "Keep this tab open. Continue in the TemcoTools window." :
         connected ? "This DMP tab is connected. You’ll confirm the plan before any delivery checks." : ui.status.textContent;
       progress(!connected ? 0 : syncStage);
@@ -269,7 +270,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       };
       if (!Object.hasOwn(states, state)) return;
       syncStage = states[state][0];
-      output.textContent = dispatch + " · " + states[state][1] + (total ? " " + completed + " of " + total + " checks saved." : "");
+      output.textContent = (active === "order" ? "Order lookup" : dispatch) + " · " + states[state][1] + (total ? " " + completed + " of " + total + " checks saved." : "");
       return;
     }
     if (event.data.type === "temco-staging-lanes-applied" && active === "staging" && event.data.date) {

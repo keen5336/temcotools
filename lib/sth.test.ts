@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { readPage, readDetail, sthPlan, sthOperations } from "./sth";
+import { readOrderPage, sthTarget, readPage, readDetail, sthPlan, sthOperations } from "./sth";
 import { dmpLaunch, sthOrigin } from "./dmp-relay";
 import { buildRelayRequest } from "./api-relay/config";
 
@@ -97,6 +97,53 @@ test("STH detail requires all three identifiers and strips unrelated personal da
   assert.equal(result.items[0].quantity, 2);
   assert.doesNotMatch(JSON.stringify({ row, result }), /private/);
 });
+function orderPage(rows: ReturnType<typeof order>[], index = 0, total = rows.length) {
+  return {
+    metadata: {
+      filters: {
+        customerOrderNumber: "WN123",
+        deliveryType: "SHIP_TO_HOME",
+        fulfillmentType: "SHIP_TO_HOME",
+        latestReservationsOnly: "true",
+      },
+      pagination: { page: index, pageSize: 100, totalRecords: total, totalPages: Math.ceil(total / 100) },
+    },
+    deliveries: rows,
+  };
+}
+test("customer search uses the exact unscoped GET and keeps only Shakopee results", () => {
+  const launch = { origin: sthOrigin, nonce: randomUUID(), connectionId: randomUUID(), action: "order", date: day };
+  assert.equal(dmpLaunch(launch, sthOrigin)?.mode, "order");
+  assert.equal(dmpLaunch({ ...launch, origin: "https://dmp.extapps.homedepot.com" }), null);
+  const plan = sthPlan(null, "order", day, " wn123 ");
+  assert.equal(plan.order, "WN123");
+  assert.deepEqual(plan.dates, []);
+  assert.throws(() => sthPlan(null, "order", day, randomUUID()));
+  assert.throws(() => sthPlan(null, "order", day, "WN123-11111111"));
+  assert.equal(sthTarget("WN123", "ALSHABC123"), null);
+  assert.equal(sthTarget("WN123", "WN1234-11111111"), null);
+  assert.deepEqual(sthTarget("H0000-123456", "H0000-123456-00001234"), {
+    order: "H0000-123456",
+    work: "H0000-123456-00001234",
+  });
+  const req = buildRelayRequest(sthOperations, "sth_by_order", { orderNumber: plan.order, page: 1 });
+  assert.equal(req.method, "GET");
+  assert.equal(
+    req.path,
+    "/api/dmp/v3/dmp/deliveryInfo?searchType=customerOrderNumber&searchTerm=WN123&pageNumber=1&pageSize=100&latestReservationsOnly=true&deliveryType=SHIP_TO_HOME",
+  );
+  const other = { ...order(1), deliveryLocation: "5257" };
+  const response = orderPage([other, order(2)]);
+  const rows = readOrderPage(response, "WN123", 1).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].workOrder, "WN123-2");
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  assert.throws(() => readOrderPage(response, "WN124", 1));
+  assert.throws(() => readOrderPage(orderPage([{ ...order(2), customerOrderNumber: "WN456" }]), "WN123", 1));
+  assert.equal(readOrderPage(orderPage(Array(100).fill(other), 0, 101), "WN123", 1).more, true);
+  assert.equal(readOrderPage(orderPage([order(3)], 1, 101), "WN123", 2, 101).rows.length, 1);
+  assert.throws(() => readOrderPage(orderPage([order(3)], 1, 101), "WN123", 2, 102));
+});
 const url = process.env.DMP_TEST_DATABASE_URL;
 test(
   "only complete STH runs publish, failed details resume, cancellation supersedes a late response",
@@ -147,6 +194,63 @@ test(
       await stepSth(next.id, user, true, false, empty);
       assert.equal((await stepSth((await begin()).id, user, false, false, empty)).phase, "complete");
       assert.equal((await recentSth(user)).filter((r) => r.phase === "complete").length, 2);
+      const known = order(11111111),
+        delayed = {
+          ...order(22222222),
+          scheduledDeliveryDate: "2026-11-28",
+          promisedDeliveryDate: "2026-11-27",
+          deliveryStartDateTime: "2026-12-17T08:00:00-06:00",
+          deliveryEndDateTime: "2026-12-17T12:00:00-06:00",
+          deliveryStatus: "COMPLETED",
+        };
+      const target = (r: ReturnType<typeof order>) => sthTarget(r.customerOrderNumber, r.workOrder)!;
+      const missing = target(order(33333333));
+      const follow = await startSth(sthPlan(day, "date", day), user, [target(known), target(delayed), missing]);
+      const advance = (read: Parameters<typeof stepSth>[4]) => stepSth(follow.id, user, false, false, read);
+      const afterDate = await advance(async () => ok(page([known])));
+      assert.equal(afterDate.followUps, 1);
+      assert.equal(afterDate.phase, "orders");
+      assert.equal((await advance(async () => ({ status: 401 }))).checkedOrders, 0);
+      assert.equal(
+        (
+          await advance(async (lookup) => {
+            assert.deepEqual(lookup, { name: "sth_by_order", input: { orderNumber: "WN123", page: 1 } });
+            return ok(orderPage([known, delayed, order(44444444)]));
+          })
+        ).orders,
+        2,
+      );
+      await advance(async () => ok(detail(known)));
+      const d = {
+        ...detail(delayed),
+        deliverySchedule: { deliveryStartDateTime: "2026-11-28T13:00:00" },
+        itemDetails: [
+          { skuNumber: "100", quantity: 1, comboLineType: "Parent" },
+          { skuNumber: "101", quantity: 1, comboLineType: "Component" },
+        ],
+      };
+      const final = await advance(async () => ok(d));
+      assert.equal(final.phase, "complete");
+      assert.equal(final.total, final.completed);
+      const report = await sthReport(follow.id, user);
+      assert.deepEqual(report.unmatched, [missing]);
+      const extra = report.rows[1];
+      assert.equal(extra.scheduledDeliveryDate, "2026-11-28");
+      assert.equal(extra.deliveryStartDateTime, delayed.deliveryStartDateTime);
+      assert.equal(extra.detail?.deliveryStartDateTime, d.deliverySchedule.deliveryStartDateTime);
+      assert.equal(extra.detail?.items[1].comboLineType, "Component");
+      assert.equal(extra.byOrder, true);
+      const manual = await startSth(sthPlan(day, "order", day, "WN123"), user);
+      assert.equal(
+        (await stepSth(manual.id, user, false, false, async () => ok(orderPage([known, delayed])))).orders,
+        2,
+      );
+      await stepSth(manual.id, user, true, false, empty);
+      const none = await startSth(sthPlan(day, "order", day, "WN123"), user);
+      assert.equal((await stepSth(none.id, user, false, false, async () => ok(orderPage([])))).phase, "complete");
+      const rejected = await startSth(sthPlan(day, "order", day, "WN123"), user);
+      await stepSth(rejected.id, user, false, false, async () => ({ status: 400 }));
+      assert.deepEqual((await sthReport(rejected.id, user)).rejected, [{ order: "WN123", status: 400 }]);
     } finally {
       await prisma.sthSync.deleteMany({ where: { userId: user } });
       await prisma.$disconnect();
