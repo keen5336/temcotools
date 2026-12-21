@@ -16,23 +16,23 @@ test("restricted tools follow the current role", () => {
   assert.equal(toolsForRole("admin").some((t) => t.id === "users"), true);
 });
 test("set operations are idempotent and append new favorites without losing others", () => {
-  const set = { action: "set", toolId: "pick-waves", favorite: true } as const;
+  const set = { action: "set", toolId: "parts", favorite: true } as const;
   const first = changeFavorites(["scan-lists"], "user", set);
-  assert.deepEqual(first, ["scan-lists", "pick-waves"]);
+  assert.deepEqual(first, ["scan-lists", "parts"]);
   assert.deepEqual(changeFavorites(first, "user", set), first);
   assert.deepEqual(changeFavorites(first, "user", { ...set, favorite: false }), ["scan-lists"]);
 });
 test("reordering retains a favorite added concurrently in another tab", () => {
-  assert.deepEqual(changeFavorites(["mars", "pick-waves", "scan-lists"], "user", { action: "reorder", order: ["pick-waves", "mars"] }), ["pick-waves", "mars", "scan-lists"]);
+  assert.deepEqual(changeFavorites(["mars", "parts", "scan-lists"], "user", { action: "reorder", order: ["parts", "mars"] }), ["parts", "mars", "scan-lists"]);
 });
 test("hidden role-specific favorites are retained without leaking into navigation", () => {
-  const stored = changeFavorites(["users", "mars", "api-relay-manager", "pick-waves"], "user", { action: "reorder", order: ["pick-waves", "mars"] });
-  assert.deepEqual(stored, ["users", "pick-waves", "api-relay-manager", "mars"]);
-  assert.deepEqual(visibleFavoriteIds(stored, "user"), ["pick-waves", "mars"]);
+  const stored = changeFavorites(["users", "mars", "api-relay-manager", "parts"], "user", { action: "reorder", order: ["parts", "mars"] });
+  assert.deepEqual(stored, ["users", "parts", "api-relay-manager", "mars"]);
+  assert.deepEqual(visibleFavoriteIds(stored, "user"), ["parts", "mars"]);
   assert.deepEqual(visibleFavoriteIds(stored, "admin"), stored);
 });
 test("stale reorder cannot resurrect a tool another tab removed", () => {
-  assert.throws(() => changeFavorites(["mars"], "user", { action: "reorder", order: ["pick-waves", "mars"] }), (e) => e instanceof FavoriteError && e.status === 409);
+  assert.throws(() => changeFavorites(["mars"], "user", { action: "reorder", order: ["parts", "mars"] }), (e) => e instanceof FavoriteError && e.status === 409);
 });
 test("unauthorized or unknown tool IDs cannot be starred or reordered", () => {
   for (const toolId of ["users", "not-a-tool", "__proto__"]) {
@@ -44,8 +44,23 @@ test("request parsing rejects ambiguous input and discards client authority", ()
   assert.deepEqual(parseFavoriteChange({ action: "set", toolId: "mars", favorite: true, userId: "someone-else", role: "admin" }), { action: "set", toolId: "mars", favorite: true });
 });
 test("favorites keep their order and appear only once across dashboard sections", () => {
-  const sections = toolSections("user", ["pick-waves", "scan-lists", "pick-waves", "users", "retired-tool"]);
-  assert.deepEqual(sections.favorites.map((t) => t.id), ["pick-waves", "scan-lists"]);
-  assert.equal(sections.remaining.some((t) => ["pick-waves", "scan-lists", "users"].includes(t.id)), false);
+  const sections = toolSections("user", ["parts", "scan-lists", "parts", "users", "retired-tool"]);
+  assert.deepEqual(sections.favorites.map((t) => t.id), ["parts", "scan-lists"]);
+  assert.equal(sections.remaining.some((t) => ["parts", "scan-lists", "users"].includes(t.id)), false);
   assert.equal(sections.favorites.length + sections.remaining.length, toolsForRole("user").length);
+});
+
+test("unlisted Pick Waves stays registered and saved across visible favorite changes", () => {
+  assert.equal(TOOLS.find(t => t.id === "pick-waves")?.href, "/tools/pick-waves");
+  const stored = changeFavorites(["mars", "pick-waves", "parts"], "user", { action: "reorder", order: ["parts", "mars"] });
+  assert.deepEqual(stored, ["parts", "pick-waves", "mars"]);
+  for (const role of ["user", "manager", "admin"] as const) {
+    assert.deepEqual(visibleFavoriteIds(stored, role), ["parts", "mars"]);
+    for (const mode of ["desktop", "mobile"] as const) {
+      for (const ids of [[], stored]) {
+        const { favorites, remaining } = toolSections(role, ids, mode);
+        assert.ok([...favorites, ...remaining].every(t => t.href !== "/tools/pick-waves"));
+      }
+    }
+  }
 });

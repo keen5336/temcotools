@@ -1,5 +1,5 @@
 export type ToolRole = "admin" | "manager" | "user";
-export type Tool = { id: string; name: string; href: string; description: string; roles?: readonly ToolRole[] };
+export type Tool = { id: string; name: string; href: string; description: string; roles?: readonly ToolRole[]; hidden?: boolean };
 
 // One catalog keeps the dashboard and navigation in sync. Visibility here is
 // presentation only; each tool still enforces its own server authorization.
@@ -10,7 +10,8 @@ export const TOOLS: readonly Tool[] = [
   { id: "lpn-put-away", name: "LPN Put Away", href: "/tools/lpn-put-away", description: "Pull Placing LPNs by received date directly from Inventory Manager (with live WMS sync) or upload an LPN report." },
   { id: "barcode-generator", name: "Barcode Generator", href: "/tools/barcode-generator", description: "Paste a list of values to generate and print a batch of barcodes." },
   { id: "scan-lists", name: "Scan Lists", href: "/tools/scan-lists", description: "Review saved scan lists, export CSV files, and manage archives." },
-  { id: "pick-waves", name: "Pick Waves", href: "/tools/pick-waves", description: "Build waves, manage staging locations, review progress, and print labels." },
+  // Keep the ID registered so saved favorites survive while the legacy tool is unlisted.
+  { id: "pick-waves", hidden: true, name: "Pick Waves", href: "/tools/pick-waves", description: "Build waves, manage staging locations, review progress, and print labels." },
   { id: "manifests", name: "Manifest Manager", href: "/tools/manifests", description: "Store Route Planner manifests by day, view revision history, and diff added, removed, or moved items." },
   { id: "dmp-manager", name: "DMP Manager", href: "/tools/dmp", description: "Sync delivery dates, review missed attempts and look up individual orders, MSNs or delivery IDs." },
   { id: "property-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Count physical units, review dispatch assignments and reconcile each warehouse walk." },
@@ -29,7 +30,7 @@ export const TOOLS: readonly Tool[] = [
 ];
 
 export function toolsForRole(role: ToolRole) {
-  return TOOLS.filter((tool) => !tool.roles || tool.roles.includes(role));
+  return TOOLS.filter((tool) => !tool.hidden && (!tool.roles || tool.roles.includes(role)));
 }
 
 export function visibleFavoriteIds(ids: readonly string[], role: ToolRole) {
@@ -38,7 +39,6 @@ export function visibleFavoriteIds(ids: readonly string[], role: ToolRole) {
 }
 
 const mobileTasks = [
-  ["pick-waves", "Pick Waves", "Scan items and print labels"],
   ["property-audit", "Inventory Audit", "Scan the warehouse and review exceptions"],
   ["finals", "Finals", "Check items by lane"],
   ["parts", "Parts", "Pack and verify route bins"],

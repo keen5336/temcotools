@@ -17,11 +17,11 @@ test("Zebras, phones, tablets and narrow desktop windows use the right default",
 test("favorites stay scoped to the role and active task view", () => {
   const ids = ["labels", "finals", "scanner-diagnostic", "pick-waves", "users", "mars"];
   const mobile = toolSections("user", ids, "mobile");
-  assert.deepEqual(mobile.favorites.map(item => item.id), ["finals", "pick-waves", "mars"]);
-  assert.equal(mobile.favorites[2].href, "/tools/mars/audit");
+  assert.deepEqual(mobile.favorites.map(item => item.id), ["finals", "mars"]);
+  assert.equal(mobile.favorites[1].href, "/tools/mars/audit");
   assert.deepEqual(mobile.remaining.map(item => item.id), ["property-audit", "parts", "scan-lists", "wms-inventory"]);
   const desktop = toolSections("admin", ids, "desktop");
-  assert.deepEqual(desktop.favorites.map(item => item.id), ["labels", "finals", "pick-waves", "users", "mars"]);
+  assert.deepEqual(desktop.favorites.map(item => item.id), ["labels", "finals", "users", "mars"]);
   assert.equal(desktop.favorites.at(-1)?.href, "/tools/mars");
   for (const role of ["user", "manager", "admin"] as const) {
     const all = new Set();
@@ -32,6 +32,7 @@ test("favorites stay scoped to the role and active task view", () => {
         all.add(tool.id);
       }
     }
+    assert.equal(all.has("pick-waves"), false);
     assert.deepEqual(all, new Set(toolsForRole(role).map(tool => tool.id)));
   }
 });
