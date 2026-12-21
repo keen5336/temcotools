@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
 import { reconciliationProgress } from "./property-reviews";
+import { finalsReadiness, type FinalsSources } from "./finals-readiness";
 import { previewAudit } from "./property-audit";
 
 const audit = "/tools/inventory-audit";
@@ -9,7 +10,7 @@ const walkLink = (id: string) => audit + "?id=" + encodeURIComponent(id);
 type Tx = Prisma.TransactionClient;
 type Plan = Awaited<ReturnType<typeof previewAudit>>;
 type Step = { name: string; done: boolean; detail: string; at: string | null; href: string };
-type Phase = { name: string; steps: Step[] };
+type Phase = { name: string; steps: Step[]; checks?: Step[] };
 
 // One completed milestone per check. Scan volume isn't a measure of warehouse coverage.
 export function cycleProgress(phases: Phase[]) {
@@ -20,6 +21,68 @@ export function cycleProgress(phases: Phase[]) {
     done,
     total: steps.length,
     percent: steps.length ? Math.round((100 * done) / steps.length) : 0,
+  };
+}
+
+async function finalsPhase(tx: Tx, day: string, dispatch: string) {
+  const create = "/tools/finals/create?dispatch=" + dispatch;
+  const latest = await tx.finalsReport.findFirst({
+    where: { dispatchDate: dispatch, archivedAt: null, createdAt: { gte: new Date(day + "T00:00:00Z") } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: {
+      id: true, createdAt: true, generationSources: true, createdByUser: { select: { displayName: true } },
+      items: { where: { removedInAmendment: null }, select: {
+        finalizedAt: true, finalizedByUser: { select: { displayName: true } },
+      } },
+    },
+  });
+  const report = latest && warehouseCalendarDay(latest.createdAt) === day ? latest : null;
+  const href = report ? "/tools/finals/" + encodeURIComponent(report.id) + "/board" : create;
+  const current = report ? null : await finalsReadiness(tx, dispatch);
+  const sources = current?.snapshot ?? (report?.generationSources as FinalsSources | null);
+  const status = current?.status;
+  const ids = sources ? [sources.manifest, sources.inventory, sources.dmp, sources.sth]
+    .flatMap((s) => s.userId ? [s.userId] : []) : [];
+  const users = ids.length ? await tx.user.findMany({
+    where: { id: { in: ids } }, select: { id: true, displayName: true },
+  }) : [];
+  const names = new Map(users.map((u) => [u.id, u.displayName]));
+  const checks: Step[] = [];
+  function source(name: string, key: "manifest" | "inventory" | "dmp" | "sth", ready: boolean | undefined,
+    link: string, pending: string) {
+    if (!sources) return; // Older Finals have no saved evidence for these checks.
+    const entry = sources[key];
+    const done = ready ?? true;
+    checks.push({
+      name, done, href: report ? href : link, at: done ? entry.at : null,
+      detail: done ? names.get(entry.userId ?? "") ?? (key === "manifest" ? "Reloaded" : "Synced")
+        : status?.open ? "Finish scanning first" : pending,
+    });
+  }
+  source("Route manifest", "manifest", status?.manifestReady, "/tools/manifests?date=" + dispatch, "Reload manifest");
+  source("WMS inventory", "inventory", status?.inventoryReady, "/tools/inventory", "Update inventory");
+  source("Appliance DMP", "dmp", status?.dmpReady, "/tools/dmp?dispatch=" + dispatch, "Morning sync needed");
+  source("STH / MARS", "sth", status?.sthReady, "/tools/dmp/sth?dispatch=" + dispatch, "Morning sync needed");
+  const total = report?.items.length ?? 0;
+  const finished = report?.items.filter((i) => i.finalizedAt) ?? [];
+  const operators = [...new Set(finished.map((i) => i.finalizedByUser?.displayName).filter(Boolean))];
+  const complete = total > 0 && finished.length === total;
+  const steps: Step[] = [
+    {
+      name: "Generate Final", done: !!report, href, at: report?.createdAt.toISOString() ?? null,
+      detail: report ? report.createdByUser?.displayName ?? "Operator unavailable"
+        : status?.ready ? "Ready to generate" : "Check sources",
+    },
+    {
+      name: "Finalize all LPNs", done: complete, href,
+      at: complete ? finished.map((i) => i.finalizedAt!.toISOString()).sort().at(-1)! : null,
+      detail: report ? [finished.length + " of " + total, ...operators].join(" · ") : "Waiting for Final",
+    },
+  ];
+  return {
+    phase: { name: "Finals", steps, checks },
+    next: { label: report ? "Open Finals Board" : status?.ready ? "Generate Final" : "Prepare Finals", href },
+    progress: report ? { finalized: finished.length, total, href } : null,
   };
 }
 
@@ -183,14 +246,18 @@ async function readCycle(tx: Tx, day: string) {
     at: null,
     href: ready ? reviewLink : detail,
   };
+  // Sync readiness guides creation. Count generation and finalization once, without
+  // double-counting morning syncs or losing progress when a new walk begins.
+  const finals = await finalsPhase(tx, day, dispatch);
   const progress = cycleProgress([
-    { name: "Inventory audit", steps },
+    { name: "Morning audit", steps },
     { name: "Reconciliation", steps: [reconciliation] },
+    finals.phase,
   ]);
   const next = earlier
     ? { label: "Review earlier count", href: walkLink(earlier.id) }
     : walk?.finishedAt
-      ? { label: pending ? "Reconcile items" : "View results", href: reviewLink }
+      ? pending ? { label: "Reconcile items", href: reviewLink } : finals.next
       : walk
         ? { label: "View live count", href: detail }
         : { label: plan?.ready ? "Begin audit" : "Prepare audit", href: audit };
@@ -199,6 +266,7 @@ async function readCycle(tx: Tx, day: string) {
     day,
     dispatch,
     next,
+    finals: finals.progress,
     live: live && { ...live, closed: !!walk?.finishedAt },
     reconciliation: ready ? { answered, total, href: reviewLink } : null,
     earlier: earlier ? warehouseCalendarDay(earlier.startedAt) : null,

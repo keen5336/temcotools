@@ -1,3 +1,4 @@
+import { completeFinalsSyncs } from "./finals-test-fixture";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { finalsBoardRoutes } from "./finals-board";
@@ -87,6 +88,15 @@ test("PostgreSQL Final preview, scan, inventory refresh, amendment and archive r
     assert.equal(firstReview.counts?.lpns, 1);
     await prisma.wmsInventorySync.create({ data: sync });
     await assert.rejects(createFinalsReport({ dispatchDate, userId, reviewId: firstReview.reviewId }), /changed/);
+    assert.equal(firstReview.readiness.ready, false);
+    await assert.rejects(createFinalsReport({ dispatchDate, userId }), /Refresh/);
+    const { sth } = await completeFinalsSyncs(prisma, userId, dispatchDate);
+    const initial = await previewFinalsReport(dispatchDate);
+    assert.equal(initial.readiness.ready, true);
+    await prisma.sthSync.update({ where: { id: sth.id }, data: { mode: "mars" } });
+    await assert.rejects(createFinalsReport({ dispatchDate, userId }), /STH/);
+    await prisma.sthSync.update({ where: { id: sth.id }, data: { mode: "morning", revision: 1 } });
+    await assert.rejects(createFinalsReport({ dispatchDate, userId, reviewId: initial.reviewId }), /changed/);
     const { reviewId } = await previewFinalsReport(dispatchDate);
     const { report } = await createFinalsReport({ dispatchDate, userId, reviewId });
     const id = report.id;
@@ -124,6 +134,8 @@ test("PostgreSQL Final preview, scan, inventory refresh, amendment and archive r
     await updateFinalsReport({ id, archived: true });
     assert.equal((await getFinalsBoard(id))?.archived, true);
   } finally {
+    await prisma.dmpSync.deleteMany({ where: { userId } });
+    await prisma.sthSync.deleteMany({ where: { userId } });
     await prisma.finalsReport.deleteMany({ where: { createdByUserId: userId } });
     await prisma.routeManifestSnapshot.deleteMany({ where: { createdByUserId: userId } });
     await prisma.wmsInventorySync.deleteMany({ where: { syncedByUserId: userId } });

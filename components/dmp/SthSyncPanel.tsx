@@ -570,8 +570,8 @@ export default function SthSyncPanel({ launch, tomorrow }: { launch: SthLaunch |
                 </button>
               )}
               <p className="text-sm opacity-75">
-                Home Depot is read-only. For Inventory Audit, run both the STH/MARS and appliance morning
-                syncs.
+                Home Depot is read-only. Use Morning coverage for both the audit and Finals. For Finals,
+                run both syncs again after refreshing WMS and the manifest.
               </p>
             </>
           )}

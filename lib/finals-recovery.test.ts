@@ -1,3 +1,4 @@
+import { completeFinalsSyncs } from "./finals-test-fixture";
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as XLSX from "xlsx";
@@ -81,6 +82,7 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     await prisma.user.create({ data: { id: userId, username: userId, displayName: "Fixture", pinHash: "synthetic-unused" } });
     await saveManifestSnapshot(manifest, userId);
     const sync = await book([original]);
+    await completeFinalsSyncs(prisma, userId, dispatchDate);
     const { report } = await createFinalsReport({ userId, dispatchDate });
     const id = report.id;
     const lane = report.items[0].lane;
@@ -133,6 +135,8 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     await assert.rejects(lookup(), /active Final/);
   } finally {
     await prisma.finalsLpnReview.deleteMany({ where: { userId } });
+    await prisma.dmpSync.deleteMany({ where: { userId } });
+    await prisma.sthSync.deleteMany({ where: { userId } });
     await prisma.finalsReport.deleteMany({ where: { createdByUserId: userId } });
     await prisma.routeManifestSnapshot.deleteMany({ where: { createdByUserId: userId } });
     await prisma.wmsInventorySync.deleteMany({ where: { syncedByUserId: userId } });
@@ -175,6 +179,7 @@ test("bulk lookup shares WMS calls per order and applies reviewed lines as one a
       lpn: label("BASE" + (i + 1)), sku: "BASE" + (i + 1), orderNumber, description: "", vendor: "",
       trackingNumber: "", status: "Staged", receivedDate: "",
     })) });
+    await completeFinalsSyncs(prisma, userId, dispatchDate);
     const { report } = await createFinalsReport({ userId, dispatchDate });
     const id = report.id;
     await scanFinalsReport({ id, userId, scannedValue: label("BASE1") });
@@ -207,6 +212,8 @@ test("bulk lookup shares WMS calls per order and applies reviewed lines as one a
     assert.equal(calls.length, 4);
   } finally {
     await prisma.finalsLpnReview.deleteMany({ where: { userId } });
+    await prisma.dmpSync.deleteMany({ where: { userId } });
+    await prisma.sthSync.deleteMany({ where: { userId } });
     await prisma.finalsReport.deleteMany({ where: { createdByUserId: userId } });
     await prisma.routeManifestSnapshot.deleteMany({ where: { createdByUserId: userId } });
     await prisma.wmsInventorySync.deleteMany({ where: { syncedByUserId: userId } });

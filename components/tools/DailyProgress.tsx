@@ -75,7 +75,7 @@ export default function DailyProgress() {
   const complete = data?.percent === 100;
   return (
     <section
-      aria-label="Daily cycle"
+      aria-label="Daily progress"
       className={
         "mb-7 rounded-2xl border border-base-300 bg-base-100 shadow-sm " + (mobile ? "mx-auto max-w-lg" : "")
       }
@@ -90,7 +90,7 @@ export default function DailyProgress() {
       )}
       {!data && !error && (
         <div role="status" className="p-5 text-sm">
-          Checking today’s audit…
+          Checking today’s progress…
         </div>
       )}
       {data && (
@@ -99,7 +99,7 @@ export default function DailyProgress() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-xl font-bold">Daily cycle</h2>
+                  <h2 className="text-xl font-bold">Daily progress</h2>
                   <span className="badge badge-sm badge-outline">Admin</span>
                 </div>
                 <p className="mt-1 text-sm text-base-content/75">
@@ -164,6 +164,16 @@ export default function DailyProgress() {
                   value={data.reconciliation.answered} max={data.reconciliation.total} />
               </a>
             )}
+            {data.finals && data.finals.total > 0 && (
+              <a className="mt-3 block text-sm hover:underline" href={data.finals.href}>
+                <span className="flex flex-wrap justify-between gap-x-2">
+                  <b>Finals</b>
+                  <span>{data.finals.finalized} of {data.finals.total} LPNs finalized →</span>
+                </span>
+                <progress aria-label="LPNs finalized" className="progress progress-success w-full h-2"
+                  value={data.finals.finalized} max={data.finals.total} />
+              </a>
+            )}
             {data.partial && (
               <a
                 className="mt-2 block rounded-lg bg-info/10 px-3 py-2 text-sm break-words hover:underline"
@@ -180,6 +190,19 @@ export default function DailyProgress() {
                 <h3 className="text-xs tracking-wider font-bold uppercase text-base-content/70">
                   {phase.name} · CT
                 </h3>
+                {phase.checks && phase.checks.length > 0 && (
+                  <div className="grid gap-2 mt-2 grid-cols-2 lg:grid-cols-4">
+                    {phase.checks.map((check) => (
+                      <a key={check.name} className="rounded-lg p-2 bg-base-200 hover:underline" href={check.href}>
+                        <div className="text-sm font-semibold">
+                          <span className={check.done ? "text-success" : ""}>{check.done ? "✓" : "○"}</span> {check.name}
+                        </div>
+                        <p className="text-xs break-words">{check.detail}
+                          {check.at && " · " + clock.format(new Date(check.at))}</p>
+                      </a>
+                    ))}
+                  </div>
+                )}
                 <ul className={"mt-1 grid gap-x-5 " + (phase.steps.length > 1 ? "sm:grid-cols-2" : "")}>
                   {phase.steps.map((step) => (
                     <li key={step.name} className="min-w-0">

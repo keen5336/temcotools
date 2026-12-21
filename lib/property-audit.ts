@@ -67,17 +67,17 @@ export async function auditHome() {
   return { runs, units, today: warehouseCalendarDay() };
 }
 
-async function preparation(tx: Tx, dispatch: string) {
+export async function dispatchSyncChecks(tx: Tx, dispatch: string) {
   if (!parseLookup("date", dispatch)) throw new RelayError("Choose a valid dispatch date.");
-  const [wms, manifest, sync, sth, prior, expected, config, rules, recovery] = await Promise.all([
+  const [wms, manifest, sync, sth] = await Promise.all([
     tx.wmsInventorySync.findFirst({
       orderBy: { createdAt: "desc" },
-      select: { id: true, createdAt: true, uniqueLpns: true, asnSummary: true },
+      select: { id: true, createdAt: true, uniqueLpns: true, asnSummary: true, syncedByUserId: true },
     }),
     tx.routeManifestSnapshot.findFirst({
       where: { manifestDate: dispatch },
       orderBy: { revision: "desc" },
-      select: { id: true, revision: true, createdAt: true, lastLoadedAt: true, physicalCount: true, routesJson: true },
+      select: { id: true, revision: true, createdAt: true, lastLoadedAt: true, physicalCount: true, routesJson: true, createdByUserId: true },
     }),
     tx.dmpSync.findFirst({
       where: {
@@ -87,33 +87,14 @@ async function preparation(tx: Tx, dispatch: string) {
         ],
       },
       orderBy: { startedAt: "desc" },
-      select: { id: true, plan: true, phase: true, startedAt: true, finishedAt: true },
+      select: { id: true, userId: true, plan: true, phase: true, startedAt: true, finishedAt: true },
     }),
     tx.sthSync.findFirst({
       where: { dispatch, mode: "morning" },
       orderBy: { startedAt: "desc" },
-      select: { id: true, phase: true, state: true, startedAt: true, finishedAt: true, revision: true },
+      select: { id: true, userId: true, phase: true, state: true, startedAt: true, finishedAt: true, revision: true },
     }),
-    tx.propertyAudit.findFirst({
-      where: { mode: { in: ["walk", "baseline"] } },
-      orderBy: { startedAt: "desc" },
-      select: { id: true, active: true },
-    }),
-    tx.propertyUnit.count(),
-    tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
-    tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
-    tx.propertyAudit.findFirst({ where: { mode: "recovery" }, orderBy: { startedAt: "desc" }, select: { id: true } }),
   ]);
-  const assignments = computeStagingPlan({
-    rules,
-    config: {
-      fillStrategy: config?.fillStrategy === "door_first" ? "door_first" : "letter_first",
-      doorDirection: config?.doorDirection === "desc" ? "desc" : "asc",
-      clearInactiveRoutes: false,
-    },
-    manifestRoutes: Array.isArray(manifest?.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
-  }).assignments.filter(a => a.onManifest).map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
-  const stagingReady = !!assignments.length && assignments.every(a => !!a.targetLane);
   const loaded = manifest?.lastLoadedAt ?? manifest?.createdAt;
   const plan = sync?.plan as SyncPlan | undefined;
   const inventoryReady = !!wms && isSameWarehouseDay(wms.createdAt) && wms.uniqueLpns > 0 && !!wms.asnSummary;
@@ -193,6 +174,35 @@ async function preparation(tx: Tx, dispatch: string) {
   }
   // A successful search with no Shakopee match is a unit to review, never proof of delivery.
   const sthReady = !sthMessage;
+  return { wms, manifest, sync, sth, loaded, sthState, today,
+    inventoryReady, manifestReady, dmpReady, dmpMessage, sthReady, sthMessage };
+}
+
+async function preparation(tx: Tx, dispatch: string) {
+  const [checks, prior, expected, config, rules, recovery] = await Promise.all([
+    dispatchSyncChecks(tx, dispatch),
+    tx.propertyAudit.findFirst({
+      where: { mode: { in: ["walk", "baseline"] } },
+      orderBy: { startedAt: "desc" },
+      select: { id: true, active: true },
+    }),
+    tx.propertyUnit.count(),
+    tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
+    tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
+    tx.propertyAudit.findFirst({ where: { mode: "recovery" }, orderBy: { startedAt: "desc" }, select: { id: true } }),
+  ]);
+  const { wms, manifest, sync, sth, loaded, sthState, today,
+    inventoryReady, manifestReady, dmpReady, dmpMessage, sthReady, sthMessage } = checks;
+  const assignments = computeStagingPlan({
+    rules,
+    config: {
+      fillStrategy: config?.fillStrategy === "door_first" ? "door_first" : "letter_first",
+      doorDirection: config?.doorDirection === "desc" ? "desc" : "asc",
+      clearInactiveRoutes: false,
+    },
+    manifestRoutes: Array.isArray(manifest?.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
+  }).assignments.filter(a => a.onManifest).map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
+  const stagingReady = !!assignments.length && assignments.every(a => !!a.targetLane);
   // Return requests span all dispatch dates. A later refresh can replace only
   // the MARS portion of a valid morning run, never satisfy the STH gate.
   const newer = sthReady && sth?.finishedAt ? await tx.sthSync.findFirst({

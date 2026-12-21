@@ -234,7 +234,7 @@ export default function DmpSyncPanel({ initialDispatch, launch, today, connectio
               <label className="text-sm">
                 Coverage
                 <select className="select mt-1 w-full" disabled={!!launch} value={mode} onChange={(e) => setMode(e.target.value)}>
-                  <option value="morning">Morning audit</option>
+                  <option value="morning">Morning sync · Audit / Finals</option>
                   <option value="date">One date</option>
                 </select>
               </label>
