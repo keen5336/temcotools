@@ -14,7 +14,9 @@ export const TOOLS: readonly Tool[] = [
   { id: "pick-waves", hidden: true, name: "Pick Waves", href: "/tools/pick-waves", description: "Build waves, manage staging locations, review progress, and print labels." },
   { id: "manifests", name: "Manifest Manager", href: "/tools/manifests", description: "Store Route Planner manifests by day, view revision history, and diff added, removed, or moved items." },
   { id: "dmp-manager", name: "DMP Manager", href: "/tools/dmp", description: "Sync delivery dates, review missed attempts and look up individual orders, MSNs or delivery IDs." },
-  { id: "property-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Count physical units, review dispatch assignments and reconcile each warehouse walk." },
+  { id: "property-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Count physical units and review dispatch assignments." },
+  { id: "reconciliation", name: "Reconciliation", href: "/tools/reconciliation", description: "Check missing items and verify discrepancies from each completed audit." },
+  { id: "worklist", name: "Worklist", href: "/tools/worklist", description: "Follow up on dock checks, replacements, freight claims, MARS and aging stock." },
   { id: "wms-inventory", name: "Inventory Manager", href: "/tools/inventory", description: "Sync and search the running WMS LPN inventory list and statuses directly from WMS." },
   { id: "staging-lanes", name: "Staging Lanes", href: "/tools/staging-lanes", description: "Configure blocked lanes, route locks, and distance-based employee staging assignments for WMS." },
   { id: "finals", name: "Finals", href: "/tools/finals", description: "Create Finals, review route and lane progress, and manage amendments." },
@@ -39,7 +41,9 @@ export function visibleFavoriteIds(ids: readonly string[], role: ToolRole) {
 }
 
 const mobileTasks = [
-  ["property-audit", "Inventory Audit", "Scan the warehouse and review exceptions"],
+  ["property-audit", "Inventory Audit", "Scan the warehouse and finish the count"],
+  ["reconciliation", "Reconciliation", "Check missing units after each count"],
+  ["worklist", "Worklist", "Dock checks and follow-up tasks"],
   ["finals", "Finals", "Check items by lane"],
   ["parts", "Parts", "Pack and verify route bins"],
   ["scan-lists", "Scan Lists", "Start or resume a list"],

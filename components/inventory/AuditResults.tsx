@@ -1,4 +1,6 @@
 "use client";
+import FollowUps from "./FollowUps";
+import { missingTopic, type FollowUp } from "@/lib/property-topics";
 import AuditSteps from "./AuditSteps";
 import { useState } from "react";
 import type { ReviewReport, ResultRow, ReviewInput } from "@/lib/property-reviews";
@@ -14,8 +16,10 @@ const time = (s: string) =>
       })
     : "—";
 const labels = {
+  refer: "Sent to Worklist",
+  short_ship: "Short shipment confirmed",
   no_action: "No action today",
-  undo_no_action: "Returned to worklist",
+  undo_no_action: "Returned to reconciliation",
   note: "Added note",
   mars: "Requested MARS",
   moved: "Confirmed move to MARS",
@@ -25,7 +29,7 @@ const labels = {
   reopen: "Reopened",
 };
 const tabs = [
-  "Worklist",
+  "Needs review",
   "Answered",
   "Critical missing",
   "Warehouse",
@@ -45,7 +49,7 @@ function include(row: ResultRow, tab: Tab) {
     case "All":
       return true;
     case "Critical missing":
-      return rCritical(row);
+      return rCritical(row) && row.needsAnswer;
     case "Scanned":
       return !!row.observed;
     case "Staged":
@@ -57,7 +61,7 @@ function include(row: ResultRow, tab: Tab) {
     case "Warehouse":
     case "Router":
       return row.issues.some((i) => i.owner === tab && i.state === "Open");
-    case "Worklist":
+    case "Needs review":
       return row.needsAnswer;
     case "Answered":
       return row.issues.length > 0 && !row.needsAnswer;
@@ -86,6 +90,7 @@ function Editor({
   manager,
   editable,
   open,
+  reconcile,
   busy,
   submit,
 }: {
@@ -93,9 +98,11 @@ function Editor({
   manager: boolean;
   editable: boolean;
   open: boolean;
+  reconcile: boolean;
   busy: boolean;
-  submit: (c: Command, note: string) => void;
+  submit: (c: Command, note: string, tasks?: FollowUp[]) => void;
 }) {
+  const [tasks, setTasks] = useState<FollowUp[]>([]);
   const [note, setNote] = useState("");
   const [command, choose] = useState<Command>({ choice: "note", topic: "unit" });
   const button = (title: string, choice: Command["choice"], topic: string, hours?: number) => {
@@ -106,7 +113,7 @@ function Editor({
         disabled={busy}
         aria-pressed={on}
         className={"btn btn-sm " + (on ? "btn-primary" : "btn-outline")}
-        onClick={() => choose({ choice, topic, hours })}
+        onClick={() => { setTasks([]); choose({ choice, topic, hours }); }}
       >
         {title}
       </button>
@@ -135,6 +142,7 @@ function Editor({
             <div>
               {h.actorName} · {time(h.at)} CT {h.until && " · Review " + time(h.until) + " CT"}
             </div>
+            {!!h.tasks.length && <p>{h.tasks.join(" · ")}</p>}
             <p>{h.note}</p>
           </div>
         ))}
@@ -154,6 +162,8 @@ function Editor({
                       button("Reopen", "reopen", i.topic)
                     ) : (
                       <>
+                        {reconcile && button("Send to Worklist", "refer", i.topic)}
+                        {reconcile && missingTopic(i.topic) && button("Confirm short shipment", "short_ship", i.topic)}
                         {i.topic !== "critical" && (
                           <>
                             {button("24 hours", "snooze", i.topic, 24)}
@@ -170,7 +180,9 @@ function Editor({
                   </div>
                 </div>
               ))}
-          {r.eligible && (
+          {command.choice === "refer" && <FollowUps selected={tasks} change={setTasks} />}
+          {command.choice === "short_ship" && <p>Document why this unit never arrived. This records the outcome for this audit only.</p>}
+          {!reconcile && r.eligible && (
             <div className="flex gap-2 flex-wrap">
               {manager &&
                 !r.manual &&
@@ -206,32 +218,34 @@ function Editor({
           />
           <button
             className="btn btn-primary"
-            disabled={busy || (!note.trim() && command.choice !== "moved")}
-            onClick={() => submit(command, note)}
+            disabled={busy || (!note.trim() && command.choice !== "moved") || (command.choice === "refer" && !tasks.length)}
+            onClick={() => submit(command, note, command.choice === "refer" ? tasks : undefined)}
           >
-            Save{" "}
-            {command.choice === "snooze"
+            {command.choice === "refer" ? "Save & send to Worklist" : command.choice === "short_ship" ? "Save short shipment" : "Save " + (command.choice === "snooze"
               ? command.hours + "h follow-up"
               : command.choice === "moved"
                 ? "physical move"
                 : command.choice === "mars"
                   ? "MARS request"
-                  : command.choice}
+                  : command.choice)}
           </button>
         </div>
       )}
     </section>
   );
 }
-export default function AuditResults({ initial, manager }: { initial: ReviewReport; manager: boolean }) {
+export default function AuditResults({ initial, manager, reconcile = false }: { initial: ReviewReport; manager: boolean; reconcile?: boolean }) {
   const [data, setData] = useState(initial),
-    [tab, setTab] = useState<Tab>("Worklist"),
+    [tab, setTab] = useState<Tab>(reconcile ? "Needs review" : "All"),
     [query, search] = useState(""),
     [selected, select] = useState(""),
     [busy, wait] = useState(false),
     [message, tell] = useState(""),
     [error, warn] = useState("");
-  const { rows, reconciliation } = data;
+  const { reconciliation } = data;
+  const rows = reconcile ? data.rows.filter(r => r.issues.length > 0) : data.rows;
+  const visibleTabs = reconcile ? tabs.filter(t=>["Needs review","Answered","Critical missing","Snoozed","Resolved","All"].includes(t))
+    : tabs.filter(t=>!["Needs review","Answered"].includes(t));
   const scanned = rows.filter((r) => r.observed);
   const appliances = scanned.filter((r) => r.kind === "Appliance"),
     sth = scanned.filter((r) => r.kind === "STH");
@@ -274,14 +288,16 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       const res = await fetch("/api/inventory-audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(change ? { action: "review", ...change } : { action: "results", id: data.id }),
+        body: JSON.stringify({ ...(change ? { action: "review", ...change } : { action: "results", id: data.id }),
+          ...(reconcile && { view: "reconciliation" }) }),
       });
       const body = await res.json();
       if (!res.ok) throw Error(body.error || "Refresh to check the review.");
       setData(body);
       select("");
       tell(change?.choice === "no_action" ? "Checked off for this audit. Undo from Answered."
-        : change?.choice === "undo_no_action" ? "Returned to Worklist."
+        : change?.choice === "undo_no_action" ? "Returned to Needs review."
+        : change?.choice === "refer" ? "Sent to Worklist. The scan record is unchanged."
         : change ? "Decision saved." : "Results refreshed.");
     } catch (e) {
       warn((e as Error).message);
@@ -294,12 +310,12 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       <style>{`@media print {body:has(#audit-results) :is(nav,header,footer,.no-paper),body:has(#audit-results) > *:not(:has(#audit-results)){display:none!important} body:has(#audit-results) *{color:black!important;background:white!important;box-shadow:none!important} body:has(#audit-results) main{padding:0!important;max-width:none} #audit-results article{break-inside:avoid;grid-template-columns:23% 20% 24% 30%;gap:1%;padding:6px 0;font-size:9pt} #audit-results article *{font-size:9pt;line-height:1.2} #audit-results .stats-grid{grid-template-columns:repeat(4,1fr)} @page{margin:12mm}}`}</style>
       <div className="flex justify-between flex-wrap items-end gap-3">
         <div>
-          <a className="link link-primary no-paper" href={"/tools/inventory-audit?id=" + data.id}>
-            ← Audit scans
+          <a className="link link-primary no-paper" href={reconcile ? "/tools/reconciliation" : "/tools/inventory-audit?id=" + data.id}>
+            ← {reconcile ? "All reconciliations" : "Audit scans"}
           </a>
-          <h1 className="text-2xl font-bold">Audit results · {data.day}</h1>
+          <h1 className="text-2xl font-bold">{reconcile ? "Reconciliation" : "Audit results"} · {data.day}</h1>
           <p>
-            {data.open ? "Walk in progress" : "Audit complete"} · Dispatch {data.dispatch} · Central time
+            {data.open ? "Walk in progress" : "Audit complete"} · Started {time(data.startedAt)} CT · Dispatch {data.dispatch}
           </p>
         </div>
         <div className="flex gap-2 no-paper">
@@ -311,7 +327,12 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           </button>
         </div>
       </div>
-      <AuditSteps stage={data.open ? 1 : 3} />
+      {!reconcile && <AuditSteps stage={data.open ? 1 : 3} />}
+      {!data.open && <div className="flex flex-wrap gap-2 no-paper">
+        <a className="btn btn-sm btn-outline" href={reconcile ? "/tools/inventory-audit?id="+data.id+"&results=1" : "/tools/reconciliation?id="+data.id}>
+          {reconcile ? "View audit results" : "Open reconciliation"}</a>
+        <a className="btn btn-sm btn-outline" href="/tools/worklist">Open Worklist</a>
+      </div>}
       {data.zeroScanClose && (
         <div className="rounded-xl bg-warning/15 p-4 break-words">
           <strong>Finished without scans · {data.zeroScanClose.by} · {time(data.zeroScanClose.at)} CT</strong>
@@ -322,7 +343,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       {data.open ? <div className="alert alert-warning no-paper">
         <p><b>Scanning is still open.</b> These results are provisional. Finish the count when everyone is done. You can resolve exceptions later.</p>
         <a className="btn btn-primary" href={"/tools/inventory-audit?id=" + data.id + "&finish=1"}>{data.scans ? "Finish scanning" : "Finish or cancel"}</a>
-      </div> : data.available && (
+      </div> : reconcile && data.available && (
         <section className="rounded-xl border border-base-300 bg-base-100 p-4 space-y-2" aria-label="Reconciliation">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-bold">
@@ -342,8 +363,8 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           <div className="flex flex-wrap gap-3 items-center justify-between text-sm">
             <p className="max-w-2xl">
               {reconciliation.complete
-                ? "Every flagged item has an answer. Open issues and follow-ups stay visible in their own tabs."
-                : "Review each item in Worklist. No action today checks off all remaining issues on that item for this audit only. It doesn’t resolve or snooze them."}
+                ? "Every discrepancy has an answer. Follow-up tasks stay on the Worklist."
+                : "Account for each unit or send it to the Worklist. No action today checks off this unit for this audit only and leaves follow-ups open."}
             </p>
             <a className="btn btn-sm btn-outline no-paper" href="/tools/inventory-audit">Audit dashboard</a>
           </div>
@@ -372,7 +393,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           </button>
         </div>
       )}
-      <div className="stats-grid grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {!reconcile && <div className="stats-grid grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           [
             "Scanned",
@@ -415,7 +436,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
             <p className="text-xs mt-1">{detail}</p>
           </div>
         ))}
-      </div>
+      </div>}
       <p className="text-xs">
         WMS {time(data.sources.inventory)} · Manifest {time(data.sources.manifest)} · Appliance DMP{" "}
         {time(data.sources.appliances)} · STH {time(data.sources.sth)} · MARS {data.sources.mars ? time(data.sources.mars) : "not synced"} · {data.gaps} manifest lines without
@@ -426,8 +447,6 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         <p className="alert alert-warning">
           The original sync snapshot is unavailable. Review the raw scans before drawing conclusions.
         </p>
-      ) : !data.editable ? (
-        <p className="alert">Earlier audit · You can check off items here. Make changes to inventory instructions on the latest audit.</p>
       ) : (
         data.open && (
           <p className="text-sm">
@@ -437,7 +456,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         )
       )}
       <div className="no-paper flex flex-wrap gap-1">
-        {tabs.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t}
             aria-pressed={tab === t}
@@ -465,7 +484,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         />
       </div>
       {tab === "Answered" && (
-        <p className="text-sm">These items have an answer. Undo “No action today” to return an item to Worklist.</p>
+        <p className="text-sm">These items have an answer. Undo “No action today” to return an item to Needs review.</p>
       )}
       {tab === "Verify departure" && (
         <p>These units may have gone out. Verify with the route team before treating them as delivered.</p>
@@ -485,14 +504,14 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       )}
       <div className="bg-base-100 rounded-xl border border-base-300 divide-y divide-base-300">
         {!list.length && <p className="p-6">
-          {query ? "No matches in this view." : tab === "Worklist" && reconciliation.complete
+          {query ? "No matches in this view." : tab === "Needs review" && reconciliation.complete
             ? "All caught up. See Answered for decisions." : "No items in this view."}
         </p>}
         {list.map((r) => (
           <div key={r.identity}>
             <article
               className={
-                (rCritical(r) ? "border-l-4 border-error bg-error/5 " : "") +
+                (rCritical(r) && (!reconcile || r.needsAnswer) ? "border-l-4 border-error bg-error/5 " : "") +
                 "p-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1.2fr_1.6fr_auto] text-sm items-start"
               }
             >
@@ -531,7 +550,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                     · {i.reason} {i.until && "until " + time(i.until)}
                   </div>
                 ))}
-                {!!r.issues.length && !r.needsAnswer && (
+                {reconcile && !!r.issues.length && !r.needsAnswer && (
                   <p className="font-semibold text-success">✓ {r.noAction ? "No action today" : "Answered"}</p>
                 )}
                 {r.history[0] && (
@@ -548,9 +567,9 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                   aria-expanded={selected === r.identity}
                   onClick={() => select(selected === r.identity ? "" : r.identity)}
                 >
-                  {selected === r.identity ? "Close" : data.editable ? "Review" : "History"}
+                  {selected === r.identity ? "Close" : (reconcile || data.open) && data.editable ? "Review" : "History"}
                 </button>
-                {manager && data.available && !data.open && (r.needsAnswer || r.noAction) && (
+                {reconcile && manager && data.available && !data.open && (r.needsAnswer || r.noAction) && (
                   <button
                     className="btn btn-sm btn-soft"
                     disabled={busy}
@@ -570,11 +589,12 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                   key={r.version}
                   r={r}
                   manager={manager}
-                  editable={data.editable}
+                  editable={data.editable && (reconcile || data.open)}
+                  reconcile={reconcile}
                   open={data.open}
                   busy={busy}
-                  submit={(cmd, note) =>
-                    update({ id: data.id, identity: r.identity, version: r.version, note, ...cmd })
+                  submit={(cmd, note, tasks) =>
+                    update({ id: data.id, identity: r.identity, version: r.version, note, tasks, ...cmd })
                   }
                 />
               </div>

@@ -10,6 +10,7 @@ import { isSthUnit } from "./property-sth";
 import { labelPlan } from "./property-label-plan";
 import { applianceEvidence, criticalMissing, unitKey, type UnitKey } from "./property-evidence";
 import { marsEvidence, reviewMars } from "./property-mars";
+import { physicalTopic, missingTopic, followUps, type FollowUp } from "./property-topics";
 import { competing } from "./property-directives";
 
 type Tx = Prisma.TransactionClient;
@@ -66,6 +67,7 @@ export type ResultRow = Receipt & {
     action: string;
     owner: string;
     note: string;
+    tasks: string[];
     actorName: string;
     at: string;
     until: string;
@@ -84,7 +86,7 @@ export function makeIssue(
 ): Issue {
   const evidence = hash([topic, reason, facts]);
   const decision = history.find(
-    (e) => e.topic === topic && ["snooze", "resolve", "reopen", "moved"].includes(e.action),
+    (e) => e.topic === topic && ["snooze", "resolve", "reopen", "moved", "refer", "short_ship"].includes(e.action),
   );
   const applies = decision?.evidence === evidence;
   const until =
@@ -97,7 +99,7 @@ export function makeIssue(
     owner,
     evidence,
     until,
-    state: until ? "Snoozed" : applies && decision?.action === "resolve" ? "Resolved" : "Open",
+    state: until ? "Snoozed" : applies && decision && ["resolve", "refer", "short_ship"].includes(decision.action) ? "Resolved" : "Open",
   };
 }
 
@@ -105,12 +107,17 @@ const checklistActions = ["no_action", "undo_no_action"];
 
 // Keep the checkmark separate from operational status (especially missing units and MARS).
 // A new finding or an explicit reopening needs a fresh answer. Notes don't change an answer.
-function checklistEvidence(row: ResultRow) {
+function legacyEvidence(row: ResultRow) {
   const decision = row.history.find((h) => h.action !== "note" && !checklistActions.includes(h.action));
   return hash([row.issues.map((i) => i.evidence), decision?.id]);
 }
 
-async function report(tx: Tx, id: string) {
+function checklistEvidence(row: ResultRow) {
+  const decision = row.history.find(h => physicalTopic(h.topic) && h.action !== "note");
+  return hash([row.issues.filter(i => physicalTopic(i.topic)).map(i => i.evidence), decision?.id]);
+}
+
+export async function report(tx: Tx, id: string, view: "results" | "reconciliation" | "work" = "results") {
   const run = await tx.propertyAudit.findUnique({
     where: { id },
     include: { lines: { orderBy: { lpn: "asc" } }, observations: { orderBy: { observedAt: "asc" } } },
@@ -143,7 +150,10 @@ async function report(tx: Tx, id: string) {
         orderBy: { startedAt: "asc" },
         select: { startedAt: true },
       });
-  const now = next?.startedAt ?? new Date();
+  // A completed count keeps the evidence available at close. Work can use later MARS syncs.
+  const physical = view === "reconciliation";
+  const now = view === "work" ? new Date() : next?.startedAt ?? new Date();
+  const cutoff = physical && run.finishedAt ? run.finishedAt : now;
   const day = sources.day;
   const since = prior ? warehouseCalendarDay(prior.startedAt) : day;
   const deliveries = (snap?.deliveries ?? {}) as Record<string, Delivery[]>;
@@ -152,7 +162,7 @@ async function report(tx: Tx, id: string) {
   const baseline = sources.marsSyncId && sources.marsSyncId !== sources.sthId
     ? (await tx.sthSync.findUniqueOrThrow({ where: { id: sources.marsSyncId }, select: { state: true } })).state as SthState
     : combined;
-  const mars = await reviewMars(tx, run.startedAt, now, baseline?.mars);
+  const mars = await reviewMars(tx, run.startedAt, cutoff, baseline?.mars);
   const priorScans = (snap?.priorScans ?? {}) as Record<string, string>;
   const staged = (snap?.staged ?? []) as {
     lpn: string;
@@ -205,11 +215,11 @@ async function report(tx: Tx, id: string) {
   const events = await tx.propertyReviewEvent.findMany({
     where: {
       OR: [
-        // An older count can still be checked off after the next walk begins.
-        { auditId: id, action: { in: checklistActions } },
+        // Count decisions stay with the original audit even after another walk starts.
+        { auditId: id, OR: [{ action: { in: checklistActions } }, { topic: { in: ["unit", "critical", "locate", "identity", "history", "return", "unknown", "manifest"] } }] },
         {
           action: { notIn: checklistActions },
-          createdAt: { lte: now },
+          createdAt: { lte: cutoff },
           OR: [{ auditId: id }, { lpn: { in: [...known.keys()] } }],
         },
       ],
@@ -217,7 +227,10 @@ async function report(tx: Tx, id: string) {
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
   const histories = new Map<string, PropertyReviewEvent[]>();
-  for (const e of events) histories.set(e.identity, [...(histories.get(e.identity) ?? []), e]);
+  for (const e of events) {
+    if (e.topic.startsWith("work:") || (physicalTopic(e.topic) && e.auditId !== id)) continue;
+    histories.set(e.identity, [...(histories.get(e.identity) ?? []), e]);
+  }
   const rows: ResultRow[] = [];
   function add(u: Receipt, identity: string, kind: string) {
     const history = histories.get(identity) ?? [];
@@ -258,6 +271,7 @@ async function report(tx: Tx, id: string) {
         action: e.action,
         owner: e.owner,
         topic: e.topic,
+        tasks: (e.handoff as {tasks:FollowUp[]}|null)?.tasks.map(k=>followUps[k]) ?? [],
         actorName: e.actorName,
         at: e.createdAt.toISOString(),
         note: e.note,
@@ -265,7 +279,7 @@ async function report(tx: Tx, id: string) {
       })),
     };
     const issue = (topic: string, reason: string, owner: Owner, facts: unknown = []) =>
-      row.issues.push(makeIssue(topic, reason, owner, facts, history, now));
+      row.issues.push(makeIssue(topic, reason, owner, facts, history, physicalTopic(topic) ? new Date() : now));
     rows.push(row);
     return { row, issue };
   }
@@ -529,22 +543,26 @@ async function report(tx: Tx, id: string) {
   for (const row of rows) {
     const history = histories.get(row.identity) ?? [];
     const check = history.find((e) => checklistActions.includes(e.action));
-    row.noAction = check?.action === "no_action" && check.evidence === checklistEvidence(row);
+    const discrepancies = row.issues.filter(i => physicalTopic(i.topic));
+    row.noAction = discrepancies.length > 0 && check?.action === "no_action" &&
+      (check.evidence === checklistEvidence(row) || check.evidence === legacyEvidence(row));
     if (row.noAction && check) reviewers.add(check.actorName);
-    for (const issue of row.issues) {
+    for (const issue of discrepancies) {
       const decision = history.find((e) => e.topic === issue.topic && e.action !== "note");
       const own = decision?.auditId === id;
-      // A manager's request answers the MARS question, but the actual move remains outstanding.
-      const requested = issue.topic === "mars" && row.manual && own && decision.action === "mars";
       // An expired follow-up is still a recorded answer for the count that scheduled it.
       const scheduled = own && decision.action === "snooze" && decision.evidence === issue.evidence;
-      if (issue.state !== "Open" || requested || scheduled) {
+      if (issue.state !== "Open" || scheduled) {
         if (own) reviewers.add(decision.actorName);
       } else if (!row.noAction) {
         row.needsAnswer = true;
       }
     }
-    if (row.issues.length) total++;
+    if (discrepancies.length) total++;
+    if (physical) {
+      row.issues = discrepancies;
+      row.history = row.history.filter(h => physicalTopic(h.topic) || h.topic === "unit");
+    }
     if (row.needsAnswer) remaining++;
     row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible, row.marsRequest, row.detail]);
   }
@@ -559,8 +577,9 @@ async function report(tx: Tx, id: string) {
     },
     dispatch: run.dispatchDate,
     day,
+    startedAt: run.startedAt.toISOString(),
     open: !!run.active,
-    editable,
+    editable: physical ? !!run.finishedAt && !!snap : editable,
     available: !!snap,
     scans: run.observations.length,
     zeroScanClose,
@@ -577,10 +596,10 @@ async function report(tx: Tx, id: string) {
   };
 }
 export async function reconciliationProgress(tx: Tx, id: string) {
-  return (await report(tx, id)).reconciliation;
+  return (await report(tx, id, "reconciliation")).reconciliation;
 }
 export async function pendingReceipts(tx: Tx, id: string) {
-  const previous = await report(tx, id);
+  const previous = await report(tx, id, "reconciliation");
   return previous.rows.filter(
     (row) =>
       !row.observed &&
@@ -589,17 +608,19 @@ export async function pendingReceipts(tx: Tx, id: string) {
   );
 }
 export type ReviewReport = Awaited<ReturnType<typeof report>>;
-export function reviewReport(id: string) {
-  return prisma.$transaction((tx) => report(tx, id), { isolationLevel: "RepeatableRead", timeout: 20000 });
+export function reviewReport(id: string, view: "results" | "reconciliation" = "results") {
+  return prisma.$transaction((tx) => report(tx, id, view), { isolationLevel: "RepeatableRead", timeout: 20000 });
 }
 
 export type ReviewInput = {
+  view?: "reconciliation";
+  tasks?: FollowUp[];
   id: string;
   identity: string;
   version: string;
   topic: string;
   note: string;
-  choice: "note" | "resolve" | "reopen" | "snooze" | "mars" | "undo" | "moved" | "no_action" | "undo_no_action";
+  choice: "refer" | "short_ship" | "note" | "resolve" | "reopen" | "snooze" | "mars" | "undo" | "moved" | "no_action" | "undo_no_action";
   hours?: number;
 };
 export async function recordReview(input: ReviewInput, actor: { id: string; role: string; name: string }) {
@@ -610,17 +631,27 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
   return prisma.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT id FROM "PropertyAudit" WHERE id=${id} FOR UPDATE`;
-      const data = await report(tx, id);
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(79019412)`;
+      const data = await report(tx, id, input.view);
+      if (input.view === "reconciliation" && (data.open || !data.available || (topic !== "unit" && !physicalTopic(topic))))
+        throw new RelayError("Choose a discrepancy from a completed audit.", 409);
       const row = data.rows.find((r) => r.identity === identity);
       const checkoff = checklistActions.includes(choice);
-      if ((checkoff || ["resolve", "reopen", "snooze"].includes(choice)) && (data.open || !data.available))
+      if ((checkoff || ["resolve", "reopen", "snooze", "refer", "short_ship"].includes(choice)) && (data.open || !data.available))
         throw new RelayError("Finish scanning a full audit before checking off items.", 409);
-      if ((!checkoff && !data.editable) || !row || row.version !== version)
+      if ((!checkoff && !data.editable && !physicalTopic(topic)) || !row || row.version !== version)
         throw new RelayError("This review changed. Refresh before saving.", 409);
       if (row.lpn)
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;
       const issue = row.issues.find((i) => i.topic === topic);
-      if (checkoff) {
+      if (choice === "refer" || choice === "short_ship") {
+        if (!physicalTopic(topic) || !issue || issue.state !== "Open" || !input.view)
+          throw new RelayError("Choose an open discrepancy.", 409);
+        if (choice === "short_ship" && !missingTopic(topic)) throw new RelayError("Choose a missing item.");
+        if (choice === "refer" && (!input.tasks?.length || input.tasks.some(t => !Object.hasOwn(followUps,t)) ||
+          new Set(input.tasks).size !== input.tasks.length))
+          throw new RelayError("Choose a follow-up task.");
+      } else if (checkoff) {
         if (topic !== "unit" || hours !== undefined || !(choice === "no_action" ? row.needsAnswer : row.noAction))
           throw new RelayError("Check the current reconciliation item.", 409);
       } else if (choice === "mars" || choice === "undo" || choice === "moved") {
@@ -655,11 +686,15 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
           identity,
           lpn: row.lpn,
           topic,
+          ...(choice === "refer" && { handoff: {
+            tasks: input.tasks!, orderNumber: row.orderNumber, sku: row.sku, trackingNumber: row.trackingNumber,
+            serialNumber: row.serialNumber, detail: row.detail, day: data.day,
+          } }),
           evidence: checkoff ? checklistEvidence(row) : issue?.evidence ?? "",
           actorId: actor.id,
           actorName: actor.name,
           owner: checkoff
-            ? row.issues.find((i) => i.state === "Open")?.owner ?? "Router"
+            ? row.issues.find((i) => physicalTopic(i.topic) && i.state === "Open")?.owner ?? "Router"
             : issue?.owner ?? (topic === "mars" ? "Warehouse" : "Router"),
           action: choice,
           note: note.trim(),

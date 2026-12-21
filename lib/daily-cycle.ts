@@ -253,17 +253,17 @@ async function readCycle(tx: Tx, day: string) {
   const answered = reviews.reduce((sum, r) => sum + r.answered, 0);
   const total = reviews.reduce((sum, r) => sum + r.total, 0);
   const reviewers = [...new Set(reviews.flatMap((r) => r.reviewers))];
-  const ready = !!walk?.finishedAt && reviews.length > 0;
-  const reviewLink = (pending ? walkLink(pending.id) : detail) + "&results=1";
+  const ready = reviews.length > 0;
+  const reviewLink = "/tools/reconciliation" + (ready ? "?id=" + encodeURIComponent((pending ?? reviews[0]).id) : "");
   const reconciliation: Step = {
-    name: "Review every flagged item",
+    name: "Account for physical discrepancies",
     done: ready && !pending,
     detail: ready
       ? [total ? answered + " of " + total + " answered" : "No flagged items",
           pending && !pending.remaining ? "Check snapshot" : "", ...reviewers].filter(Boolean).join(" · ")
       : walk ? "Finish scanning first" : "Waiting for audit",
     at: null,
-    href: ready ? reviewLink : detail,
+    href: reviewLink,
   };
   // Sync readiness guides creation. Count generation and finalization once, without
   // double-counting morning syncs or losing progress when a new walk begins.

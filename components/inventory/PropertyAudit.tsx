@@ -450,10 +450,10 @@ export function AuditHome({
       {latest && (
         <a
           className="flex flex-wrap gap-1 justify-between border border-base-300 rounded-xl p-4 hover:border-primary"
-          href={link(latest.id) + "&results=1"}
+          href={latest.active ? link(latest.id) + "&results=1" : "/tools/reconciliation?id=" + latest.id}
         >
           <strong>
-            {latest.active ? "Preview results · scanning still open" : "Reconciliation worklist"} →
+            {latest.active ? "Preview results · scanning still open" : "Open reconciliation"} →
           </strong>
           <span className="text-sm">
             Audit {warehouseCalendarDay(new Date(latest.startedAt))} · Dispatch {latest.dispatchDate}
@@ -736,7 +736,7 @@ export function AuditWalk({
           </p>
         </div>
         {run.mode === "walk" && (
-          <a className={open ? "btn btn-outline" : "btn btn-primary"} href={link(run.id) + "&results=1"}>
+          <a className={open ? "btn btn-outline" : "btn btn-primary"} href={open ? link(run.id) + "&results=1" : "/tools/reconciliation?id=" + run.id}>
             {open ? "Preview results" : "Open reconciliation"}
           </a>
         )}
@@ -792,8 +792,9 @@ export function AuditWalk({
                 <p className="whitespace-pre-wrap">{run.notes}</p>
               </>
             )}
-            <p>Scanning is closed. Open reconciliation to answer each flagged item.</p>
+            <p>Scanning is closed. Review missing items in Reconciliation. Manage follow-ups in the Worklist.</p>
           </div>
+          <a className="btn btn-sm btn-outline" href={link(run.id) + "&results=1"}>Audit results</a>
           <a className="btn btn-sm" href={path}>
             Prepare another audit
           </a>
@@ -864,7 +865,7 @@ export function AuditWalk({
                   <p className="text-sm">Your name, the time and this explanation will be saved with the audit.</p>
                 </>
               ) : (
-                <p>Keep the audit open to scan, or cancel it to start over. Finishing without scans requires an explanation and creates a reconciliation worklist.</p>
+                <p>Keep the audit open to scan, or cancel it to start over. Finishing without scans requires an explanation and opens reconciliation.</p>
               )
             )}
             {err && (

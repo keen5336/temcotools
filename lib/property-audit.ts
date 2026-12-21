@@ -6,6 +6,7 @@ import { isSthUnit, sthAuditPlan } from "./property-sth";
 import { missingTargets, sthPlan } from "./sth";
 import type { SthState } from "./sth-sync";
 import { marsEvidence, marsHold } from "./property-mars";
+import { carryWork } from "./property-work";
 import { pendingReceipts } from "./property-reviews";
 import { applyDirective, frozenDeliveries } from "./property-directives";
 import { labelPlan } from "./property-label-plan";
@@ -408,6 +409,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       });
       await tx.propertyReviewSnapshot.create({
         data: {
+          workCarry: priorReceipts && sources.previousAudit ? await carryWork(tx, sources.previousAudit) : [],
           staged: staged.map((f) => ({
             lpn: f.lpn,
             order: f.customerOrderNumber,
@@ -637,6 +639,7 @@ export async function finishAudit(id: string, actor: string, count: number, note
       throw new RelayError("Refresh and review the latest scans before completing.", 409);
     if (actual === 0 && !notes.trim())
       throw new RelayError("Explain why you are finishing without scans.");
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(79019412)`;
     const now = new Date();
     await tx.propertyUnit.updateMany({
       where: { lastAuditId: { not: id }, unverifiedSince: null },
@@ -646,7 +649,7 @@ export async function finishAudit(id: string, actor: string, count: number, note
       where: { id },
       data: { finishedAt: now, finishedBy: actor, notes: notes.trim(), active: null },
     });
-  });
+  }, { timeout: 20000 });
 }
 
 export function cancelEmpty(id: string, actor: string) {

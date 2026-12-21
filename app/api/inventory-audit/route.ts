@@ -26,14 +26,16 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("waves") }),
   z.object({ action: z.literal("previewRecovery"), waveId: z.string().min(1).max(100) }),
   z.object({ action: z.literal("recover"), waveId: z.string().min(1).max(100), digest: z.string().length(64) }),
-  z.object({ action: z.literal("results"), id }),
+  z.object({ action: z.literal("results"), id, view: z.literal("reconciliation").optional() }),
   z.object({
     action: z.literal("review"),
+    view: z.literal("reconciliation").optional(),
+    tasks: z.array(z.enum(["dock","freight","replacement","short"])).max(4).optional(),
     id,
     identity: z.string().min(1).max(2000),
     version: z.string().length(64),
     topic: z.string().min(1).max(30),
-    choice: z.enum(["resolve", "note", "snooze", "reopen", "mars", "undo", "moved", "no_action", "undo_no_action"]),
+    choice: z.enum(["refer", "short_ship", "resolve", "note", "snooze", "reopen", "mars", "undo", "moved", "no_action", "undo_no_action"]),
     note: z
       .string()
       .trim()
@@ -79,9 +81,9 @@ export async function POST(request: NextRequest) {
         return relayReply({ id: await recoverWave(data.waveId, data.digest, user.id) });
       case "review":
         await recordReview(data, { id: user.id, role: user.role, name: session.displayName || user.id });
-        return relayReply(await reviewReport(data.id));
+        return relayReply(await reviewReport(data.id, data.view));
       case "results":
-        return relayReply(await reviewReport(data.id));
+        return relayReply(await reviewReport(data.id, data.view));
       case "preview":
         return relayReply(await previewAudit(data.dispatch));
       case "begin":

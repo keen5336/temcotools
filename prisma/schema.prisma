@@ -1096,6 +1096,9 @@ model SthSync {
 
 // Append-only reconciliation decisions. The physical count is never edited.
 model PropertyReviewEvent {
+  priority String?
+  handoff Json?
+  dueDay String?
   id String @id @default(uuid())
   auditId String
   identity String
@@ -1115,6 +1118,7 @@ model PropertyReviewEvent {
 }
 
 model PropertyReviewSnapshot {
+  workCarry Json?
   priorScans Json
   staged Json
   deliveries Json

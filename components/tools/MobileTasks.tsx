@@ -4,6 +4,8 @@ import { useFavorites } from "./FavoritesProvider";
 import Star from "./Star";
 
 const icons: Record<string, string> = {
+  reconciliation: "M4 12l5 5L20 6 M4 5h5 M15 19h5",
+  worklist: "M7 6h14 M7 12h14 M7 18h14 M3 6h.1 M3 12h.1 M3 18h.1",
   parts: "M3 6h18v5H3z M5 11v10h14V11 M9 15h6 M8 3h8v3",
   finals: "M8 5H5v16h14V5h-3 M8 3h8v4H8z M8 14l3 3 5-6",
   "scan-lists": "M3 8V4h4 M17 4h4v4 M3 16v4h4 M17 20h4v-4 M6 9v6 M10 9v6 M13 9v6 M18 9v6",
