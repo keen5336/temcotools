@@ -2,9 +2,9 @@ export default function AuditSteps({ stage }: { stage: 0 | 1 | 2 | 3 }) {
   return (
     <ol
       aria-label="Audit progress"
-      className="grid grid-cols-4 gap-1 sm:gap-3 text-xs sm:text-sm print:hidden"
+      className="grid grid-cols-3 gap-1 sm:gap-3 text-xs sm:text-sm print:hidden"
     >
-      {["Prepare", "Scan", "Finish", "Reconcile"].map((name, i) => (
+      {["Prepare", "Scan", "Finish scanning"].map((name, i) => (
         <li
           key={name}
           aria-current={stage === i ? "step" : undefined}

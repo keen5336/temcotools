@@ -248,6 +248,13 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(open.openId, id);
     assert.ok(open.stagingReady && open.inventoryReady && open.dmpReady && open.sthReady && !open.ready);
     const firstReview=await reviewReport(id);
+    const reviewer = { id: actor, name: "Test manager", role: "manager" };
+    const operator = { ...reviewer, role: "user" };
+    const skip = (row: { identity: string; version: string }) => ({
+      id, identity: row.identity, version: row.version, topic: "unit", choice: "no_action" as const, note: "",
+    });
+    assert.equal(firstReview.reconciliation.complete, false);
+    await assert.rejects(recordReview(skip(firstReview.rows[0]), reviewer), /Finish scanning/);
     assert.ok(firstReview.rows.find(r=>r.lpn==="LPN2")?.critical);
     assert.equal(firstReview.rows.find(r=>r.lpn==="LPN3"),undefined);
     // A later receipt cannot change the expectation for an earlier count.
@@ -294,12 +301,45 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await auditNote(id, "LPN2", "Check route");
     await assert.rejects(finishAudit(id, actor, 3, ""));
     const ongoing = await dailyCycle();
-    assert.equal(ongoing.percent, 86);
+    assert.equal(ongoing.percent, 75);
     assert.equal(ongoing.live?.count, 5);
     assert.deepEqual(ongoing.live?.operators, ["Fixture", "Operator unavailable"]);
     await finishAudit(id, actor, 5, "Test");
     const finished = await dailyCycle();
-    assert.equal(finished.percent, 100);
+    assert.equal(finished.live?.closed, true);
+    assert.equal(finished.percent, 88);
+    assert.ok(finished.next.href.includes(id + "&results=1"));
+    const results = await reviewReport(id);
+    const critical = results.rows.find(r => r.lpn === "LPN2")!;
+    assert.ok(critical.critical && critical.needsAnswer);
+    assert.equal(results.reconciliation.remaining, results.rows.filter(r => r.needsAnswer).length);
+    await assert.rejects(recordReview(skip(critical), operator), /Manager/);
+    await assert.rejects(recordReview({ ...skip(critical), topic: "mars" }, reviewer), /current/);
+    await recordReview({ ...skip(critical), choice: "note", note: "Investigating" }, reviewer);
+    await assert.rejects(recordReview(skip(critical), reviewer), /changed/);
+    const withNote = await reviewReport(id);
+    assert.deepEqual(withNote.reconciliation, results.reconciliation);
+    const unknown = withNote.rows.find(r => r.kind === "Unknown")!;
+    await recordReview({ ...skip(unknown), choice: "resolve", topic: "unknown", note: "Identified" }, reviewer);
+    const resolved = await reviewReport(id);
+    assert.equal(resolved.reconciliation.remaining, withNote.reconciliation.remaining - 1);
+    const identified = resolved.rows.find(r => r.identity === unknown.identity)!;
+    await assert.rejects(recordReview(skip(identified), reviewer), /current/);
+    await recordReview({ ...skip(identified), choice: "reopen", topic: "unknown", note: "Verify" }, reviewer);
+    const reopened = await reviewReport(id);
+    assert.equal(reopened.reconciliation.remaining, withNote.reconciliation.remaining);
+    for (const row of reopened.rows.filter(r => r.needsAnswer)) {
+      await recordReview(skip(row), reviewer);
+    }
+    const checked = await reviewReport(id);
+    const answered = checked.rows.find(r => r.lpn === "LPN2")!;
+    assert.ok(checked.reconciliation.complete && answered.noAction && !answered.needsAnswer);
+    assert.deepEqual(checked.reconciliation.reviewers, ["Test manager"]);
+    assert.ok(answered.issues.some(i => i.topic === "critical" && i.state === "Open"));
+    assert.equal(answered.history[0].until, "");
+    assert.equal((await dailyCycle()).percent, 100);
+    await recordReview({ ...skip(answered), choice: "undo_no_action" }, reviewer);
+    assert.equal((await dailyCycle()).reconciliation?.answered, checked.reconciliation.total - 1);
     assert.equal(finished.phases[0].steps.at(-1)?.detail, "Fixture");
     await assert.rejects(record("LPN2"));
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN2")?.note, "Check route");
@@ -314,6 +354,17 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       dispatch,
     );
     await finishAudit(again, actor, 1, "");
+    assert.ok((await dailyCycle()).next.href.includes(id));
+    const previous = await reviewReport(id);
+    const stillOpen = previous.rows.find(r => r.lpn === "LPN2")!;
+    assert.equal(stillOpen.needsAnswer, true);
+    assert.equal(previous.editable, false);
+    await recordReview(skip(stillOpen), reviewer);
+    assert.equal((await reviewReport(id)).reconciliation.complete, true);
+    const repeat = await reviewReport(again);
+    assert.ok(repeat.rows.every(r => !r.noAction && !r.history.some(h => h.action === "no_action")));
+    assert.ok(repeat.reconciliation.remaining > 0);
+    assert.ok((await dailyCycle()).next.href.includes(again));
     assert.equal((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince, null);
     assert.equal((await auditDetail(id)).observations.length, 5);
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN3")?.receivedDate, null);
@@ -381,8 +432,6 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const found = await observe({ value: lpn, operationId: randomUUID(), source: "scanner", id: next }, actor);
     assert.equal(found.line!.expected, false);
     assert.match(found.line!.labelReason, /STH delivered/);
-    const reviewer={id:actor,name:"Test manager",role:"manager"};
-    const operator={...reviewer,role:"user"};
     const resultRow=async(id:string,lpn:string)=>(await reviewReport(id)).rows.find(r=>r.lpn===lpn)!;
     const historical=await reviewReport(third);
     assert.equal(historical.editable,false);
@@ -481,7 +530,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const newer = await previewAudit(dispatch);
     assert.ok(!newer.ready && !newer.dmpReady && !newer.sthReady);
     // A refresh after close must not erase a completed walk.
-    assert.equal((await dailyCycle()).percent, 100);
+    assert.ok((await dailyCycle()).phases[0].steps.every(step => step.done));
     // Simulate an earlier walk that stayed open and a recovered Pick Wave today.
     await prisma.propertyAudit.updateMany({ where: { mode: "walk" }, data: { startedAt: new Date(0) } });
     await prisma.propertyAudit.update({where:{id:checkMars},data:{active:"warehouse",finishedAt:null,startedAt:new Date(1000)}});
@@ -490,7 +539,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(rollover.live, null);
     assert.equal(rollover.partial?.count, 4);
     assert.equal(rollover.done, 3);
-    assert.equal(rollover.percent, 43);
+    assert.equal(rollover.percent, 38);
     assert.ok(rollover.next.href.includes(checkMars));
     await prisma.propertyAudit.update({where:{id:checkMars},data:{active:null,finishedAt:new Date()}});
     assert.equal((await dailyCycle()).done, 3);

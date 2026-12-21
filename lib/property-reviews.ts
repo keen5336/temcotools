@@ -51,6 +51,8 @@ export type ResultRow = Receipt & {
   previous: string;
   detail: string;
   issues: Issue[];
+  needsAnswer: boolean;
+  noAction: boolean;
   category: string;
   critical: string;
   marsRequest: string;
@@ -97,6 +99,15 @@ export function makeIssue(
     until,
     state: until ? "Snoozed" : applies && decision?.action === "resolve" ? "Resolved" : "Open",
   };
+}
+
+const checklistActions = ["no_action", "undo_no_action"];
+
+// Keep the checkmark separate from operational status (especially missing units and MARS).
+// A new finding or an explicit reopening needs a fresh answer. Notes don't change an answer.
+function checklistEvidence(row: ResultRow) {
+  const decision = row.history.find((h) => h.action !== "note" && !checklistActions.includes(h.action));
+  return hash([row.issues.map((i) => i.evidence), decision?.id]);
 }
 
 async function report(tx: Tx, id: string) {
@@ -186,7 +197,17 @@ async function report(tx: Tx, id: string) {
     else unknown.set(o.value, (unknown.get(o.value) ?? 0) + 1);
   }
   const events = await tx.propertyReviewEvent.findMany({
-    where: { createdAt: { lte: now }, OR: [{ auditId: id }, { lpn: { in: [...known.keys()] } }] },
+    where: {
+      OR: [
+        // An older count can still be checked off after the next walk begins.
+        { auditId: id, action: { in: checklistActions } },
+        {
+          action: { notIn: checklistActions },
+          createdAt: { lte: now },
+          OR: [{ auditId: id }, { lpn: { in: [...known.keys()] } }],
+        },
+      ],
+    },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
   const histories = new Map<string, PropertyReviewEvent[]>();
@@ -216,6 +237,8 @@ async function report(tx: Tx, id: string) {
       note: line?.note ?? "",
       detail: "",
       issues: [],
+      needsAnswer: false,
+      noAction: false,
       category: "",
       critical: "",
       marsRequest: "",
@@ -400,6 +423,7 @@ async function report(tx: Tx, id: string) {
         );
       } else if (depart && !conflict && !row.manual && !row.moved && !line?.route) {
         row.category = "Verify departure";
+        issue("departure", "Verify with route team", "Warehouse", id);
         row.detail = isSth
           ? "STH · " + shippingRow?.scheduledDeliveryDate
           : "DMP · " + (dmp.date || dmp.latest?.d.day);
@@ -494,10 +518,40 @@ async function report(tx: Tx, id: string) {
     row.category = "Manifest";
     issue("manifest", "No LPN match", "Warehouse");
   }
-  for (const row of rows)
+  let total = 0;
+  let remaining = 0;
+  const reviewers = new Set<string>();
+  for (const row of rows) {
+    const history = histories.get(row.identity) ?? [];
+    const check = history.find((e) => checklistActions.includes(e.action));
+    row.noAction = check?.action === "no_action" && check.evidence === checklistEvidence(row);
+    if (row.noAction && check) reviewers.add(check.actorName);
+    for (const issue of row.issues) {
+      const decision = history.find((e) => e.topic === issue.topic && e.action !== "note");
+      const own = decision?.auditId === id;
+      // A manager's request answers the MARS question, but the actual move remains outstanding.
+      const requested = issue.topic === "mars" && row.manual && own && decision.action === "mars";
+      // An expired follow-up is still a recorded answer for the count that scheduled it.
+      const scheduled = own && decision.action === "snooze" && decision.evidence === issue.evidence;
+      if (issue.state !== "Open" || requested || scheduled) {
+        if (own) reviewers.add(decision.actorName);
+      } else if (!row.noAction) {
+        row.needsAnswer = true;
+      }
+    }
+    if (row.issues.length) total++;
+    if (row.needsAnswer) remaining++;
     row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible, row.marsRequest, row.detail]);
+  }
   return {
     id,
+    reconciliation: {
+      total,
+      answered: total - remaining,
+      remaining,
+      complete: !!run.finishedAt && !!snap && remaining === 0,
+      reviewers: [...reviewers],
+    },
     dispatch: run.dispatchDate,
     day,
     open: !!run.active,
@@ -515,6 +569,9 @@ async function report(tx: Tx, id: string) {
     rows,
     gaps: sources.unmatchedLines ?? 0,
   };
+}
+export async function reconciliationProgress(tx: Tx, id: string) {
+  return (await report(tx, id)).reconciliation;
 }
 export async function pendingReceipts(tx: Tx, id: string) {
   const previous = await report(tx, id);
@@ -536,7 +593,7 @@ export type ReviewInput = {
   version: string;
   topic: string;
   note: string;
-  choice: "note" | "resolve" | "reopen" | "snooze" | "mars" | "undo" | "moved";
+  choice: "note" | "resolve" | "reopen" | "snooze" | "mars" | "undo" | "moved" | "no_action" | "undo_no_action";
   hours?: number;
 };
 export async function recordReview(input: ReviewInput, actor: { id: string; role: string; name: string }) {
@@ -549,12 +606,18 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
       await tx.$queryRaw`SELECT id FROM "PropertyAudit" WHERE id=${id} FOR UPDATE`;
       const data = await report(tx, id);
       const row = data.rows.find((r) => r.identity === identity);
-      if (!data.editable || !row || row.version !== version)
+      const checkoff = checklistActions.includes(choice);
+      if ((checkoff || ["resolve", "reopen", "snooze"].includes(choice)) && (data.open || !data.available))
+        throw new RelayError("Finish scanning a full audit before checking off items.", 409);
+      if ((!checkoff && !data.editable) || !row || row.version !== version)
         throw new RelayError("This review changed. Refresh before saving.", 409);
       if (row.lpn)
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;
       const issue = row.issues.find((i) => i.topic === topic);
-      if (choice === "mars" || choice === "undo" || choice === "moved") {
+      if (checkoff) {
+        if (topic !== "unit" || hours !== undefined || !(choice === "no_action" ? row.needsAnswer : row.noAction))
+          throw new RelayError("Check the current reconciliation item.", 409);
+      } else if (choice === "mars" || choice === "undo" || choice === "moved") {
         if (
           topic !== "mars" ||
           !row.eligible ||
@@ -573,7 +636,7 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
         if (choice === "resolve" && topic === "age")
           throw new RelayError("Choose a follow-up time for storage approval.");
       }
-      if (!note.trim() && choice !== "moved") throw new RelayError("Add a note explaining the decision.");
+      if (!checkoff && !note.trim() && choice !== "moved") throw new RelayError("Add a note explaining the decision.");
       if (
         choice === "snooze" &&
         (!hours || ![24, 48, 168, 336, 720].includes(hours) || (!["age"].includes(topic) && hours > 48))
@@ -586,10 +649,12 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
           identity,
           lpn: row.lpn,
           topic,
-          evidence: issue?.evidence ?? "",
+          evidence: checkoff ? checklistEvidence(row) : issue?.evidence ?? "",
           actorId: actor.id,
           actorName: actor.name,
-          owner: issue?.owner ?? (topic === "mars" ? "Warehouse" : "Router"),
+          owner: checkoff
+            ? row.issues.find((i) => i.state === "Open")?.owner ?? "Router"
+            : issue?.owner ?? (topic === "mars" ? "Warehouse" : "Router"),
           action: choice,
           note: note.trim(),
           until,

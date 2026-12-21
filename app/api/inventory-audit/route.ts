@@ -33,7 +33,7 @@ const input = z.discriminatedUnion("action", [
     identity: z.string().min(1).max(2000),
     version: z.string().length(64),
     topic: z.string().min(1).max(30),
-    choice: z.enum(["resolve", "note", "snooze", "reopen", "mars", "undo", "moved"]),
+    choice: z.enum(["resolve", "note", "snooze", "reopen", "mars", "undo", "moved", "no_action", "undo_no_action"]),
     note: z
       .string()
       .trim()

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { reconciliationProgress } from "./property-reviews";
 import { previewAudit } from "./property-audit";
 
 const audit = "/tools/inventory-audit";
@@ -158,11 +159,38 @@ async function readCycle(tx: Tx, day: string) {
     walk?.finishedAt ? detail + "&results=1" : detail,
     walk ? "In progress" : "Waiting for audit",
   );
-  const progress = cycleProgress([{ name: "Inventory audit", steps }]);
+  // Each full count owns its checklist, even if a second walk starts the same day.
+  const closed = walk ? await tx.propertyAudit.findMany({
+    where: { mode: "walk", startedAt: { gte: new Date(day + "T00:00:00Z") }, finishedAt: { not: null } },
+    orderBy: { startedAt: "asc" },
+    select: { id: true, startedAt: true },
+  }) : [];
+  const reviews = await Promise.all(closed.filter((c) => warehouseCalendarDay(c.startedAt) === day)
+    .map(async (c) => ({ id: c.id, ...await reconciliationProgress(tx, c.id) })));
+  const pending = reviews.find((r) => !r.complete);
+  const answered = reviews.reduce((sum, r) => sum + r.answered, 0);
+  const total = reviews.reduce((sum, r) => sum + r.total, 0);
+  const reviewers = [...new Set(reviews.flatMap((r) => r.reviewers))];
+  const ready = !!walk?.finishedAt && reviews.length > 0;
+  const reviewLink = (pending ? walkLink(pending.id) : detail) + "&results=1";
+  const reconciliation: Step = {
+    name: "Review every flagged item",
+    done: ready && !pending,
+    detail: ready
+      ? [total ? answered + " of " + total + " answered" : "No flagged items",
+          pending && !pending.remaining ? "Check snapshot" : "", ...reviewers].filter(Boolean).join(" · ")
+      : walk ? "Finish scanning first" : "Waiting for audit",
+    at: null,
+    href: ready ? reviewLink : detail,
+  };
+  const progress = cycleProgress([
+    { name: "Inventory audit", steps },
+    { name: "Reconciliation", steps: [reconciliation] },
+  ]);
   const next = earlier
     ? { label: "Review earlier count", href: walkLink(earlier.id) }
     : walk?.finishedAt
-      ? { label: "View results", href: detail + "&results=1" }
+      ? { label: pending ? "Reconcile items" : "View results", href: reviewLink }
       : walk
         ? { label: "View live count", href: detail }
         : { label: plan?.ready ? "Begin audit" : "Prepare audit", href: audit };
@@ -171,7 +199,8 @@ async function readCycle(tx: Tx, day: string) {
     day,
     dispatch,
     next,
-    live,
+    live: live && { ...live, closed: !!walk?.finishedAt },
+    reconciliation: ready ? { answered, total, href: reviewLink } : null,
     earlier: earlier ? warehouseCalendarDay(earlier.startedAt) : null,
     partial: recovery ? { ...activity(recovery.id), href: walkLink(recovery.id) } : null,
   };

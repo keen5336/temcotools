@@ -18,7 +18,7 @@ function date(day: string, short = false) {
     timeZone: WAREHOUSE_TIMEZONE,
   });
 }
-function activity(value: NonNullable<DailyCycle["live"]>) {
+function activity(value: Pick<NonNullable<DailyCycle["live"]>, "count" | "operators">) {
   return (
     value.count +
     (value.count === 1 ? " scan" : " scans") +
@@ -151,8 +151,18 @@ export default function DailyProgress() {
             )}
             {data.live && (
               <p className="mt-2 text-sm break-words">
-                {activity(data.live)} · {complete ? "Count closed" : "Scanning open"}
+                {activity(data.live)} · {data.live.closed ? "Audit complete" : "Scanning open"}
               </p>
+            )}
+            {data.reconciliation && data.reconciliation.total > 0 && (
+              <a className="mt-3 block text-sm hover:underline" href={data.reconciliation.href}>
+                <span className="flex flex-wrap justify-between gap-x-2">
+                  <b>Reconciliation</b>
+                  <span>{data.reconciliation.answered} of {data.reconciliation.total} answered →</span>
+                </span>
+                <progress aria-label="Reconciliation items answered" className="progress progress-success w-full h-2"
+                  value={data.reconciliation.answered} max={data.reconciliation.total} />
+              </a>
             )}
             {data.partial && (
               <a
@@ -170,7 +180,7 @@ export default function DailyProgress() {
                 <h3 className="text-xs tracking-wider font-bold uppercase text-base-content/70">
                   {phase.name} · CT
                 </h3>
-                <ul className="mt-1 grid gap-x-5 sm:grid-cols-2">
+                <ul className={"mt-1 grid gap-x-5 " + (phase.steps.length > 1 ? "sm:grid-cols-2" : "")}>
                   {phase.steps.map((step) => (
                     <li key={step.name} className="min-w-0">
                       <a

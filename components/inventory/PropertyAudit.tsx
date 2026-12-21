@@ -782,8 +782,8 @@ export function AuditWalk({
       {run.mode === "walk" && !open && (
         <section className="alert alert-success">
           <div>
-            <strong>Scanning finished</strong>
-            <p>The count is saved. Follow up on exceptions in reconciliation.</p>
+            <strong>Audit complete</strong>
+            <p>Scanning is closed. Open reconciliation to answer each flagged item.</p>
           </div>
           <a className="btn btn-sm" href={path}>
             Prepare another audit

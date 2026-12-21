@@ -14,6 +14,8 @@ const time = (s: string) =>
       })
     : "—";
 const labels = {
+  no_action: "No action today",
+  undo_no_action: "Returned to worklist",
   note: "Added note",
   mars: "Requested MARS",
   moved: "Confirmed move to MARS",
@@ -24,6 +26,7 @@ const labels = {
 };
 const tabs = [
   "Worklist",
+  "Answered",
   "Critical missing",
   "Warehouse",
   "Router",
@@ -55,7 +58,9 @@ function include(row: ResultRow, tab: Tab) {
     case "Router":
       return row.issues.some((i) => i.owner === tab && i.state === "Open");
     case "Worklist":
-      return row.issues.some((i) => i.state === "Open");
+      return row.needsAnswer;
+    case "Answered":
+      return row.issues.length > 0 && !row.needsAnswer;
     default:
       return row.issues.some((i) => i.state === tab);
   }
@@ -80,12 +85,14 @@ function Editor({
   r,
   manager,
   editable,
+  open,
   busy,
   submit,
 }: {
   r: ResultRow;
   manager: boolean;
   editable: boolean;
+  open: boolean;
   busy: boolean;
   submit: (c: Command, note: string) => void;
 }) {
@@ -135,7 +142,8 @@ function Editor({
       {editable && (
         <div className="space-y-3">
           {button("Add note", "note", "unit")}
-          {manager &&
+          {command.choice === "note" && <p className="text-xs">A note adds context and leaves the checklist unchanged.</p>}
+          {manager && !open &&
             r.issues
               .filter((i) => i.topic !== "mars")
               .map((i) => (
@@ -223,7 +231,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
     [busy, wait] = useState(false),
     [message, tell] = useState(""),
     [error, warn] = useState("");
-  const { rows } = data;
+  const { rows, reconciliation } = data;
   const scanned = rows.filter((r) => r.observed);
   const appliances = scanned.filter((r) => r.kind === "Appliance"),
     sth = scanned.filter((r) => r.kind === "STH");
@@ -272,7 +280,9 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       if (!res.ok) throw Error(body.error || "Refresh to check the review.");
       setData(body);
       select("");
-      tell(change ? "Decision saved." : "Results refreshed.");
+      tell(change?.choice === "no_action" ? "Checked off for this audit. Undo from Answered."
+        : change?.choice === "undo_no_action" ? "Returned to Worklist."
+        : change ? "Decision saved." : "Results refreshed.");
     } catch (e) {
       warn((e as Error).message);
     } finally {
@@ -289,7 +299,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           </a>
           <h1 className="text-2xl font-bold">Audit results · {data.day}</h1>
           <p>
-            {data.open ? "Walk in progress" : "Completed walk"} · Dispatch {data.dispatch} · Central time
+            {data.open ? "Walk in progress" : "Audit complete"} · Dispatch {data.dispatch} · Central time
           </p>
         </div>
         <div className="flex gap-2 no-paper">
@@ -305,10 +315,33 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
       {data.open ? <div className="alert alert-warning no-paper">
         <p><b>Scanning is still open.</b> These results are provisional. Finish the count when everyone is done. You can resolve exceptions later.</p>
         <a className="btn btn-primary" href={"/tools/inventory-audit?id=" + data.id + "&finish=1"}>{data.scans ? "Finish scanning" : "Cancel empty audit"}</a>
-      </div> : <div className="flex flex-wrap items-center justify-between gap-2 no-paper">
-        <p>Scanning finished. You can start another audit with follow-ups still open.</p>
-        <a className="btn btn-outline" href="/tools/inventory-audit">Audit dashboard</a>
-      </div>}
+      </div> : data.available && (
+        <section className="rounded-xl border border-base-300 bg-base-100 p-4 space-y-2" aria-label="Reconciliation">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-bold">
+              {reconciliation.complete ? "✓ Reconciliation complete" : "Reconciliation"}
+            </h2>
+            <span role="status" className="text-sm tabular-nums font-semibold">
+              {reconciliation.total
+                ? reconciliation.answered + " of " + reconciliation.total + " answered · " + reconciliation.remaining + " left"
+                : "No flagged items"}
+            </span>
+          </div>
+          <progress
+            className={"progress block h-2 w-full " + (reconciliation.complete ? "progress-success" : "progress-primary")}
+            aria-label="Items answered" value={reconciliation.total ? reconciliation.answered : 1}
+            max={reconciliation.total || 1}
+          />
+          <div className="flex flex-wrap gap-3 items-center justify-between text-sm">
+            <p className="max-w-2xl">
+              {reconciliation.complete
+                ? "Every flagged item has an answer. Open issues and follow-ups stay visible in their own tabs."
+                : "Review each item in Worklist. No action today checks off all remaining issues on that item for this audit only. It doesn’t resolve or snooze them."}
+            </p>
+            <a className="btn btn-sm btn-outline no-paper" href="/tools/inventory-audit">Audit dashboard</a>
+          </div>
+        </section>
+      )}
       {count("Critical missing") > 0 && (
         <div
           role="status"
@@ -387,7 +420,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           The original sync snapshot is unavailable. Review the raw scans before drawing conclusions.
         </p>
       ) : !data.editable ? (
-        <p className="alert">Historical results · make decisions on the latest audit.</p>
+        <p className="alert">Earlier audit · You can check off items here. Make changes to inventory instructions on the latest audit.</p>
       ) : (
         data.open && (
           <p className="text-sm">
@@ -424,6 +457,9 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           onChange={(e) => search(e.target.value)}
         />
       </div>
+      {tab === "Answered" && (
+        <p className="text-sm">These items have an answer. Undo “No action today” to return an item to Worklist.</p>
+      )}
       {tab === "Verify departure" && (
         <p>These units may have gone out. Verify with the route team before treating them as delivered.</p>
       )}
@@ -441,7 +477,10 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         </p>
       )}
       <div className="bg-base-100 rounded-xl border border-base-300 divide-y divide-base-300">
-        {!list.length && <p className="p-6">No items in this view.</p>}
+        {!list.length && <p className="p-6">
+          {query ? "No matches in this view." : tab === "Worklist" && reconciliation.complete
+            ? "All caught up. See Answered for decisions." : "No items in this view."}
+        </p>}
         {list.map((r) => (
           <div key={r.identity}>
             <article
@@ -485,6 +524,9 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                     · {i.reason} {i.until && "until " + time(i.until)}
                   </div>
                 ))}
+                {!!r.issues.length && !r.needsAnswer && (
+                  <p className="font-semibold text-success">✓ {r.noAction ? "No action today" : "Answered"}</p>
+                )}
                 {r.history[0] && (
                   <p className="text-xs">
                     {r.history[0].actorName} ·{" "}
@@ -492,14 +534,28 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                   </p>
                 )}
               </div>
-              <button
-                disabled={busy}
-                className="btn btn-sm btn-outline no-paper"
-                aria-expanded={selected === r.identity}
-                onClick={() => select(selected === r.identity ? "" : r.identity)}
-              >
-                {selected === r.identity ? "Close" : data.editable ? "Review" : "History"}
-              </button>
+              <div className="flex flex-wrap gap-2 lg:flex-col no-paper">
+                <button
+                  disabled={busy}
+                  className="btn btn-sm btn-outline"
+                  aria-expanded={selected === r.identity}
+                  onClick={() => select(selected === r.identity ? "" : r.identity)}
+                >
+                  {selected === r.identity ? "Close" : data.editable ? "Review" : "History"}
+                </button>
+                {manager && data.available && !data.open && (r.needsAnswer || r.noAction) && (
+                  <button
+                    className="btn btn-sm btn-soft"
+                    disabled={busy}
+                    onClick={() => update({
+                      id: data.id, identity: r.identity, version: r.version, topic: "unit", note: "",
+                      choice: r.noAction ? "undo_no_action" : "no_action",
+                    })}
+                  >
+                    {r.noAction ? "Undo no action" : "No action today"}
+                  </button>
+                )}
+              </div>
             </article>
             {selected === r.identity && (
               <div className="no-paper px-3 pb-3">
@@ -508,6 +564,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
                   r={r}
                   manager={manager}
                   editable={data.editable}
+                  open={data.open}
                   busy={busy}
                   submit={(cmd, note) =>
                     update({ id: data.id, identity: r.identity, version: r.version, note, ...cmd })
