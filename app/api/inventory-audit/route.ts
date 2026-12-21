@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
-import { recordReview, reviewReport } from "@/lib/property-reviews";
+import { previewRecovery, recoverWave, recoveryChoices } from "@/lib/property-recovery";
+import { recordReview, reviewReport, reviewManager } from "@/lib/property-reviews";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { relayBody, relayFailure, relayReply, relayUser } from "@/lib/api-relay/http";
@@ -22,6 +23,9 @@ const value = z
   .max(500)
   .refine((s) => !s.includes("\0"));
 const input = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("waves") }),
+  z.object({ action: z.literal("previewRecovery"), waveId: z.string().min(1).max(100) }),
+  z.object({ action: z.literal("recover"), waveId: z.string().min(1).max(100), digest: z.string().length(64) }),
   z.object({ action: z.literal("results"), id }),
   z.object({
     action: z.literal("review"),
@@ -66,6 +70,13 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) throw new RelayError("Check the audit, date and scan value.");
     const data = parsed.data;
     switch (data.action) {
+      case "waves":
+      case "previewRecovery":
+      case "recover":
+        if (!reviewManager(user.role)) throw new RelayError("A manager can recover a Pick Wave count.", 403);
+        if (data.action === "waves") return relayReply(await recoveryChoices());
+        if (data.action === "previewRecovery") return relayReply(await previewRecovery(data.waveId));
+        return relayReply({ id: await recoverWave(data.waveId, data.digest, user.id) });
       case "review":
         await recordReview(data, { id: user.id, role: user.role, name: session.displayName || user.id });
         return relayReply(await reviewReport(data.id));

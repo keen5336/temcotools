@@ -69,7 +69,7 @@ export async function auditHome() {
 
 async function preparation(tx: Tx, dispatch: string) {
   if (!parseLookup("date", dispatch)) throw new RelayError("Choose a valid dispatch date.");
-  const [wms, manifest, sync, sth, prior, expected] = await Promise.all([
+  const [wms, manifest, sync, sth, prior, expected, config, rules, recovery] = await Promise.all([
     tx.wmsInventorySync.findFirst({
       orderBy: { createdAt: "desc" },
       select: { id: true, createdAt: true, uniqueLpns: true, asnSummary: true },
@@ -77,7 +77,7 @@ async function preparation(tx: Tx, dispatch: string) {
     tx.routeManifestSnapshot.findFirst({
       where: { manifestDate: dispatch },
       orderBy: { revision: "desc" },
-      select: { id: true, revision: true, createdAt: true, lastLoadedAt: true, physicalCount: true },
+      select: { id: true, revision: true, createdAt: true, lastLoadedAt: true, physicalCount: true, routesJson: true },
     }),
     tx.dmpSync.findFirst({
       where: {
@@ -95,12 +95,25 @@ async function preparation(tx: Tx, dispatch: string) {
       select: { id: true, phase: true, state: true, startedAt: true, finishedAt: true, revision: true },
     }),
     tx.propertyAudit.findFirst({
-      where: { mode: { not: "cancelled" } },
+      where: { mode: { in: ["walk", "baseline"] } },
       orderBy: { startedAt: "desc" },
       select: { id: true, active: true },
     }),
     tx.propertyUnit.count(),
+    tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
+    tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
+    tx.propertyAudit.findFirst({ where: { mode: "recovery" }, orderBy: { startedAt: "desc" }, select: { id: true } }),
   ]);
+  const assignments = computeStagingPlan({
+    rules,
+    config: {
+      fillStrategy: config?.fillStrategy === "door_first" ? "door_first" : "letter_first",
+      doorDirection: config?.doorDirection === "desc" ? "desc" : "asc",
+      clearInactiveRoutes: false,
+    },
+    manifestRoutes: Array.isArray(manifest?.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
+  }).assignments.filter(a => a.onManifest).map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
+  const stagingReady = !!assignments.length && assignments.every(a => !!a.targetLane);
   const loaded = manifest?.lastLoadedAt ?? manifest?.createdAt;
   const plan = sync?.plan as SyncPlan | undefined;
   const inventoryReady = !!wms && isSameWarehouseDay(wms.createdAt) && wms.uniqueLpns > 0 && !!wms.asnSummary;
@@ -208,7 +221,10 @@ async function preparation(tx: Tx, dispatch: string) {
     marsBatchId: mars?.batchId ?? null,
     sthRevision: sth?.revision ?? null,
     sthUnmatched: sthReady && sthState ? missingTargets(sthState.targets ?? [], sthState.rows).length : 0,
+    // Partial counts update physical sightings but never replace a full reconciliation snapshot.
     previousAudit: prior?.id ?? null,
+    recoveryId: recovery?.id ?? null,
+    assignments,
     expected,
     dispatch,
     day: today,
@@ -221,7 +237,9 @@ async function preparation(tx: Tx, dispatch: string) {
     dmpMessage,
     sthReady,
     sthMessage,
-    ready: inventoryReady && manifestReady && dmpReady && sthReady && !prior?.active,
+    stagingReady,
+    openId: prior?.active ? prior.id : null,
+    ready: stagingReady && inventoryReady && manifestReady && dmpReady && sthReady && !prior?.active,
     digest: fingerprint(sources),
   };
 }
@@ -237,6 +255,7 @@ async function sthData(tx: Tx, id: string) {
 export async function beginAudit(dispatch: string, digest: string, actor: string) {
   return prisma.$transaction(
     async (tx) => {
+      await tx.$executeRaw`LOCK TABLE "PropertyAudit" IN SHARE ROW EXCLUSIVE MODE`;
       const check = await preparation(tx, dispatch);
       if (!check.ready || check.digest !== digest)
         throw new RelayError("Refresh preparation. Sources changed or an audit is already open.", 409);
@@ -244,7 +263,6 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       const manifest = await tx.routeManifestSnapshot.findUniqueOrThrow({
         where: { id: sources.manifestId! },
         select: {
-          routesJson: true,
           items: { where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" } },
         },
       });
@@ -257,14 +275,12 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           ].filter(Boolean),
         ),
       ];
-      const [combined, wms, config, rules, deliveries] = await Promise.all([
+      const [combined, wms, deliveries] = await Promise.all([
         sthData(tx, sources.sthId!),
         tx.wmsInventoryItem.findMany({
           where: { OR: [{ orderNumber: { in: orders } }, { lpn: { in: units.map((u) => u.lpn) } }] },
           select: inventoryFields,
         }),
-        tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
-        tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
         tx.dmpDelivery.findMany({
           where: { syncId: sources.dmpId! },
           select: { orderNumber: true, day: true, outcome: true, observation: true },
@@ -288,20 +304,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
             status: "",
           });
       const picks = matchManifestItemsToInventory(manifest.items, candidates);
-      const assignments = config
-        ? computeStagingPlan({
-            rules,
-            config: {
-              ...config,
-              fillStrategy: config.fillStrategy === "door_first" ? "door_first" : "letter_first",
-              doorDirection: config.doorDirection === "desc" ? "desc" : "asc",
-            },
-            manifestRoutes: Array.isArray(manifest.routesJson)
-              ? (manifest.routesJson as ManifestRouteSummary[])
-              : [],
-          }).assignments
-        : [];
-      const lanes = new Map(assignments.map((a) => [normalize(a.routeCode), a.targetLane ?? ""]));
+      const lanes = new Map(sources.assignments.map(a => [normalize(a.routeCode), a.targetLane ?? ""]));
       const orderHistory = new Map<string, string[]>();
       const evidence = new Map<string, Delivery[]>();
       for (const d of deliveries) {

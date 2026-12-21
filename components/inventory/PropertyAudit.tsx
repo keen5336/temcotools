@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import AuditSteps from "./AuditSteps";
+import type { recoveryChoices, previewRecovery } from "@/lib/property-recovery";
+import { useRef, useState, useMemo, useEffect } from "react";
 import { usePropertyLabels } from "./PropertyLabels";
 import { daysSinceReceipt } from "@/lib/property-age";
 import { warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
@@ -54,19 +56,135 @@ async function send<T>(data: object): Promise<T> {
   return result;
 }
 function label(run: { mode: string; finishedAt: string | null }) {
-  return run.mode === "baseline"
-    ? "Pick Wave baseline"
-    : run.mode === "cancelled"
-      ? "Cancelled"
-      : run.finishedAt
-        ? "Completed"
-        : "In progress";
+  return run.mode === "recovery"
+    ? "Partial count · Pick Wave"
+    : run.mode === "baseline"
+      ? "Pick Wave baseline"
+      : run.mode === "cancelled"
+        ? "Cancelled"
+        : run.finishedAt
+          ? "Completed"
+          : "In progress";
 }
 function matches(query: string, ...fields: string[]) {
   const q = query.trim().toUpperCase();
   return !q || fields.some((f) => f.toUpperCase().includes(q));
 }
-function Prepare({ tomorrow }: { tomorrow: string }) {
+function Recovery() {
+  type Wave = Wire<Awaited<ReturnType<typeof recoveryChoices>>>[number];
+  const [waves, setWaves] = useState<Wave[]>();
+  const [waveId, choose] = useState("");
+  const [review, show] = useState<Awaited<ReturnType<typeof previewRecovery>>>();
+  const [busy, wait] = useState(false);
+  const [error, warn] = useState("");
+  async function request(action: "waves" | "previewRecovery" | "recover", id = waveId) {
+    wait(true);
+    warn("");
+    try {
+      if (action === "waves") setWaves(await send({ action }));
+      else if (action === "previewRecovery") {
+        choose(id);
+        show(undefined);
+        if (id) show(await send({ action, waveId: id }));
+      } else if (review) {
+        const result = await send<{ id: string }>({ action, waveId, digest: review.digest });
+        window.location.assign(link(result.id));
+      }
+    } catch (e) {
+      warn((e as Error).message);
+      show(undefined);
+      choose("");
+      setWaves(undefined);
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <section className={panel}>
+      <h2 className="font-bold">Scanned in Pick Wave by mistake?</h2>
+      <p className="text-sm">
+        Recover a separate partial count from one day of scans. Only use a wave that everyone has finished
+        scanning.
+      </p>
+      {!waves ? (
+        <button className="btn btn-outline" disabled={busy} onClick={() => request("waves")}>
+          Review Pick Wave scans
+        </button>
+      ) : !waves.length ? (
+        <p>No unimported waves with scans in the last 14 days.</p>
+      ) : (
+        <select
+          className="select w-full"
+          aria-label="Choose Pick Wave"
+          disabled={busy}
+          value={waveId}
+          onChange={(e) => request("previewRecovery", e.target.value)}
+        >
+          <option value="">Choose a Pick Wave</option>
+          {waves.map((w) => (
+            <option key={w.id} value={w.id}>
+              {time(w.scans[0]?.createdAt)} CT · {w._count.scans} scans · {w.name}{" "}
+              {w.archivedAt ? "(archived)" : ""}
+            </option>
+          ))}
+        </select>
+      )}
+      {busy && <p role="status">Working…</p>}
+      {error && (
+        <p className="alert alert-error" role="alert">
+          {error}
+        </p>
+      )}
+      {review && (
+        <>
+          <div className="rounded-xl bg-base-200 p-3 text-sm space-y-1">
+            <b>
+              {time(review.first)} – {time(review.last)} CT
+            </b>
+            <p>
+              Dispatch {review.dispatch || "unknown"} · {review.scans} scans · {review.distinct} distinct
+              values
+            </p>
+            <p>
+              {review.identified} verified LPNs · {review.added} new to inventory · {review.unresolved}{" "}
+              unidentified scans
+            </p>
+            {!!review.unknown.length && (
+              <details>
+                <summary>Unidentified values</summary>
+                <p className="break-all">{review.unknown.join(" · ")}</p>
+              </details>
+            )}
+          </div>
+          <p className="text-sm">
+            This updates last seen for exact LPNs and keeps the original scan times. DMP and STH/MARS stay
+            unknown. No missing flags or labels will be generated. Each wave can be imported once.
+          </p>
+          <button
+            className="btn btn-primary w-full"
+            disabled={busy}
+            onClick={() => {
+              if (
+                confirm(
+                  "Save " +
+                    review.scans +
+                    " scans as a partial count and update " +
+                    review.identified +
+                    " LPNs?",
+                )
+              )
+                void request("recover");
+            }}
+          >
+            Save partial count
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Prepare({ tomorrow, today, blocked }: { tomorrow: string; today: string; blocked: boolean }) {
   const [dispatch, date] = useState(tomorrow);
   const [plan, setPlan] = useState<Plan>();
   const [error, setError] = useState("");
@@ -147,15 +265,37 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
       url: "/tools/dmp/sth?dispatch=" + encodeURIComponent(dispatch),
       text: plan?.sthReady
         ? "Completed " +
-          time(s?.sthAt) + " · " + s?.marsCount + " MARS requests at " + time(s?.marsAt) +
+          time(s?.sthAt) +
+          " · " +
+          s?.marsCount +
+          " MARS requests at " +
+          time(s?.marsAt) +
           (s?.sthUnmatched ? " · Unmatched work orders for review: " + s.sthUnmatched : "")
         : plan?.sthMessage || "Check the STH/MARS morning sync for this date.",
+    },
+    {
+      title: "Check staging lanes",
+      ok: plan?.stagingReady,
+      url: "/tools/staging-lanes?date=" + encodeURIComponent(dispatch),
+      text: plan?.stagingReady
+        ? s?.assignments.length + " routes have lanes in TemcoTools. Confirm WMS separately."
+        : !s?.assignments.length
+          ? "Load the manifest and check the saved lane rules."
+          : "Assign lanes for " +
+            s.assignments
+              .filter((a) => !a.targetLane)
+              .map((a) => a.routeCode)
+              .join(", "),
     },
   ];
   return (
     <section className={panel}>
+      <AuditSteps stage={0} />
       <div className="flex flex-wrap gap-3 items-center justify-between">
-        <h2 className="text-lg font-bold">Prepare audit</h2>
+        <div>
+          <h2 className="text-lg font-bold">Prepare audit</h2>
+          <p className="text-sm">Audit date {today} CT</p>
+        </div>
         <label className="text-sm">
           Dispatch date{" "}
           <input
@@ -172,9 +312,46 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
         </label>
       </div>
       <p className="text-sm opacity-75">
-        Refresh WMS and the manifest today (Central time), then run both Morning syncs for the selected
-        dispatch. You can run them in parallel and reuse all four sources for another walk today.
+        Refresh WMS and the manifest today, then run both Morning syncs for this dispatch. Once the checks
+        pass, choose Begin audit here and open Inventory Audit on your handheld.
       </p>
+      {(plan ? plan.openId : blocked) && (
+        <p className="text-sm font-semibold">
+          You can prepare now.{" "}
+          <a className="link" href={plan?.openId ? link(plan.openId) + "&finish=1" : path}>
+            Close the open count
+          </a>{" "}
+          to begin.
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="alert alert-error">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2 items-center justify-end">
+        <span className="text-sm mr-auto" role="status">
+          {plan
+            ? steps.filter((step) => step.ok).length + " of 5 ready"
+            : error
+              ? "Check failed"
+              : "Checking…"}
+        </span>
+        <button
+          className="btn btn-outline"
+          disabled={busy}
+          onClick={() => {
+            setPlan(undefined);
+            setError("");
+            update((n) => n + 1);
+          }}
+        >
+          Recheck
+        </button>
+        <button className="btn btn-primary" disabled={!plan?.ready || busy} onClick={begin}>
+          {busy ? "Starting…" : "Begin audit"}
+        </button>
+      </div>
       {steps.map((step, i) => (
         <div key={step.title} className="flex gap-3 items-start border-t border-base-300 pt-4">
           <span
@@ -194,37 +371,26 @@ function Prepare({ tomorrow }: { tomorrow: string }) {
           </a>
         </div>
       ))}
-      {error && (
-        <p role="alert" className="alert alert-error">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2 justify-end">
-        <button
-          className="btn btn-outline"
-          disabled={busy}
-          onClick={() => {
-            setPlan(undefined);
-            setError("");
-            update((n) => n + 1);
-          }}
-        >
-          Recheck
-        </button>
-        <button className="btn btn-primary" disabled={!plan?.ready || busy} onClick={begin}>
-          {busy ? "Starting…" : "Begin audit"}
-        </button>
-      </div>
     </section>
   );
 }
 
-export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: string }) {
+export function AuditHome({
+  initial,
+  tomorrow,
+  manager,
+}: {
+  initial: Home;
+  tomorrow: string;
+  manager: boolean;
+}) {
   const { mobile } = useExperience();
   const [stock, setStock] = useState(false),
     [query, search] = useState("");
   const latest = initial.runs.find((r) => r.mode === "walk");
   const open = initial.runs.find((r) => r.active);
+  const recovered = initial.runs.find((r) => r.mode !== "cancelled");
+  const stale = !!open && warehouseCalendarDay(new Date(open.startedAt)) !== initial.today;
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -240,13 +406,58 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
         </button>
       </header>
       {open && (
-        <a className="btn btn-primary btn-lg w-full" href={link(open.id)}>
-          Resume audit · {open.dispatchDate} →
+        <section
+          className={panel + (stale ? " border-l-4 border-l-warning" : " border-l-4 border-l-primary")}
+        >
+          <div className="flex flex-wrap gap-2 justify-between items-center">
+            <h2 className="text-xl font-bold">
+              {stale ? "An earlier count is still open" : "Scanning in progress"}
+            </h2>
+            <span className="badge badge-outline">{open._count.observations} scans</span>
+          </div>
+          <p>
+            <b>Audit started {time(open.startedAt)} CT</b> · Dispatch {open.dispatchDate}
+          </p>
+          <p className="text-sm">
+            {stale
+              ? "Finish this count before starting a new one. Resuming adds scans to the earlier count."
+              : "Finish when everyone has stopped scanning. You can work through exceptions afterward."}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <a
+              className={"btn " + (stale || !mobile ? "btn-primary" : "btn-outline")}
+              href={link(open.id) + "&finish=1"}
+            >
+              {open._count.observations ? "Finish scanning" : "Cancel empty audit"}
+            </a>
+            <a className={"btn " + (stale || !mobile ? "btn-outline" : "btn-primary")} href={link(open.id)}>
+              {stale ? "Review earlier count" : mobile ? "Resume scanning" : "View live count"}
+            </a>
+          </div>
+        </section>
+      )}
+      {recovered?.mode === "recovery" && (
+        <a className="block rounded-xl bg-info/10 p-4" href={link(recovered.id)}>
+          <strong>
+            Partial count · {warehouseCalendarDay(new Date(recovered.startedAt))} ·{" "}
+            {recovered._count.observations} Pick Wave scans →
+          </strong>
+          <p className="text-sm">
+            Only scanned units were updated. This leaves the last full audit and its worklist in place.
+          </p>
         </a>
       )}
       {latest && (
-        <a className="btn btn-outline w-full" href={link(latest.id) + "&results=1"}>
-          Results &amp; reconciliation · {time(latest.startedAt)} CT →
+        <a
+          className="flex flex-wrap gap-1 justify-between border border-base-300 rounded-xl p-4 hover:border-primary"
+          href={link(latest.id) + "&results=1"}
+        >
+          <strong>
+            {latest.active ? "Preview results · scanning still open" : "Reconciliation worklist"} →
+          </strong>
+          <span className="text-sm">
+            Audit {warehouseCalendarDay(new Date(latest.startedAt))} · Dispatch {latest.dispatchDate}
+          </span>
         </a>
       )}
       {stock ? (
@@ -311,40 +522,43 @@ export function AuditHome({ initial, tomorrow }: { initial: Home; tomorrow: stri
           </div>
         </section>
       ) : (
-        <div className={"grid gap-5 items-start " + (!open && !mobile ? "lg:grid-cols-2" : "")}>
-          {!open &&
-            (mobile ? (
+        <div className={"grid gap-5 items-start " + (!mobile ? "lg:grid-cols-2" : "")}>
+          {mobile ? (
+            !open && (
               <div className="alert">
-                No open walk. Prepare an audit on desktop, then{" "}
+                No count is open. On desktop, go to Inventory Audit and choose Begin audit.
                 <a className="link" href={path}>
-                  refresh here
+                  Refresh here
                 </a>
-                .
               </div>
-            ) : (
-              <Prepare tomorrow={tomorrow} />
-            ))}
-          <section className={panel}>
-            <h2 className="font-bold text-lg">Audit history</h2>
-            {!initial.runs.length && <p>No counts recorded yet.</p>}
-            {initial.runs.map((r) => (
-              <a
-                key={r.id}
-                href={link(r.id)}
-                className="flex gap-3 justify-between items-center pt-4 border-t border-base-300 hover:text-primary"
-              >
-                <div>
-                  <strong>
-                    {label(r)} · {time(r.startedAt)} CT
-                  </strong>
-                  <p className="text-sm opacity-75">
-                    Dispatch {r.dispatchDate} · {r._count.observations} scans
-                  </p>
-                </div>
-                <span aria-hidden>→</span>
-              </a>
-            ))}
-          </section>
+            )
+          ) : (
+            <Prepare today={initial.today} tomorrow={tomorrow} blocked={!!open} />
+          )}
+          <div className="space-y-4 min-w-0">
+            {manager && !mobile && !open && <Recovery />}
+            <section className={panel}>
+              <h2 className="font-bold text-lg">Audit history</h2>
+              {!initial.runs.length && <p>No counts recorded yet.</p>}
+              {initial.runs.map((r) => (
+                <a
+                  key={r.id}
+                  href={link(r.id)}
+                  className="flex gap-3 justify-between items-center pt-4 border-t border-base-300 hover:text-primary"
+                >
+                  <div>
+                    <strong>
+                      {label(r)} · {time(r.startedAt)} CT
+                    </strong>
+                    <p className="text-sm opacity-75">
+                      Dispatch {r.dispatchDate} · {r._count.observations} scans
+                    </p>
+                  </div>
+                  <span aria-hidden>→</span>
+                </a>
+              ))}
+            </section>
+          </div>
         </div>
       )}
     </div>
@@ -359,7 +573,15 @@ function warning(l: Line) {
   return "";
 }
 
-export function AuditWalk({ initial, operator }: { initial: Walk; operator: string }) {
+export function AuditWalk({
+  initial,
+  operator,
+  finish,
+}: {
+  initial: Walk;
+  operator: string;
+  finish: boolean;
+}) {
   const { mobile } = useExperience();
   const [run, setRun] = useState(initial);
   const labels = usePropertyLabels(run.id);
@@ -370,7 +592,19 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
     [busy, working] = useState(false),
     [notes, setNotes] = useState("");
   const open = !!run.active,
-    baseline = run.mode === "baseline";
+    partial = run.mode === "recovery",
+    baseline = run.mode === "baseline" || partial;
+  const [resumeEarlier, setResumeEarlier] = useState(false);
+  const [closing, setClosing] = useState(finish && open);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (closing && open) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [closing, open]);
+  function requestFinish() {
+    error("");
+    setClosing(true);
+  }
   const sources = run.sources as Partial<Plan["sources"]> & { matched?: number; unmatchedLines?: number };
   const seen = new Map<string, Walk["observations"][number]>(),
     counts = new Map<string, number>();
@@ -385,6 +619,7 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
   const extra = run.lines.filter((l) => !baseline && !l.expected && seen.has(l.lpn));
   const picks = run.lines.filter((l) => l.route);
   const auditDay = warehouseCalendarDay(new Date(run.startedAt));
+  const stale = auditDay !== warehouseCalendarDay();
   const tabs: Record<string, Line[]> = {
     All: run.lines,
     Seen: run.lines.filter((l) => seen.has(l.lpn)),
@@ -471,14 +706,17 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
     try {
       const saved = await send<Walk>({ action, id: run.id, ...fields });
       setRun(saved);
-      if (!saved.active) setFilter("All");
+      if (!saved.active) {
+        setClosing(false);
+        setFilter("All");
+      }
     } catch (e) {
       error((e as Error).message);
     } finally {
       working(false);
     }
   }
-  const title = baseline ? "Pick Wave baseline" : "Inventory Audit";
+  const title = partial ? "Partial count" : baseline ? "Pick Wave baseline" : "Inventory Audit";
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap justify-between gap-3 items-center">
@@ -487,15 +725,16 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             ← All audits
           </a>
           <h1 className="text-2xl font-bold mt-1">
-            {title} · {run.dispatchDate}
+            {title} · {auditDay}
           </h1>
           <p className="text-sm">
-            {label(run)} · {time(run.startedAt)} CT {run.finishedAt && " – " + time(run.finishedAt) + " CT"}
+            Dispatch {run.dispatchDate} · {label(run)} · {time(run.startedAt)} CT{" "}
+            {run.finishedAt && " – " + time(run.finishedAt) + " CT"}
           </p>
         </div>
         {run.mode === "walk" && (
-          <a className="btn btn-primary" href={link(run.id) + "&results=1"}>
-            Results &amp; reconciliation
+          <a className={open ? "btn btn-outline" : "btn btn-primary"} href={link(run.id) + "&results=1"}>
+            {open ? "Preview results" : "Open reconciliation"}
           </a>
         )}
         {open && (
@@ -504,6 +743,136 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           </button>
         )}
       </header>
+      {run.mode === "cancelled" && (
+        <p className="alert alert-info">
+          Empty audit cancelled.{" "}
+          <a className="link" href={path}>
+            Prepare another audit
+          </a>
+        </p>
+      )}
+      {run.mode === "walk" && <AuditSteps stage={open ? (closing ? 2 : 1) : 3} />}
+      {open && (
+        <section
+          className={
+            "p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 " +
+            (stale ? "bg-warning/15 border border-warning" : "bg-primary/10")
+          }
+        >
+          <div className="flex-1 min-w-48">
+            <strong>{stale ? "Earlier count · " + auditDay : "Scanning is open"}</strong>
+            <p className="text-sm">
+              {stale
+                ? "Any new scans will be added to this earlier audit."
+                : mobile
+                  ? "Exit keeps this count open. Finish when the whole team is done."
+                  : "Open Inventory Audit on a handheld to scan. Finish here when the whole team is done."}
+            </p>
+          </div>
+          <button className="btn btn-primary" disabled={busy} onClick={requestFinish}>
+            {run.observations.length ? "Finish scanning" : "Cancel empty audit"}
+          </button>
+        </section>
+      )}
+      {err && !closing && (
+        <p className="alert alert-error" role="alert">
+          {err}
+        </p>
+      )}
+      {run.mode === "walk" && !open && (
+        <section className="alert alert-success">
+          <div>
+            <strong>Scanning finished</strong>
+            <p>The count is saved. Follow up on exceptions in reconciliation.</p>
+          </div>
+          <a className="btn btn-sm" href={path}>
+            Prepare another audit
+          </a>
+        </section>
+      )}
+      {partial && (
+        <p className="alert alert-info">
+          Recovered Pick Wave · Partial count only. Delivery checks are unknown. Full audit results remain
+          separate.
+        </p>
+      )}
+      {open && (
+        <dialog
+          ref={dialog}
+          className="modal"
+          aria-labelledby="finish-title"
+          onCancel={(e) => {
+            if (busy) e.preventDefault();
+            else setClosing(false);
+          }}
+        >
+          <section className="modal-box max-h-[96dvh] space-y-3 p-4 text-sm sm:p-6 sm:text-base">
+            <h2 id="finish-title" className="text-lg font-bold">
+              {run.observations.length ? "Finish scanning for everyone?" : "Cancel this empty audit?"}
+            </h2>
+            <p>
+              <span className="whitespace-nowrap">Audit {auditDay}</span> ·{" "}
+              <span className="whitespace-nowrap">Dispatch {run.dispatchDate}</span>
+            </p>
+            {run.observations.length > 0 ? (
+              <>
+                <div className="rounded-xl bg-base-200 p-4">
+                  <b>
+                    {run.observations.length} {run.observations.length === 1 ? "scan" : "scans"} · {seen.size}{" "}
+                    identified LPNs
+                  </b>
+                  <p>
+                    {missing.length} expected units unseen · {unknown.length} unidentified scans
+                  </p>
+                </div>
+                <p>
+                  This closes all scanners for this count. Unseen units stay unverified. You can reconcile
+                  later.
+                </p>
+                <details>
+                  <summary className="cursor-pointer font-semibold">Add handoff notes (optional)</summary>
+                  <textarea
+                    className="textarea w-full mt-1"
+                    aria-label="Handoff notes"
+                    maxLength={2000}
+                    value={notes}
+                    placeholder="Anything the next shift should check?"
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </details>
+              </>
+            ) : (
+              <p>No scans have been saved. Cancelling will let you prepare another audit.</p>
+            )}
+            {err && (
+              <p className="alert alert-error" role="alert">
+                {err}
+              </p>
+            )}
+            <div className="sticky bottom-0 bg-base-100 grid gap-2 sm:flex sm:flex-wrap sm:justify-end">
+              <button className="btn btn-outline" disabled={busy} onClick={() => setClosing(false)}>
+                Keep open
+              </button>
+              {err && (
+                <button className="btn btn-outline" disabled={busy} onClick={() => action("detail")}>
+                  Refresh scans
+                </button>
+              )}
+              <button
+                className="btn btn-primary"
+                disabled={busy || !!err}
+                onClick={() =>
+                  run.observations.length
+                    ? action("finish", { count: run.observations.length, notes })
+                    : action("cancel")
+                }
+              >
+                {busy ? "Saving…" : run.observations.length ? "Finish and save count" : "Cancel empty audit"}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      )}
       <section className={panel}>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           {[
@@ -535,8 +904,9 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
             <p className="text-sm opacity-75">
               WMS {time(sources.inventoryAt)} · Manifest rev {sources.revision} · Appliance DMP{" "}
               {time(sources.dmpAt)}
-              {sources.sthAt && <> · STH {time(sources.sthAt)}</>}{sources.marsAt && <> · MARS {time(sources.marsAt)}</>} CT. Lanes follow saved staging rules. STH
-              matches use the work order and item.
+              {sources.sthAt && <> · STH {time(sources.sthAt)}</>}
+              {sources.marsAt && <> · MARS {time(sources.marsAt)}</>} CT. Lanes follow saved staging rules.
+              STH matches use the work order and item.
             </p>
             {!!sources.unmatchedLines && (
               <p className="alert alert-warning">
@@ -562,9 +932,20 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           {labels.status}
         </section>
       )}
-      {mobile && open && (
+      {mobile && open && stale && !resumeEarlier && (
+        <button
+          className="btn btn-outline w-full"
+          onClick={() => {
+            if (confirm("Add scans to the audit that started on " + auditDay + "?")) setResumeEarlier(true);
+          }}
+        >
+          Resume earlier audit · {auditDay}
+        </button>
+      )}
+      {mobile && open && (!stale || resumeEarlier) && (
         <ScannerCapture
           title="Inventory Audit"
+          onFinish={run.observations.length ? requestFinish : undefined}
           description="Scan each unit. Check suggested lanes before moving items."
           targets={targets}
           startLabel="Scan inventory"
@@ -573,16 +954,11 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           count={seen.size}
           countLabel="units seen"
           onScan={scan}
-          enabled={!busy && !labels.opened}
+          enabled={!busy && !closing && !labels.opened}
           result={labels.status}
           controls={labels.controls}
           feedback={feedback}
         />
-      )}
-      {err && (
-        <p className="alert alert-error" role="alert">
-          {err}
-        </p>
       )}
       {!!unknown.length && (
         <details className={panel} open>
@@ -746,44 +1122,6 @@ export function AuditWalk({ initial, operator }: { initial: Walk; operator: stri
           </table>
         </div>
       </details>
-      {open && (
-        <section className={panel}>
-          <h2 className="text-lg font-bold">Complete & reconcile</h2>
-          <p>
-            Confirm the walk is finished. Unseen units stay on file as unverified, including possible
-            departures. This saves the report without changing WMS or printing.
-          </p>
-          <textarea
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Record unresolved items and follow-up work"
-            maxLength={2000}
-            className="textarea w-full"
-          />
-          <button
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => {
-              if (!run.observations.length) {
-                if (confirm("Cancel this empty walk?")) void action("cancel");
-                return;
-              }
-              if (
-                confirm(
-                  "Complete this audit with " +
-                    missing.length +
-                    " missing and " +
-                    unknown.length +
-                    " unidentified?",
-                )
-              )
-                void action("finish", { count: run.observations.length, notes });
-            }}
-          >
-            {run.observations.length ? "Complete audit" : "Cancel empty audit"}
-          </button>
-        </section>
-      )}
     </div>
   );
 }

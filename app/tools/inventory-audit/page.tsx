@@ -11,10 +11,10 @@ import { AuditHome, AuditWalk } from "@/components/inventory/PropertyAudit";
 export default async function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ id?: string; results?: string }>;
+  searchParams: Promise<{ id?: string; results?: string; finish?: string }>;
 }) {
   const session = await requireAuth();
-  const { id, results } = await searchParams;
+  const { id, results, finish } = await searchParams;
   const disabled = process.env.TEMCO_DEV_MODE === "live";
   if (!disabled && id && results === "1") {
     const report = await reviewReport(id).catch((e) => {
@@ -47,9 +47,17 @@ export default async function Page({
         {!data ? (
           <p>Use production or the dev copy for Inventory Audit.</p>
         ) : "runs" in data ? (
-          <AuditHome initial={JSON.parse(JSON.stringify(data))} tomorrow={nextDispatchDate()} />
+          <AuditHome
+            manager={reviewManager(session.role)}
+            initial={JSON.parse(JSON.stringify(data))}
+            tomorrow={nextDispatchDate()}
+          />
         ) : (
-          <AuditWalk initial={JSON.parse(JSON.stringify(data))} operator={session.displayName ?? "You"} />
+          <AuditWalk
+            finish={finish === "1"}
+            initial={JSON.parse(JSON.stringify(data))}
+            operator={session.displayName ?? "You"}
+          />
         )}
       </main>
     </div>

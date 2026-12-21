@@ -1,4 +1,5 @@
 "use client";
+import AuditSteps from "./AuditSteps";
 import { useState } from "react";
 import type { ReviewReport, ResultRow, ReviewInput } from "@/lib/property-reviews";
 
@@ -300,6 +301,14 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
           </button>
         </div>
       </div>
+      <AuditSteps stage={data.open ? 1 : 3} />
+      {data.open ? <div className="alert alert-warning no-paper">
+        <p><b>Scanning is still open.</b> These results are provisional. Finish the count when everyone is done. You can resolve exceptions later.</p>
+        <a className="btn btn-primary" href={"/tools/inventory-audit?id=" + data.id + "&finish=1"}>{data.scans ? "Finish scanning" : "Cancel empty audit"}</a>
+      </div> : <div className="flex flex-wrap items-center justify-between gap-2 no-paper">
+        <p>Scanning finished. You can start another audit with follow-ups still open.</p>
+        <a className="btn btn-outline" href="/tools/inventory-audit">Audit dashboard</a>
+      </div>}
       {count("Critical missing") > 0 && (
         <div
           role="status"

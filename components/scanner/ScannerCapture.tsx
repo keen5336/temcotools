@@ -36,6 +36,7 @@ interface ScannerCaptureProps {
   feedback?: ScannerFeedback | null;
   result?: React.ReactNode;
   controls?: React.ReactNode;
+  onFinish?: () => void;
   action?: string;
 }
 
@@ -62,7 +63,7 @@ async function readBarcodeText(engine: ReturnType<typeof labelReader>, image: HT
 export default function ScannerCapture({
   title, description, onScan, targets, lookupLabel, action = "Use", enabled = true, disabledReason, autoActivate = false,
   startLabel = "Start scanning", manualPlaceholder = "Enter label ID", count = 0,
-  countLabel = "captured", feedback, result, controls,
+  countLabel = "captured", feedback, result, controls, onFinish,
 }: ScannerCaptureProps) {
   const debug = useCaptureDebug();
   const [active, setActive] = useState(autoActivate && enabled);
@@ -342,6 +343,11 @@ export default function ScannerCapture({
           onClick={() => { keys.current = ""; setBuffer(""); setPaused(!paused); }}>{paused ? "Resume" : "Pause"}</button>
       </header>
 
+      {onFinish && !review && !settings && <div className="flex gap-1 justify-between items-center text-xs text-slate-300">
+        <span>Exit keeps the count open</span>
+        <button type="button" className="btn btn-sm bg-sky-300 text-slate-950 border-0" disabled={locked || queued > 0}
+          onClick={() => { debug.stop(); reset(); setActive(false); onFinish(); }}>Finish scanning</button>
+      </div>}
       {debug.banner}
       {!enabled ? <p role="status">{disabledReason}</p> : paused ? <div className="flex-1 grid place-items-center"><button className="btn btn-success btn-lg" onClick={() => setPaused(false)}>Resume {names[mode]}</button></div> :
       review ? <>
