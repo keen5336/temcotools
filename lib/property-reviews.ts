@@ -116,6 +116,12 @@ async function report(tx: Tx, id: string) {
     include: { lines: { orderBy: { lpn: "asc" } }, observations: { orderBy: { observedAt: "asc" } } },
   });
   if (!run || run.mode !== "walk") throw new RelayError("Choose a physical audit.", 404);
+  const zeroScanClose = run.finishedAt && !run.observations.length && run.finishedBy
+    ? {
+        at: run.finishedAt.toISOString(),
+        by: (await tx.user.findUnique({ where: { id: run.finishedBy }, select: { displayName: true } }))?.displayName ?? run.finishedBy,
+      }
+    : null;
   const sources = run.sources as Sources;
   const [latest, snap, prior, shipping] = await Promise.all([
     tx.propertyAudit.findFirst({
@@ -557,6 +563,7 @@ async function report(tx: Tx, id: string) {
     editable,
     available: !!snap,
     scans: run.observations.length,
+    zeroScanClose,
     notes: run.notes,
     sources: {
       inventory: sources.inventoryAt,

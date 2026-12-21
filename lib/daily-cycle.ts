@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { dailyReceiving, type DailyReceiving } from "./daily-receiving";
 import { reconciliationProgress } from "./property-reviews";
 import { finalsReadiness, type FinalsSources } from "./finals-readiness";
 import { previewAudit } from "./property-audit";
@@ -10,7 +11,7 @@ const walkLink = (id: string) => audit + "?id=" + encodeURIComponent(id);
 type Tx = Prisma.TransactionClient;
 type Plan = Awaited<ReturnType<typeof previewAudit>>;
 type Step = { name: string; done: boolean; detail: string; at: string | null; href: string };
-type Phase = { name: string; steps: Step[]; checks?: Step[] };
+type Phase = { name: string; steps: Step[]; checks?: Step[]; receiving?: DailyReceiving };
 
 // One completed milestone per check. Scan volume isn't a measure of warehouse coverage.
 export function cycleProgress(phases: Phase[]) {
@@ -217,7 +218,7 @@ async function readCycle(tx: Tx, day: string) {
   check(
     "Finish scanning",
     !!walk?.finishedAt,
-    by(walk?.finishedBy),
+    by(walk?.finishedBy) + (walk?.finishedAt && !live?.count ? " · No scans" : ""),
     walk?.finishedAt?.toISOString() ?? null,
     walk?.finishedAt ? detail + "&results=1" : detail,
     walk ? "In progress" : "Waiting for audit",
@@ -249,9 +250,21 @@ async function readCycle(tx: Tx, day: string) {
   // Sync readiness guides creation. Count generation and finalization once, without
   // double-counting morning syncs or losing progress when a new walk begins.
   const finals = await finalsPhase(tx, day, dispatch);
+  const receiving = await dailyReceiving(tx, day);
+  const received = receiving.current && receiving.received === receiving.expected;
+  const receipt: Step = {
+    name: "Receive today’s shipments",
+    done: received,
+    detail: !receiving.current ? "Update WMS inventory" : receiving.expected
+      ? receiving.complete + " of " + receiving.shipments.length + " shipments received"
+      : "No shipments due",
+    at: null,
+    href: "/tools/inventory",
+  };
   const progress = cycleProgress([
     { name: "Morning audit", steps },
     { name: "Reconciliation", steps: [reconciliation] },
+    { name: "Receiving", steps: [receipt], receiving },
     finals.phase,
   ]);
   const next = earlier

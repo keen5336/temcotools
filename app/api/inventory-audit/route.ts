@@ -55,7 +55,7 @@ const input = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("finish"),
     id,
-    count: z.number().int().positive(),
+    count: z.number().int().nonnegative(),
     notes: z.string().trim().max(2000),
   }),
   z.object({ action: z.literal("cancel"), id }),

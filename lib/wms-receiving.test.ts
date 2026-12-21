@@ -118,6 +118,9 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     const a = await syncWmsInventoryFromWorkbook({ ...source, receiving });
     assert.equal(a.uniqueLpns, 3);
     assert.equal(a.asnSummary?.overlapping, 1);
+    const { dailyReceiving } = await import("./daily-receiving");
+    const inbound = await dailyReceiving(prisma, shipment.Eta.slice(0, 10));
+    assert.deepEqual([inbound.expected, inbound.received, inbound.shipments.length], [2, 1, 1]);
     const board = await queryWmsInventory({ search: "ser", asnFilter: "open" });
     assert.equal(board.total, 2);
     const one = board.items.find(r => r.lpn === "ONE")!;
@@ -139,6 +142,9 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     await syncWmsInventoryFromWorkbook({ ...source, receiving: { shipments: 0, items: [], moving: 0 } });
     assert.equal((await queryWmsInventory({ search: "ser" })).total, 1);
     assert.equal((await queryWmsInventory({ asnFilter: "history" })).total, 2);
+    const closed = await dailyReceiving(prisma, shipment.Eta.slice(0, 10));
+    assert.equal(closed.shipments[0].open, false);
+    assert.deepEqual([closed.expected, closed.received], [2, 1]);
     const supplement = { source: "order_inquiry", sku: "SKU", orderNumber: "ORDER" };
     await prisma.wmsInventoryItem.update({ where: { lpn: "TWO" }, data: { supplement } });
     await syncWmsInventoryFromWorkbook({ ...source, buffer: workbook("ONE", "TWO") });

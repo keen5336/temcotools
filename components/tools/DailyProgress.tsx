@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { DailyReceiving } from "@/lib/daily-receiving";
 import type { DailyCycle } from "@/lib/daily-cycle";
 import { useExperience } from "@/components/ExperienceProvider";
 import { WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
@@ -23,6 +24,47 @@ function activity(value: Pick<NonNullable<DailyCycle["live"]>, "count" | "operat
     value.count +
     (value.count === 1 ? " scan" : " scans") +
     (value.operators.length ? " by " + value.operators.join(", ") : "")
+  );
+}
+
+function Receiving({ data }: { data: DailyReceiving }) {
+  const { expected, received, asOf, current, shipments } = data;
+  return (
+    <div className="space-y-2 text-sm">
+      <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+        {expected > 0 && <strong className="tabular-nums">{received} of {expected} units received</strong>}
+        <span className={current ? "text-xs text-base-content/70" : "text-xs font-medium text-warning"}>
+          {asOf ? "WMS · " + (current ? "" : new Date(asOf).toLocaleDateString("en-US", { timeZone: WAREHOUSE_TIMEZONE, month: "short", day: "numeric" }) + " · ") + clock.format(new Date(asOf)) + " CT"
+            : "Waiting for the first ASN sync"}
+        </span>
+      </div>
+      {!!expected && (
+        <>
+          <progress className="progress progress-info h-2 w-full block" aria-label="Units received" max={expected} value={received} />
+          <div className="divide-y divide-base-300 rounded-xl border border-base-300 px-3">
+            {shipments.map(s => (
+              <div key={s.id} className="grid gap-1 py-2 sm:grid-cols-[1fr_auto] sm:items-center">
+                <div className="min-w-0 break-words">
+                  <b>{[s.carrier, s.trailer].filter(Boolean).join(" · ") || "Shipment " + s.id}</b>
+                  <div className="text-xs text-base-content/70">
+                    {s.bill ? "BOL " + s.bill : "ASN " + s.id}
+                    {s.cancelled > 0 && " · " + s.cancelled + " canceled"}
+                    {s.overages > 0 && " · " + s.overages + " extra"}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs">{s.status}</span>
+                  <b className="tabular-nums">{s.received} / {s.expected}</b>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+      <p className="text-xs text-base-content/70">
+        {current ? "Based on today’s scheduled arrivals." : "Update WMS to confirm today’s arrivals."} Receiving can continue during Finals.
+      </p>
+    </div>
   );
 }
 
@@ -151,7 +193,9 @@ export default function DailyProgress() {
             )}
             {data.live && (
               <p className="mt-2 text-sm break-words">
-                {activity(data.live)} · {data.live.closed ? "Audit complete" : "Scanning open"}
+                {data.live.closed && !data.live.count
+                  ? <strong>Audit closed without scans · See the audit for the reason</strong>
+                  : <>{activity(data.live)} · {data.live.closed ? "Audit complete" : "Scanning open"}</>}
               </p>
             )}
             {data.reconciliation && data.reconciliation.total > 0 && (
@@ -238,6 +282,7 @@ export default function DailyProgress() {
                     </li>
                   ))}
                 </ul>
+                {phase.receiving && <Receiving data={phase.receiving} />}
               </div>
             ))}
           </div>

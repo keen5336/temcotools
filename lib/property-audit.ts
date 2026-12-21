@@ -633,8 +633,10 @@ export async function finishAudit(id: string, actor: string, count: number, note
   return prisma.$transaction(async (tx) => {
     await lockOpen(tx, id);
     const actual = await tx.propertyObservation.count({ where: { auditId: id } });
-    if (!actual || actual !== count)
+    if (actual !== count)
       throw new RelayError("Refresh and review the latest scans before completing.", 409);
+    if (actual === 0 && !notes.trim())
+      throw new RelayError("Explain why you are finishing without scans.");
     const now = new Date();
     await tx.propertyUnit.updateMany({
       where: { lastAuditId: { not: id }, unverifiedSince: null },
@@ -642,7 +644,7 @@ export async function finishAudit(id: string, actor: string, count: number, note
     });
     await tx.propertyAudit.update({
       where: { id },
-      data: { finishedAt: now, finishedBy: actor, notes, active: null },
+      data: { finishedAt: now, finishedBy: actor, notes: notes.trim(), active: null },
     });
   });
 }

@@ -428,7 +428,7 @@ export function AuditHome({
               className={"btn " + (stale || !mobile ? "btn-primary" : "btn-outline")}
               href={link(open.id) + "&finish=1"}
             >
-              {open._count.observations ? "Finish scanning" : "Cancel empty audit"}
+              {open._count.observations ? "Finish scanning" : "Finish or cancel"}
             </a>
             <a className={"btn " + (stale || !mobile ? "btn-outline" : "btn-primary")} href={link(open.id)}>
               {stale ? "Review earlier count" : mobile ? "Resume scanning" : "View live count"}
@@ -596,6 +596,8 @@ export function AuditWalk({
     baseline = run.mode === "baseline" || partial;
   const [resumeEarlier, setResumeEarlier] = useState(false);
   const [closing, setClosing] = useState(finish && open);
+  const [withoutScans, setWithoutScans] = useState(false);
+  const empty = run.observations.length === 0;
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (closing && open) dialog.current?.showModal();
@@ -603,6 +605,7 @@ export function AuditWalk({
   }, [closing, open]);
   function requestFinish() {
     error("");
+    setWithoutScans(false);
     setClosing(true);
   }
   const sources = run.sources as Partial<Plan["sources"]> & { matched?: number; unmatchedLines?: number };
@@ -770,7 +773,7 @@ export function AuditWalk({
             </p>
           </div>
           <button className="btn btn-primary" disabled={busy} onClick={requestFinish}>
-            {run.observations.length ? "Finish scanning" : "Cancel empty audit"}
+            {run.observations.length ? "Finish scanning" : "Finish or cancel"}
           </button>
         </section>
       )}
@@ -780,9 +783,15 @@ export function AuditWalk({
         </p>
       )}
       {run.mode === "walk" && !open && (
-        <section className="alert alert-success">
-          <div>
-            <strong>Audit complete</strong>
+        <section className={"alert " + (empty ? "alert-warning" : "alert-success")}>
+          <div className="min-w-0 break-words">
+            <strong>{empty ? "Audit complete · No scans" : "Audit complete"}</strong>
+            {empty && run.finishedAt && (
+              <>
+                <p>Closed by {run.people[run.finishedBy ?? ""] ?? run.finishedBy} · {time(run.finishedAt)} CT</p>
+                <p className="whitespace-pre-wrap">{run.notes}</p>
+              </>
+            )}
             <p>Scanning is closed. Open reconciliation to answer each flagged item.</p>
           </div>
           <a className="btn btn-sm" href={path}>
@@ -808,7 +817,7 @@ export function AuditWalk({
         >
           <section className="modal-box max-h-[96dvh] space-y-3 p-4 text-sm sm:p-6 sm:text-base">
             <h2 id="finish-title" className="text-lg font-bold">
-              {run.observations.length ? "Finish scanning for everyone?" : "Cancel this empty audit?"}
+              {!empty ? "Finish scanning for everyone?" : withoutScans ? "Finish without scans?" : "No scans saved"}
             </h2>
             <p>
               <span className="whitespace-nowrap">Audit {auditDay}</span> ·{" "}
@@ -842,7 +851,21 @@ export function AuditWalk({
                 </details>
               </>
             ) : (
-              <p>No scans have been saved. Cancelling will let you prepare another audit.</p>
+              withoutScans ? (
+                <>
+                  <p className="rounded-lg bg-warning/15 p-3">
+                    This closes scanning for everyone. No units will be verified. Each flagged item will still need an answer in reconciliation.
+                  </p>
+                  <label className="block font-semibold">
+                    Why are you finishing without scans?
+                    <textarea className="textarea w-full mt-1 font-normal" required maxLength={2000}
+                      value={notes} disabled={busy} onChange={(e) => setNotes(e.target.value)} />
+                  </label>
+                  <p className="text-sm">Your name, the time and this explanation will be saved with the audit.</p>
+                </>
+              ) : (
+                <p>Keep the audit open to scan, or cancel it to start over. Finishing without scans requires an explanation and creates a reconciliation worklist.</p>
+              )
             )}
             {err && (
               <p className="alert alert-error" role="alert">
@@ -858,17 +881,24 @@ export function AuditWalk({
                   Refresh scans
                 </button>
               )}
-              <button
-                className="btn btn-primary"
-                disabled={busy || !!err}
-                onClick={() =>
-                  run.observations.length
-                    ? action("finish", { count: run.observations.length, notes })
-                    : action("cancel")
-                }
-              >
-                {busy ? "Saving…" : run.observations.length ? "Finish and save count" : "Cancel empty audit"}
-              </button>
+              {empty && !withoutScans ? (
+                <>
+                  <button className="btn btn-outline" disabled={busy || !!err} onClick={() => setWithoutScans(true)}>
+                    Finish without scans…
+                  </button>
+                  <button className="btn btn-primary" disabled={busy || !!err} onClick={() => action("cancel")}>
+                    Cancel empty audit
+                  </button>
+                </>
+              ) : (
+                <button
+                  className={"btn " + (empty ? "btn-warning" : "btn-primary")}
+                  disabled={busy || !!err || (empty && !notes.trim())}
+                  onClick={() => action("finish", { count: run.observations.length, notes })}
+                >
+                  {busy ? "Saving…" : empty ? "Finish with 0 scans" : "Finish and save count"}
+                </button>
+              )}
             </div>
           </section>
         </dialog>
@@ -915,7 +945,7 @@ export function AuditWalk({
             )}
           </>
         )}
-        {run.notes && <p className="whitespace-pre-wrap">{run.notes}</p>}
+        {run.notes && !(empty && run.mode === "walk") && <p className="whitespace-pre-wrap">{run.notes}</p>}
       </section>
       {labels.dialog}
       {mobile && open && (
@@ -945,7 +975,7 @@ export function AuditWalk({
       {mobile && open && (!stale || resumeEarlier) && (
         <ScannerCapture
           title="Inventory Audit"
-          onFinish={run.observations.length ? requestFinish : undefined}
+          onFinish={requestFinish}
           description="Scan each unit. Check suggested lanes before moving items."
           targets={targets}
           startLabel="Scan inventory"

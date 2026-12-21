@@ -31,3 +31,31 @@ test("daily progress counts saved milestones across phases", () => {
   assert.equal(progress.done, 2);
   assert.equal(progress.total, 3);
 });
+
+import { summarizeReceiving } from "./daily-receiving";
+
+test("receiving uses local shipment ETA, counts each LPN once and preserves closed trucks", () => {
+  const day = "2026-12-21";
+  const asn = { eta: day, shipmentImportUid: 9, expected: 3, cancelled: 1, overages: 0,
+    shipmentStatus: "Unloading", orderNumber: "ORD", sku: "SKU", lpn: "A", received: true };
+  const one = { asn, orderNumber: "ORD", sku: "SKU", lpn: "A", receivedDate: day,
+    asnOpen: true, asnOnly: false, reportPending: false };
+  const two = { ...one, lpn: "B", asn: { ...asn, lpn: "B", received: false }, receivedDate: "" };
+  const later = { ...two, asn: { ...two.asn, shipmentImportUid: 10, eta: "2026-12-22" } };
+  const at = new Date("2026-12-22T02:00:00Z");
+  const unloading = summarizeReceiving(day, [one, two, later], at);
+  assert.equal(unloading.current, true);
+  assert.deepEqual([unloading.received, unloading.expected, unloading.shipments.length], [1, 2, 1]);
+  const closed = { ...two, asnOpen: false, receivedDate: day };
+  for (const missing of [{ ...closed, receivedDate: "" }, { ...closed, reportPending: true },
+    { ...closed, sku: "OTHER" }, { ...closed, asnOnly: true }, { ...closed, orderNumber: "OTHER" }]) {
+    const unverified = summarizeReceiving(day, [{ ...one, asnOpen: false }, missing], at);
+    assert.equal(unverified.complete, 0);
+    assert.equal(unverified.received, 1);
+    assert.match(unverified.shipments[0].status, /verify/);
+  }
+  const delivered = summarizeReceiving(day, [{ ...one, asnOpen: false }, closed], at);
+  assert.deepEqual([delivered.complete, delivered.received], [1, 2]);
+  assert.equal(summarizeReceiving(day, [], null).current, false);
+  assert.equal(summarizeReceiving(day, [], new Date("2026-12-21T04:00:00Z")).current, false);
+});

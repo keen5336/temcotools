@@ -312,9 +312,16 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         </div>
       </div>
       <AuditSteps stage={data.open ? 1 : 3} />
+      {data.zeroScanClose && (
+        <div className="rounded-xl bg-warning/15 p-4 break-words">
+          <strong>Finished without scans · {data.zeroScanClose.by} · {time(data.zeroScanClose.at)} CT</strong>
+          <p className="whitespace-pre-wrap">{data.notes}</p>
+          <p className="mt-1 text-sm">No units were verified by this count. Review each finding below.</p>
+        </div>
+      )}
       {data.open ? <div className="alert alert-warning no-paper">
         <p><b>Scanning is still open.</b> These results are provisional. Finish the count when everyone is done. You can resolve exceptions later.</p>
-        <a className="btn btn-primary" href={"/tools/inventory-audit?id=" + data.id + "&finish=1"}>{data.scans ? "Finish scanning" : "Cancel empty audit"}</a>
+        <a className="btn btn-primary" href={"/tools/inventory-audit?id=" + data.id + "&finish=1"}>{data.scans ? "Finish scanning" : "Finish or cancel"}</a>
       </div> : data.available && (
         <section className="rounded-xl border border-base-300 bg-base-100 p-4 space-y-2" aria-label="Reconciliation">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -414,7 +421,7 @@ export default function AuditResults({ initial, manager }: { initial: ReviewRepo
         {time(data.sources.appliances)} · STH {time(data.sources.sth)} · MARS {data.sources.mars ? time(data.sources.mars) : "not synced"} · {data.gaps} manifest lines without
         LPN
       </p>
-      {data.notes && <p>{data.notes}</p>}
+      {data.notes && !data.zeroScanClose && <p>{data.notes}</p>}
       {!data.available ? (
         <p className="alert alert-warning">
           The original sync snapshot is unavailable. Review the raw scans before drawing conclusions.
