@@ -423,7 +423,6 @@ async function report(tx: Tx, id: string) {
         );
       } else if (depart && !conflict && !row.manual && !row.moved && !line?.route) {
         row.category = "Verify departure";
-        issue("departure", "Verify with route team", "Warehouse", id);
         row.detail = isSth
           ? "STH · " + shippingRow?.scheduledDeliveryDate
           : "DMP · " + (dmp.date || dmp.latest?.d.day);
