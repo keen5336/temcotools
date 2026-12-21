@@ -1,0 +1,215 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { DailyCycle } from "@/lib/daily-cycle";
+import { useExperience } from "@/components/ExperienceProvider";
+import { WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
+
+const clock = new Intl.DateTimeFormat("en-US", {
+  timeZone: WAREHOUSE_TIMEZONE,
+  hour: "numeric",
+  minute: "2-digit",
+});
+function date(day: string, short = false) {
+  return new Date(day + "T12:00:00Z").toLocaleDateString("en-US", {
+    weekday: short ? undefined : "short",
+    month: "short",
+    day: "numeric",
+    timeZone: WAREHOUSE_TIMEZONE,
+  });
+}
+function activity(value: NonNullable<DailyCycle["live"]>) {
+  return (
+    value.count +
+    (value.count === 1 ? " scan" : " scans") +
+    (value.operators.length ? " by " + value.operators.join(", ") : "")
+  );
+}
+
+export default function DailyProgress() {
+  const { mobile } = useExperience();
+  const [data, setData] = useState<DailyCycle>();
+  const [expanded, setExpanded] = useState<boolean>();
+  const [error, setError] = useState(false);
+  const [denied, hide] = useState(false);
+  const [refresh, reload] = useState(0);
+  useEffect(() => {
+    if (denied) return;
+    const controller = new AbortController();
+    let running = false;
+    async function load() {
+      if (running || document.hidden) return;
+      running = true;
+      try {
+        const response = await fetch("/api/admin/daily-cycle", {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (response.status === 401 || response.status === 403) {
+          hide(true);
+          return;
+        }
+        if (!response.ok) throw Error();
+        const cycle: DailyCycle = await response.json();
+        if (!controller.signal.aborted) {
+          setData(cycle);
+          setError(false);
+        }
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      } finally {
+        running = false;
+      }
+    }
+    void load();
+    const timer = window.setInterval(load, 60000);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [refresh, denied]);
+  if (denied) return null;
+  const open = expanded ?? !mobile;
+  const complete = data?.percent === 100;
+  return (
+    <section
+      aria-label="Daily cycle"
+      className={
+        "mb-7 rounded-2xl border border-base-300 bg-base-100 shadow-sm " + (mobile ? "mx-auto max-w-lg" : "")
+      }
+    >
+      {error && (
+        <div role="status" className="flex flex-wrap justify-between items-center gap-2 p-4 text-sm">
+          <span>{data ? "Showing the last saved progress." : "Daily progress is unavailable."}</span>
+          <button className="btn btn-sm btn-outline" onClick={() => reload((n) => n + 1)}>
+            Retry
+          </button>
+        </div>
+      )}
+      {!data && !error && (
+        <div role="status" className="p-5 text-sm">
+          Checking today’s audit…
+        </div>
+      )}
+      {data && (
+        <>
+          <div className="p-4 sm:px-6 sm:py-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xl font-bold">Daily cycle</h2>
+                  <span className="badge badge-sm badge-outline">Admin</span>
+                </div>
+                <p className="mt-1 text-sm text-base-content/75">
+                  {date(data.day, mobile)} ·{" "}
+                  <span className="whitespace-nowrap">Dispatch {date(data.dispatch, mobile)}</span>
+                </p>
+              </div>
+              <strong
+                className={"text-3xl tabular-nums " + (complete ? "text-success" : "text-base-content")}
+              >
+                {data.percent}%
+              </strong>
+            </div>
+            <progress
+              aria-label="Daily steps complete"
+              className={
+                "progress my-3 block w-full h-2.5 " + (complete ? "progress-success" : "progress-primary")
+              }
+              max={data.total}
+              value={data.done}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                aria-controls="daily-steps"
+                aria-expanded={open}
+                onClick={() => setExpanded(!open)}
+                className="flex items-center gap-2 py-1 text-sm font-semibold hover:underline"
+              >
+                <svg
+                  aria-hidden
+                  className={"size-4 " + (open ? "rotate-180" : "")}
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                >
+                  <path d="m3 6 5 5 5-5" />
+                </svg>
+                {data.done} of {data.total} {mobile ? "done" : "steps complete"}
+              </button>
+              <a className="btn btn-primary btn-sm" href={data.next.href}>
+                {mobile && !data.live && !data.earlier ? "Open audit" : data.next.label} →
+              </a>
+            </div>
+            {data.earlier && (
+              <p className="mt-2 rounded-lg bg-warning/15 p-2 text-sm">
+                The {date(data.earlier)} count is still open. Finish it before starting today’s audit.
+              </p>
+            )}
+            {data.live && (
+              <p className="mt-2 text-sm break-words">
+                {activity(data.live)} · {complete ? "Count closed" : "Scanning open"}
+              </p>
+            )}
+            {data.partial && (
+              <a
+                className="mt-2 block rounded-lg bg-info/10 px-3 py-2 text-sm break-words hover:underline"
+                href={data.partial.href}
+              >
+                <b>Partial count</b> · {activity(data.partial)} recovered from Pick Wave. Tracked separately.
+                →
+              </a>
+            )}
+          </div>
+          <div id="daily-steps" hidden={!open}>
+            {data.phases.map((phase) => (
+              <div key={phase.name} className="border-t border-base-300 px-4 py-3 sm:px-6">
+                <h3 className="text-xs tracking-wider font-bold uppercase text-base-content/70">
+                  {phase.name} · CT
+                </h3>
+                <ul className="mt-1 grid gap-x-5 sm:grid-cols-2">
+                  {phase.steps.map((step) => (
+                    <li key={step.name} className="min-w-0">
+                      <a
+                        href={step.href}
+                        className="flex items-center gap-2 rounded-lg py-2 text-sm hover:bg-base-200"
+                      >
+                        <span
+                          aria-hidden
+                          className={
+                            "grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold " +
+                            (step.done
+                              ? "bg-success text-success-content"
+                              : "border-2 border-base-content/30")
+                          }
+                        >
+                          {step.done ? "✓" : ""}
+                        </span>
+                        <span className="sr-only">{step.done ? "Complete" : "Incomplete"}</span>
+                        <span className="flex flex-1 flex-wrap justify-between items-baseline gap-x-2">
+                          <span className="font-medium">{step.name}</span>
+                          <span className="text-xs text-base-content/75 break-words">
+                            {step.detail}
+                            {step.at && (
+                              <>
+                                {" "}
+                                · <time dateTime={step.at}>{clock.format(new Date(step.at))}</time>
+                              </>
+                            )}
+                          </span>
+                        </span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

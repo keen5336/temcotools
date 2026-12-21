@@ -243,8 +243,8 @@ async function preparation(tx: Tx, dispatch: string) {
     digest: fingerprint(sources),
   };
 }
-export function previewAudit(dispatch: string) {
-  return preparation(prisma, dispatch);
+export function previewAudit(dispatch: string, tx: Tx = prisma) {
+  return preparation(tx, dispatch);
 }
 
 async function sthData(tx: Tx, id: string) {

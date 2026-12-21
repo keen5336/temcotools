@@ -81,6 +81,10 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.throws(() => seed("wrong"));
     seed(digest);
     seed(digest);
+    const { dailyCycle } = await import("./daily-cycle");
+    const empty = await dailyCycle();
+    assert.equal(empty.done, 0);
+    assert.equal(empty.dispatch, dispatch);
     const baseline = await auditHome();
     assert.equal(baseline.units.length, 2);
     assert.equal(baseline.runs.length, 1);
@@ -110,6 +114,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
         manifestDate: dispatch,
         revision: 1,
         contentHash: "test",
+        createdByUserId: actor,
         routeCount: 1,
         stopCount: 1,
         itemCount: 1,
@@ -202,6 +207,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       return previewAudit(dispatch);
     };
     assert.equal((await updateSth({ mode: "mars" })).sthReady, false);
+    assert.equal((await dailyCycle()).phases[0].steps.find(step => step.name === "STH / MARS")?.done, false);
     assert.equal((await updateSth({ mode: "morning", dispatch: plan.today })).sthReady, false);
     assert.equal((await updateSth({ dispatch, startedAt: new Date(0) })).sthReady, false);
     assert.equal((await updateSth({ startedAt: new Date(), phase: "details", finishedAt: null })).sthReady, false);
@@ -230,7 +236,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(blocked.ready,false);
     await assert.rejects(beginAudit(dispatch, review.digest, actor));
     await prisma.stagingLaneRule.update({where:{lane:"STG-10-A"},data:{blocked:false}});
+    const prepared = await dailyCycle();
+    assert.equal(prepared.phases[0].steps[1].detail, "Fixture");
+    assert.equal(prepared.done, 5);
+    assert.equal(prepared.phases[0].steps.find(step => step.name === "Appliance DMP")?.detail, "Fixture");
     const id = await beginAudit(dispatch, review.digest, actor);
+    const started = await dailyCycle();
+    assert.equal(started.done, 6);
+    assert.equal(started.live?.count, 0);
     const open = await previewAudit(dispatch);
     assert.equal(open.openId, id);
     assert.ok(open.stagingReady && open.inventoryReady && open.dmpReady && open.sthReady && !open.ready);
@@ -280,7 +293,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal((await record("OTHER")).line, null);
     await auditNote(id, "LPN2", "Check route");
     await assert.rejects(finishAudit(id, actor, 3, ""));
+    const ongoing = await dailyCycle();
+    assert.equal(ongoing.percent, 86);
+    assert.equal(ongoing.live?.count, 5);
+    assert.deepEqual(ongoing.live?.operators, ["Fixture", "Operator unavailable"]);
     await finishAudit(id, actor, 5, "Test");
+    const finished = await dailyCycle();
+    assert.equal(finished.percent, 100);
+    assert.equal(finished.phases[0].steps.at(-1)?.detail, "Fixture");
     await assert.rejects(record("LPN2"));
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN2")?.note, "Check route");
     assert.ok((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince);
@@ -460,6 +480,22 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { createdAt: new Date() } });
     const newer = await previewAudit(dispatch);
     assert.ok(!newer.ready && !newer.dmpReady && !newer.sthReady);
+    // A refresh after close must not erase a completed walk.
+    assert.equal((await dailyCycle()).percent, 100);
+    // Simulate an earlier walk that stayed open and a recovered Pick Wave today.
+    await prisma.propertyAudit.updateMany({ where: { mode: "walk" }, data: { startedAt: new Date(0) } });
+    await prisma.propertyAudit.update({where:{id:checkMars},data:{active:"warehouse",finishedAt:null,startedAt:new Date(1000)}});
+    const rollover = await dailyCycle();
+    assert.ok(rollover.earlier);
+    assert.equal(rollover.live, null);
+    assert.equal(rollover.partial?.count, 4);
+    assert.equal(rollover.done, 3);
+    assert.equal(rollover.percent, 43);
+    assert.ok(rollover.next.href.includes(checkMars));
+    await prisma.propertyAudit.update({where:{id:checkMars},data:{active:null,finishedAt:new Date()}});
+    assert.equal((await dailyCycle()).done, 3);
+    await prisma.routeManifestSnapshot.update({where:{id:manifest.id}, data:{lastLoadedAt:new Date(Date.now()+1)}});
+    assert.equal((await dailyCycle()).phases[0].steps[1].detail, "Reloaded");
     await prisma.wmsInventorySync.update({ where: { id: inv.id }, data: { createdAt: new Date(0) } });
     assert.equal((await previewAudit(dispatch)).ready, false);
   } finally {
