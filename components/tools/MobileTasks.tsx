@@ -5,6 +5,7 @@ import Star from "./Star";
 
 const icons: Record<string, string> = {
   "pick-waves": "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7 5l9 5",
+  parts: "M3 6h18v5H3z M5 11v10h14V11 M9 15h6 M8 3h8v3",
   finals: "M8 5H5v16h14V5h-3 M8 3h8v4H8z M8 14l3 3 5-6",
   "scan-lists": "M3 8V4h4 M17 4h4v4 M3 16v4h4 M17 20h4v-4 M6 9v6 M10 9v6 M13 9v6 M18 9v6",
   "wms-inventory": "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6",

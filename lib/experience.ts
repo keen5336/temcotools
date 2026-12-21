@@ -19,7 +19,7 @@ export function requiredExperience(path: string): Experience | null {
   if (/^\/tools\/(pick-waves|finals)(\/[^/]+)?$/.test(path) ||
       /^\/tools\/finals\/[^/]+\/lanes\/[^/]+$/.test(path) ||
       /^\/tools\/mars\/audit(\/[^/]+)?$/.test(path) ||
-      path === "/tools/inventory-audit" || path === "/tools/scan-lists" || path === "/tools/inventory") return null;
+      path === "/tools/parts" || path === "/tools/inventory-audit" || path === "/tools/scan-lists" || path === "/tools/inventory") return null;
   return /^\/(tools|admin|configuration|management)(\/|$)/.test(path) ? "desktop" : null;
 }
 

@@ -218,6 +218,16 @@ export default function DailyProgress() {
                   value={data.finals.finalized} max={data.finals.total} />
               </a>
             )}
+            {data.parts && data.parts.total > 0 && (
+              <a className="mt-3 block text-sm hover:underline" href={data.parts.href}>
+                <span className="flex flex-wrap justify-between gap-x-2">
+                  <b>Parts</b>
+                  <span>{data.parts.complete} of {data.parts.total} bins complete{data.parts.shortages ? " · " + data.parts.shortages + " short" : ""} →</span>
+                </span>
+                <progress aria-label="Parts bins complete" className="progress progress-success w-full h-2"
+                  value={data.parts.complete} max={data.parts.total} />
+              </a>
+            )}
             {data.partial && (
               <a
                 className="mt-2 block rounded-lg bg-info/10 px-3 py-2 text-sm break-words hover:underline"

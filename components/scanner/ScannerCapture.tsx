@@ -36,6 +36,7 @@ interface ScannerCaptureProps {
   feedback?: ScannerFeedback | null;
   result?: React.ReactNode;
   controls?: React.ReactNode;
+  onExit?: () => void;
   onFinish?: () => void;
   action?: string;
 }
@@ -63,7 +64,7 @@ async function readBarcodeText(engine: ReturnType<typeof labelReader>, image: HT
 export default function ScannerCapture({
   title, description, onScan, targets, lookupLabel, action = "Use", enabled = true, disabledReason, autoActivate = false,
   startLabel = "Start scanning", manualPlaceholder = "Enter label ID", count = 0,
-  countLabel = "captured", feedback, result, controls, onFinish,
+  countLabel = "captured", feedback, result, controls, onFinish, onExit,
 }: ScannerCaptureProps) {
   const debug = useCaptureDebug();
   const [active, setActive] = useState(autoActivate && enabled);
@@ -318,7 +319,7 @@ export default function ScannerCapture({
     <div className={"flex flex-col gap-1 h-full min-h-[240px] max-w-2xl mx-auto px-2 pt-[max(0.25rem,env(safe-area-inset-top))] pb-[max(0.25rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] " +
       (camera && !review && !completed ? "landscape:max-w-5xl" : "")}>
       <header className="flex gap-2 items-center">
-        <button type="button" className="btn btn-sm btn-ghost px-2" disabled={processing} onClick={() => { debug.stop(); reset(); setActive(false); }}>← Exit</button>
+        <button type="button" className="btn btn-sm btn-ghost px-2" disabled={processing} onClick={() => { debug.stop(); reset(); setActive(false); onExit?.(); }}>← Exit</button>
         <div className="min-w-0 flex-1 text-center">
           <h1 className="font-bold truncate">{title}</h1>
           <p className="text-xs text-slate-300">{shownCount} {lookupLabel && shownCount === 1 ? "result" : countLabel}</p>
@@ -346,7 +347,7 @@ export default function ScannerCapture({
       {onFinish && !review && !settings && <div className="flex gap-1 justify-between items-center text-xs text-slate-300">
         <span>Exit keeps the count open</span>
         <button type="button" className="btn btn-sm bg-sky-300 text-slate-950 border-0" disabled={locked || queued > 0}
-          onClick={() => { debug.stop(); reset(); setActive(false); onFinish(); }}>Finish scanning</button>
+          onClick={() => { debug.stop(); reset(); setActive(false); onExit?.(); onFinish(); }}>Finish scanning</button>
       </div>}
       {debug.banner}
       {!enabled ? <p role="status">{disabledReason}</p> : paused ? <div className="flex-1 grid place-items-center"><button className="btn btn-success btn-lg" onClick={() => setPaused(false)}>Resume {names[mode]}</button></div> :

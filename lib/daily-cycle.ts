@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { readParts } from "./parts";
 import { dailyReceiving, type DailyReceiving } from "./daily-receiving";
 import { reconciliationProgress } from "./property-reviews";
 import { finalsReadiness, type FinalsSources } from "./finals-readiness";
@@ -80,7 +81,24 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string) {
       detail: report ? [finished.length + " of " + total, ...operators].join(" · ") : "Waiting for Final",
     },
   ];
+  const parts = report ? await readParts(tx, report.id) : null;
+  const packed = parts?.bins.flatMap(b => b.lines.flatMap(l => l.confirmation ? [l.confirmation] : [])) ?? [];
+  const ready = !!parts && parts.complete === parts.bins.length && !parts.warnings.length;
+  const bins: Step = {
+    name: "Prepare route bins",
+    href: parts ? "/tools/parts?id=" + encodeURIComponent(parts.id) : "/tools/parts",
+    done: ready,
+    at: ready ? packed.map(c => c.at).sort().at(-1) ?? null : null,
+    detail: parts ? [
+      parts.bins.length ? parts.complete + " of " + parts.bins.length + " bins" : "No parts listed",
+      parts.shortages ? parts.shortages + " short" : "",
+      parts.warnings.length ? "Check excluded codes" : "",
+      ...new Set(packed.map(c => c.by)),
+    ].filter(Boolean).join(" · ") : "Waiting for Final",
+  };
   return {
+    parts: { name: "Parts", steps: [bins] },
+    binProgress: parts && { href: bins.href, complete: parts.complete, total: parts.bins.length, shortages: parts.shortages },
     phase: { name: "Finals", steps, checks },
     next: { label: report ? "Open Finals Board" : status?.ready ? "Generate Final" : "Prepare Finals", href },
     progress: report ? { finalized: finished.length, total, href } : null,
@@ -266,6 +284,7 @@ async function readCycle(tx: Tx, day: string) {
     { name: "Reconciliation", steps: [reconciliation] },
     { name: "Receiving", steps: [receipt], receiving },
     finals.phase,
+    finals.parts,
   ]);
   const next = earlier
     ? { label: "Review earlier count", href: walkLink(earlier.id) }
@@ -280,6 +299,7 @@ async function readCycle(tx: Tx, day: string) {
     dispatch,
     next,
     finals: finals.progress,
+    parts: finals.binProgress,
     live: live && { ...live, closed: !!walk?.finishedAt },
     reconciliation: ready ? { answered, total, href: reviewLink } : null,
     earlier: earlier ? warehouseCalendarDay(earlier.startedAt) : null,

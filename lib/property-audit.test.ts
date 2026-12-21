@@ -86,7 +86,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const { previewFinalsReport, createFinalsReport, scanFinalsReport, toggleFinalsItemManual, updateFinalsReport } =
       await import("./finals");
     const empty = await dailyCycle();
-    assert.deepEqual(empty.phases.map(p => p.name), ["Morning audit", "Reconciliation", "Receiving", "Finals"]);
+    assert.deepEqual(empty.phases.map(p => p.name), ["Morning audit", "Reconciliation", "Receiving", "Finals", "Parts"]);
     assert.equal(empty.done, 0);
     assert.equal(empty.dispatch, dispatch);
     const baseline = await auditHome();
@@ -147,6 +147,11 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
         },
       },
     });
+    await prisma.routeManifestItem.create({ data: {
+      snapshotId: manifest.id, rowIndex: 1, routeCode: "SH01", stopNumber: 1, stopType: "", serviceType: "",
+      customerOrderNumber: "ORDER1", clientName: "", address: "", sku: "932694", description: "M925 Washer hoses",
+      qty: 3, itemKey: "hose", isServiceOrAccessory: true,
+    } });
     const { reservePropertyLabel, finishPropertyLabel, previewPropertyLabel } = await import(
       "./property-label-jobs"
     );
@@ -307,13 +312,13 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await assert.rejects(finishAudit(id, actor, 3, ""));
     await assert.rejects(finishAudit(id, actor, 0, "Stale screen"), /Refresh/);
     const ongoing = await dailyCycle();
-    assert.equal(ongoing.percent, 64);
+    assert.equal(ongoing.percent, 58);
     assert.equal(ongoing.live?.count, 5);
     assert.deepEqual(ongoing.live?.operators, ["Fixture", "Operator unavailable"]);
     await finishAudit(id, actor, 5, "Test");
     const finished = await dailyCycle();
     assert.equal(finished.live?.closed, true);
-    assert.equal(finished.percent, 73);
+    assert.equal(finished.percent, 67);
     assert.ok(finished.next.href.includes(id + "&results=1"));
     const results = await reviewReport(id);
     const critical = results.rows.find(r => r.lpn === "LPN2")!;
@@ -343,7 +348,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.deepEqual(checked.reconciliation.reviewers, ["Test manager"]);
     assert.ok(answered.issues.some(i => i.topic === "critical" && i.state === "Open"));
     assert.equal(answered.history[0].until, "");
-    assert.equal((await dailyCycle()).percent, 82);
+    assert.equal((await dailyCycle()).percent, 75);
     assert.ok((await dailyCycle()).phases[3].checks!.every(c => !c.done));
     await assert.rejects(createFinalsReport({ userId: actor, dispatchDate: dispatch }), /Refresh/);
     const fresh = await prisma.wmsInventorySync.create({ data: { ...inv, id: undefined, createdAt: new Date(), asnSummary: { shipments: 0 } } });
@@ -361,16 +366,45 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       cancelled: 0, overages: 0, shipmentStatus: "In Transit", carrier: "WMS" };
     await prisma.wmsInventoryItem.create({ data: { ...incoming, asnOpen: true, asnOnly: true, asn: truck } });
     const unloading = await dailyCycle();
-    assert.equal(unloading.total, 11);
+    assert.equal(unloading.total, 12);
     assert.equal(unloading.phases[2].receiving?.expected, 1);
     assert.equal(unloading.phases[2].steps[0].done, false);
     assert.equal(unloading.next.label, "Generate Final");
     const final = (await createFinalsReport({ userId: actor, dispatchDate: dispatch })).report;
-    assert.equal((await dailyCycle()).percent, 82);
+    assert.equal((await dailyCycle()).percent, 75);
+    assert.equal((await dailyCycle()).phases[4].steps[0].done, false);
+    const { getParts, recordPart } = await import("./parts");
+    const bin = (await getParts(final.id)).bins[0];
+    assert.equal(bin.lines[0].expected, 3);
+    const part = { id: final.id, route: "SH01", code: "M925", version: 0, amendmentCount: 0,
+      expected: 3, placed: 2, note: "Only two available", method: "scanner" as const };
+    await assert.rejects(recordPart({ ...part, note: "   " }, actor), /Explain/);
+    await assert.rejects(recordPart({ ...part, placed: 4 }, actor), /exceeds/);
+    await assert.rejects(recordPart({ ...part, route: "SH02" }, actor), /changed/);
+    await assert.rejects(recordPart({ ...part, expected: 2 }, actor), /changed/);
+    await assert.rejects(recordPart({ ...part, amendmentCount: 1 }, actor), /changed/);
+    const second = await prisma.user.create({ data: { username: "qa2", displayName: "Second", pinHash: "unused" } });
+    const races = await Promise.allSettled([recordPart(part, actor), recordPart(part, second.id)]);
+    assert.match(races.find(r => r.status === "rejected")!.reason.message, /changed/);
+    assert.equal(races.filter(r => r.status === "fulfilled").length, 1);
+    const packed = await getParts(final.id);
+    assert.equal(packed.complete, 1);
+    assert.equal(packed.shortages, 1);
+    assert.equal(packed.bins[0].lines[0].confirmation?.note, part.note);
+    assert.equal((await dailyCycle()).percent, 83);
+    assert.match((await dailyCycle()).phases[4].steps[0].detail, /1 short/);
+    assert.equal((await dailyCycle()).finals?.finalized, 0);
+    const reopenedBin = await recordPart({ ...part, version: packed.bins[0].lines[0].version, placed: null }, actor);
+    assert.equal(reopenedBin.complete, 0);
+    await assert.rejects(recordPart(part, actor), /changed/);
+    const corrected = await recordPart({ ...part, version: reopenedBin.bins[0].lines[0].version, placed: 3 }, actor);
+    assert.equal(corrected.shortages, 0);
+    assert.equal(corrected.bins[0].lines[0].confirmation?.by, "Fixture");
+    assert.equal(await prisma.partsEvent.count({ where: {reportId:final.id} }), 3);
     assert.equal((await dailyCycle()).finals?.total, 1);
     await scanFinalsReport({ id: final.id, userId: actor, scannedValue: "LPN1" });
     await prisma.routeManifestSnapshot.update({ where: { id: manifest.id }, data: { lastLoadedAt: manifest.lastLoadedAt } });
-    assert.equal((await dailyCycle()).percent, 91);
+    assert.equal((await dailyCycle()).percent, 92);
     await prisma.wmsInventoryItem.update({ where: { lpn: incoming.lpn }, data: {
       asnOpen: false, asnOnly: false, receivedDate: plan.today,
     } });
@@ -381,9 +415,10 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(done.phases[3].checks![0].at, reload.lastLoadedAt!.toISOString());
     assert.equal(done.finals?.finalized, 1);
     await toggleFinalsItemManual({ id: final.id, userId: actor, itemId: final.items[0].id, finalized: false });
-    assert.equal((await dailyCycle()).percent, 91);
+    assert.equal((await dailyCycle()).percent, 92);
     await updateFinalsReport({ id: final.id, archived: true });
     assert.equal((await dailyCycle()).finals, null);
+    await assert.rejects(recordPart(part, actor), /archived/);
     await prisma.dmpSync.delete({ where: { id: runs.dmp.id } });
     await prisma.sthSync.delete({ where: { id: runs.sth.id } });
     await prisma.wmsInventorySync.delete({ where: { id: fresh.id } });
@@ -612,7 +647,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(rollover.live, null);
     assert.equal(rollover.partial?.count, 4);
     assert.equal(rollover.done, 4);
-    assert.equal(rollover.percent, 36);
+    assert.equal(rollover.percent, 33);
     assert.ok(rollover.next.href.includes(checkMars));
     await prisma.propertyAudit.update({where:{id:checkMars},data:{active:null,finishedAt:new Date()}});
     assert.equal((await dailyCycle()).done, 4);

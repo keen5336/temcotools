@@ -45,6 +45,7 @@ model User {
   finalsItemsFinalized   FinalsItem[]       @relation("FinalsItemFinalizedBy")
   finalsScans            FinalsScanLog[]
   finalsAmendments       FinalsAmendment[]
+  partsEvents            PartsEvent[]
   authSessions           AuthSession[]
   accountCodes           AccountCode[]
 }
@@ -760,6 +761,7 @@ model FinalsReport {
   items               FinalsItem[]
   scans               FinalsScanLog[]
   amendments          FinalsAmendment[]
+  partsEvents         PartsEvent[]
 
   @@index([dispatchDate, createdAt])
   @@index([archivedAt, createdAt])
@@ -1119,4 +1121,23 @@ model PropertyReviewSnapshot {
   auditId String @id
   receipts Json
   unmatched Json?
+}
+
+// Append-only confirmations for route bins. A null placed quantity reopens a line.
+model PartsEvent {
+  id          Int
+  reportId    String
+  route       String
+  code        String
+  revision    Int
+  expected    Int
+  placed      Int?
+  note        String
+  method      String
+  userId      String?
+  createdAt   DateTime     @default(now())
+  report      FinalsReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  user        User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@id([reportId, route, code, id])
 }

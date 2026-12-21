@@ -203,6 +203,7 @@ export default function FinalsReportClient({
 
   if (mobile) return <div className="space-y-3">
     <Link className="link link-primary text-sm" href="/tools/finals">← All Finals</Link>
+    {!report.archivedAt && <Link className="btn btn-sm btn-outline ml-3" href={"/tools/parts?id=" + encodeURIComponent(report.id)}>Parts</Link>}
     <h1 className="text-xl font-bold break-words">{report.title}</h1>
     <p>{report.archivedAt ? "Archived" : "Choose a lane"} · {report.summary.remainingCount} LPNs left</p>
     {report.summary.lanes.length === 0 && <p>No lanes with LPNs in this Final.</p>}
@@ -233,6 +234,7 @@ export default function FinalsReportClient({
             ← All Finals
           </Link>
           <Link className="btn btn-sm btn-primary ml-3" href={`/tools/finals/${encodeURIComponent(report.id)}/board`}>Finals Board →</Link>
+          {!report.archivedAt && <Link className="btn btn-sm btn-outline ml-3" href={"/tools/parts?id=" + encodeURIComponent(report.id)}>Parts</Link>}
           <div className="flex flex-wrap items-center gap-2 mt-1.5">
             <h1 className="text-2xl font-semibold">{report.title}</h1>
             <span className={`badge ${statusBadge.cls}`}>{statusBadge.label}</span>
