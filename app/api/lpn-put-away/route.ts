@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: true, data });
   } catch (error) {
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "Failed to load Placing LPNs from Inventory." },
+      { ok: false, error: error instanceof Error ? error.message : "Failed to load received LPNs from Inventory." },
       { status: 500 },
     );
   }

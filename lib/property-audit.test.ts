@@ -49,6 +49,11 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
           description: "",
         },
       });
+    const { getLpnPutAwayFromInventory } = await import("./wms-inventory");
+    const received = await getLpnPutAwayFromInventory("2026-11-01");
+    assert.deepEqual(received.rows.map(r=>r.lpn), ["LPN1", "LPN2"]);
+    assert.deepEqual(received.availableDates, [{ date: "2026-11-01", count: 2 }]);
+    assert.equal(received.manifest, null);
     for (const scannedValue of ["LPN1", "LPN2", "LPN1", "NO-LABEL"])
       await prisma.pickWaveScan.create({
         data: { pickWaveId: wave.id, scannedByUserId: one.id, scannedValue, matched: scannedValue === "LPN1" },
@@ -87,7 +92,10 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       await import("./finals");
     const { dailyHistory } = await import("./daily-history");
     const { offsetDay } = await import("./warehouse-days");
+    const { dailyStages, stageAction } = await import("./daily-stages");
     const empty = await dailyCycle();
+    assert.deepEqual(dailyStages(empty).map(s=>s.percent),[0,0,0,0,0]);
+    assert.equal(stageAction(empty,empty.phases[0]).href,"/tools/inventory");
     assert.deepEqual(empty.phases.map(p => p.name), ["Morning audit", "Reconciliation", "Receiving", "Finals", "Parts"]);
     assert.equal(empty.done, 0);
     assert.equal(empty.dispatch, dispatch);
@@ -247,14 +255,22 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(blocked.ready,false);
     await assert.rejects(beginAudit(dispatch, review.digest, actor));
     await prisma.stagingLaneRule.update({where:{lane:"STG-9-A"},data:{blocked:false}});
+    const putAway = await getLpnPutAwayFromInventory();
+    assert.equal(putAway.dispatchDate, dispatch);
+    assert.equal(putAway.manifest?.revision, manifest.revision);
+    assert.ok(putAway.manifest?.items.length);
+    assert.ok(putAway.manifest.items.every(i => !i.isServiceOrAccessory));
     const prepared = await dailyCycle();
     assert.equal(prepared.phases[0].steps[1].detail, "Fixture");
     assert.equal(prepared.done, 6);
+    assert.equal(stageAction(prepared,prepared.phases[0]).label,"Begin audit");
     assert.equal(prepared.phases[0].steps.find(step => step.name === "Appliance DMP")?.detail, "Fixture");
     const id = await beginAudit(dispatch, review.digest, actor);
     await assert.rejects(createFinalsReport({ userId: actor, dispatchDate: dispatch }), /Finish scanning/);
     const started = await dailyCycle();
     assert.equal(started.done, 7);
+    assert.ok(stageAction(started,started.phases[0]).href.includes(id));
+    assert.equal(stageAction(started,started.phases[4]).label,"Continue scanning");
     assert.equal(started.live?.count, 0);
     const open = await previewAudit(dispatch);
     assert.equal(open.openId, id);
@@ -429,6 +445,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(done.phases[2].receiving?.received, 1);
     await prisma.wmsInventoryItem.delete({ where: { lpn: incoming.lpn } });
     assert.equal(done.percent, 100);
+    assert.deepEqual(dailyStages(done).map(s=>s.percent),[100,100,100,100,100]);
+    assert.ok(stageAction(done,done.phases[0]).href.includes("results=1"));
+    assert.ok(stageAction(done,done.phases[4]).href.includes(final.id));
     const tomorrow = offsetDay(plan.today, 1);
     const pastDay = await dailyHistory(plan.today, tomorrow);
     assert.equal(pastDay?.cycle.live?.count, done.live?.count);

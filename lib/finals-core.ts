@@ -163,10 +163,13 @@ function cleanOptional(value: string | null | undefined): string | null {
 
 // Reserve exact order/SKU matches across the entire manifest before matching
 // model numbers. An earlier description must never consume a later exact SKU.
-export function matchFinalsLines<T extends { orderNumber: string; sku: string; lpn: string }>(
-  lines: readonly FinalsManifestSourceItem[],
+export function matchFinalsLines<
+  T extends { orderNumber: string; sku: string; lpn: string },
+  Line extends Pick<FinalsManifestSourceItem, "customerOrderNumber" | "sku" | "description" | "qty" | "isServiceOrAccessory">,
+>(
+  lines: readonly Line[],
   candidates: readonly T[],
-  eligible: (line: FinalsManifestSourceItem, row: T) => boolean,
+  eligible: (line: Line, row: T) => boolean,
 ) {
   const byOrder = new Map<string, T[]>();
   const used = new Set<string>();

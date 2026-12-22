@@ -7,7 +7,9 @@ import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
-import { isSameWarehouseDay, warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
+import { parseLookup } from "./dmp-core";
+import type { StagingLine } from "./lpn-put-away";
+import { nextDispatchDay, isSameWarehouseDay, warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import {
   inventoryRecordsEqual,
   parseWmsInventoryWorkbook,
@@ -533,7 +535,8 @@ export type LpnPutAwayInventoryData = {
   selectedDate: string;
   todayWarehouseDate: string;
   rows: LpnPutAwayInventoryRow[];
-  totalPlacingCount: number;
+  dispatchDate: string;
+  manifest: { revision: number; items: StagingLine[] } | null;
   availableDates: { date: string; count: number }[];
   latestSync: (WmsInventorySyncSummary & { isFreshToday: boolean }) | null;
 };
@@ -541,17 +544,16 @@ export type LpnPutAwayInventoryData = {
 export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnPutAwayInventoryData> {
   const now = new Date();
   const todayWarehouseDate = warehouseCalendarDay(now);
-  const cleaned = (rawDate ?? "").trim();
-  const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(cleaned) ? cleaned : todayWarehouseDate;
+  const selectedDate = parseLookup("date", rawDate)?.query ?? todayWarehouseDate;
+  const dispatchDate = nextDispatchDay(selectedDate);
 
-  const placingWhere: Prisma.WmsInventoryItemWhereInput = {
-    status: { equals: "Placing", mode: "insensitive" },
-  };
-
-  const [rows, dateGroups, latestSyncRow] = await Promise.all([
+  // A report receipt is eligible regardless of the current WMS status.
+  // Open ASNs and pending Order Inquiry supplements are not report receipts.
+  const receiptWhere = { asnOnly: false, reportPending: false, receivedDate: { not: "" } };
+  const [rows, dateGroups, latestSyncRow, manifest] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
       where: {
-        ...placingWhere,
+        ...receiptWhere,
         receivedDate: selectedDate,
       },
       orderBy: [{ vendor: "asc" }, { lpn: "asc" }],
@@ -567,7 +569,7 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
     }),
     prisma.wmsInventoryItem.groupBy({
       by: ["receivedDate"],
-      where: placingWhere,
+      where: receiptWhere,
       _count: { _all: true },
       orderBy: { receivedDate: "desc" },
     }),
@@ -575,12 +577,19 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
       orderBy: { createdAt: "desc" },
       include: { syncedByUser: { select: { displayName: true } } },
     }),
+    prisma.routeManifestSnapshot.findFirst({
+      where: { manifestDate: dispatchDate },
+      orderBy: { revision: "desc" },
+      select: { revision: true, items: {
+        where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" },
+        select: { lpn: true, customerOrderNumber: true, sku: true, description: true, qty: true,
+          routeCode: true, isServiceOrAccessory: true },
+      } },
+    }),
   ]);
 
-  let totalPlacingCount = 0;
   const availableDates: { date: string; count: number }[] = [];
   for (const g of dateGroups) {
-    totalPlacingCount += g._count._all;
     if (g.receivedDate) {
       availableDates.push({ date: g.receivedDate, count: g._count._all });
     }
@@ -590,7 +599,8 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
     selectedDate,
     todayWarehouseDate,
     rows,
-    totalPlacingCount,
+    dispatchDate,
+    manifest,
     availableDates,
     latestSync: latestSyncRow
       ? {

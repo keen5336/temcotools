@@ -85,3 +85,23 @@ test("a warehouse day ends at the next Chicago midnight, even across DST", () =>
     assert.equal(+range.lt - +range.gte, hours * 3600000);
   }
 });
+
+import { dailyStages } from "./daily-stages";
+import type { DailyCycle } from "./daily-cycle";
+
+test("stage percentages use physical counts and never round an incomplete stage up to 100", () => {
+  const data = {
+    phases: ["Morning audit","Reconciliation","Receiving","Finals","Parts"].map((name,i)=>({
+      name, steps: [{done:false}],
+      receiving: i===2 ? {current:true,received:2,expected:5} : undefined,
+    })),
+    reconciliation:{answered:1,total:4},
+    finals:{finalized:999,total:1000},
+    parts:{complete:2,total:3},
+  } as DailyCycle;
+  const stages = dailyStages(data);
+  assert.deepEqual(stages.map(s=>s.percent),[0,25,40,99,67]);
+  assert.deepEqual(stages.map(s=>s.id),["audit","reconciliation","receiving","finals","parts"]);
+  data.phases[2].receiving!.current=false;
+  assert.equal(dailyStages(data)[2].percent,0);
+});

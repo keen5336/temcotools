@@ -29,7 +29,7 @@ export default function DailyHistory({ data }: { data: History }) {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-2xl font-bold sm:text-3xl">Daily Progress</h1>
-        <Link href="/" className="btn btn-sm btn-outline">
+        <Link href="/tools/daily-progress?day=today" className="btn btn-sm btn-outline">
           Back to Today
         </Link>
       </div>

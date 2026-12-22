@@ -1,5 +1,7 @@
 "use client";
 
+import PutAwayBarcodes from "./PutAwayBarcodes";
+import { putAwayList } from "@/lib/lpn-put-away";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApiRelays } from "@/components/api-relay/ApiRelayProvider";
@@ -17,6 +19,7 @@ type SourceMode = "inventory" | "upload";
 
 type PutAwayRow = {
   lpn: string;
+  sku: string;
   vendor: string;
   customerName: string;
   orderNumber: string;
@@ -31,9 +34,7 @@ function escapeCsvCell(value: string) {
 function downloadCsv(rows: PutAwayRow[], dateValue: string) {
   const headers = ["LPN", "Vendor", "Customer Name", "Order Number", "Description"];
   const body = rows.map((row) =>
-    [row.lpn, row.vendor, row.customerName, row.orderNumber, row.description]
-      .map(escapeCsvCell)
-      .join(","),
+    [row.lpn, row.vendor, row.customerName, row.orderNumber, row.description].map(escapeCsvCell).join(","),
   );
   const blob = new Blob([[headers.join(","), ...body].join("\n")], {
     type: "text/csv;charset=utf-8",
@@ -47,7 +48,9 @@ function downloadCsv(rows: PutAwayRow[], dateValue: string) {
 }
 
 function formatDateTime(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" }).format(
+    new Date(value),
+  );
 }
 
 export default function LpnPutAwayClient({
@@ -58,6 +61,11 @@ export default function LpnPutAwayClient({
   const api = useApiRelays();
   const [sourceMode, setSourceMode] = useState<SourceMode>("inventory");
   const [selectedDate, setSelectedDate] = useState(initialInventory.selectedDate);
+
+  const [showStaging, setShowStaging] = useState(false);
+  const [barcodes, setBarcodes] = useState(false);
+  const request = useRef(0);
+  const fileRequest = useRef(0);
 
   // Inventory Manager mode state
   const [inventoryData, setInventoryData] = useState<LpnPutAwayInventoryData>(initialInventory);
@@ -100,7 +108,13 @@ export default function LpnPutAwayClient({
   }, [syncingInventory]);
 
   const fetchInventoryForDate = useCallback(async (dateValue: string) => {
-    if (!dateValue) return;
+    const id = ++request.current;
+    setBarcodes(false);
+    setCopyStatus("");
+    if (!dateValue) {
+      setLoadingInventory(false);
+      return;
+    }
     setLoadingInventory(true);
     setInventoryError("");
     try {
@@ -113,18 +127,22 @@ export default function LpnPutAwayClient({
         error?: string;
       };
       if (!res.ok || !json.ok || !json.data) {
-        throw new Error(json.error || "Unable to load Placing LPNs from Inventory Manager.");
+        throw new Error(json.error || "Unable to load received LPNs from Inventory Manager.");
       }
-      setInventoryData(json.data);
+      if (id === request.current) setInventoryData(json.data);
     } catch (err) {
-      setInventoryError(err instanceof Error ? err.message : "Unable to load Placing LPNs from Inventory Manager.");
+      if (id === request.current)
+        setInventoryError(
+          err instanceof Error ? err.message : "Unable to load received LPNs from Inventory Manager.",
+        );
     } finally {
-      setLoadingInventory(false);
+      if (id === request.current) setLoadingInventory(false);
     }
   }, []);
 
   async function handleUpdateInventory() {
     if (!wmsConnection || syncingInventory) return;
+    setBarcodes(false);
     setSyncSeconds(0);
     setSyncingInventory(true);
     setInventoryError("");
@@ -158,13 +176,11 @@ export default function LpnPutAwayClient({
 
   function handleDateChange(nextDate: string) {
     setSelectedDate(nextDate);
-    setCopyStatus("");
-    if (sourceMode === "inventory" && nextDate) {
-      void fetchInventoryForDate(nextDate);
-    }
+    void fetchInventoryForDate(nextDate);
   }
 
   function handleModeSwitch(nextMode: SourceMode) {
+    setBarcodes(false);
     setSourceMode(nextMode);
     setCopyStatus("");
     if (nextMode === "inventory" && selectedDate && inventoryData.selectedDate !== selectedDate) {
@@ -177,7 +193,7 @@ export default function LpnPutAwayClient({
     const first = rows[0];
     return {
       lpn: findColumn(first, "LPN"),
-      status: findColumn(first, "Status"),
+      sku: findColumn(first, "SKU"),
       orderNumber: findColumn(first, "Order Number"),
       vendor: findColumn(first, "Vendor"),
       receivedDate: findColumn(first, "Received Date"),
@@ -192,38 +208,68 @@ export default function LpnPutAwayClient({
   }, [rows]);
 
   const uploadResults = useMemo<PutAwayRow[]>(() => {
-    const { lpn, status, orderNumber, vendor, receivedDate, description, customerName } = columns;
-    if (!lpn || !status || !orderNumber || !vendor || !receivedDate || !description || !customerName) {
+    const { lpn, sku, orderNumber, vendor, receivedDate, description, customerName } = columns;
+    if (
+      missingColumns.length ||
+      !lpn ||
+      !orderNumber ||
+      !vendor ||
+      !receivedDate ||
+      !description ||
+      !customerName
+    ) {
       return [];
     }
     return rows
-      .filter((row) => {
-        const rowStatus = valueToString(row[status]).toLowerCase();
-        return rowStatus === "placing" && parseDateLike(row[receivedDate]) === selectedDate;
-      })
+      .filter((row) => parseDateLike(row[receivedDate]) === selectedDate)
       .map((row) => ({
         lpn: valueToString(row[lpn]),
+        sku: sku ? valueToString(row[sku]) : "",
         vendor: valueToString(row[vendor]),
         customerName: valueToString(row[customerName]),
         orderNumber: valueToString(row[orderNumber]),
         description: valueToString(row[description]),
       }));
-  }, [columns, rows, selectedDate]);
+  }, [columns, rows, selectedDate, missingColumns]);
 
-  const results: PutAwayRow[] = sourceMode === "inventory" ? inventoryData.rows : uploadResults;
+  const current =
+    !!selectedDate && !loadingInventory && !syncingInventory && inventoryData.selectedDate === selectedDate;
+  const {
+    rows: results,
+    staged,
+    total,
+  } = useMemo(() => {
+    const known = new Map(inventoryData.rows.map((r) => [r.lpn.toUpperCase(), r]));
+    const receipts =
+      sourceMode === "inventory"
+        ? inventoryData.rows
+        : uploadResults.map((r) => {
+            const match = known.get(r.lpn.toUpperCase());
+            return { ...r, sku: r.sku || (match?.orderNumber === r.orderNumber ? match.sku : "") };
+          });
+    return putAwayList(current ? receipts : [], inventoryData.manifest?.items ?? [], showStaging);
+  }, [current, inventoryData, sourceMode, uploadResults, showStaging]);
 
   const lpnList = useMemo(
-    () => results.map((row) => row.lpn).filter(Boolean).join("\n"),
+    () =>
+      results
+        .map((row) => row.lpn)
+        .filter(Boolean)
+        .join("\n"),
     [results],
   );
 
   function readFile(file: File) {
+    const id = ++fileRequest.current;
+    setBarcodes(false);
+    setRows([]);
     setFileName(file.name);
     setFileError("");
     setCopyStatus("");
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      if (id !== fileRequest.current) return;
       try {
         const buffer = event.target?.result;
         if (!(buffer instanceof ArrayBuffer)) {
@@ -241,6 +287,7 @@ export default function LpnPutAwayClient({
       }
     };
     reader.onerror = () => {
+      if (id !== fileRequest.current) return;
       setRows([]);
       setFileError("Unable to read the selected file.");
     };
@@ -268,50 +315,54 @@ export default function LpnPutAwayClient({
     inventoryData.rows.every((r) => !r.customerName);
 
   return (
-    <div className="space-y-4">
-      {inventoryStale && (
-        <div role="status" className="alert alert-warning text-sm flex flex-wrap items-center justify-between gap-2">
-          <span>
-            {inventoryData.latestSync
-              ? `WMS Inventory was last updated ${formatDateTime(inventoryData.latestSync.createdAt)} (not today, ${inventoryData.todayWarehouseDate}). Click Update Inventory for the latest Placing LPNs.`
-              : "WMS Inventory has not been synced yet. Click Update Inventory or switch to Upload Spreadsheet."}
-          </span>
-          {wmsConnected && (
-            <button
-              type="button"
-              className="btn btn-sm btn-warning"
-              disabled={syncingInventory}
-              onClick={() => void handleUpdateInventory()}
-            >
-              {syncingInventory ? `Updating… ${syncSeconds}s` : "Update Inventory"}
-            </button>
-          )}
-        </div>
-      )}
+    <div className="space-y-4 print:space-y-0">
+      <div className="space-y-4 print:hidden">
+        {inventoryStale && (
+          <div
+            role="status"
+            className="alert alert-warning text-sm flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>
+              {inventoryData.latestSync
+                ? `WMS Inventory was last updated ${formatDateTime(inventoryData.latestSync.createdAt)} (not today, ${inventoryData.todayWarehouseDate}). Click Update Inventory for the latest received LPNs.`
+                : "WMS Inventory has not been synced yet. Click Update Inventory or switch to Upload Spreadsheet."}
+            </span>
+            {wmsConnected && (
+              <button
+                type="button"
+                className="btn btn-sm btn-warning"
+                disabled={syncingInventory}
+                onClick={() => void handleUpdateInventory()}
+              >
+                {syncingInventory ? `Updating… ${syncSeconds}s` : "Update Inventory"}
+              </button>
+            )}
+          </div>
+        )}
 
-      {syncMessage && (
-        <div role="status" className="alert alert-success text-sm">
-          <span>{syncMessage}</span>
-        </div>
-      )}
+        {syncMessage && (
+          <div role="status" className="alert alert-success text-sm">
+            <span>{syncMessage}</span>
+          </div>
+        )}
 
-      {inventoryError && sourceMode === "inventory" && (
-        <div role="alert" className="alert alert-error text-sm">
-          <span>{inventoryError}</span>
-        </div>
-      )}
+        {inventoryError && (
+          <div role="alert" className="alert alert-error text-sm">
+            <span>{inventoryError}</span>
+          </div>
+        )}
 
-      {missingCustomerNames && (
-        <div className="alert alert-info text-xs py-2">
-          <span>
-            Customer Name (<code>Deliver to:</code>) was just added to Inventory Manager — click{" "}
-            <strong>Update Inventory</strong> once to backfill Customer Names for existing LPNs.
-          </span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-[21rem_minmax(0,1fr)] gap-6 items-start">
-        <aside className="card bg-base-100 border border-base-200 shadow-sm">
+        {missingCustomerNames && (
+          <div className="alert alert-info text-xs py-2">
+            <span>
+              Customer Name (<code>Deliver to:</code>) was just added to Inventory Manager — click{" "}
+              <strong>Update Inventory</strong> once to backfill Customer Names for existing LPNs.
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-[21rem_minmax(0,1fr)] gap-6 items-start print:block">
+        <aside className="print:hidden card bg-base-100 border border-base-200 shadow-sm">
           <div className="card-body gap-5">
             {/* Source Switcher */}
             <div>
@@ -343,8 +394,74 @@ export default function LpnPutAwayClient({
                 type="date"
                 className="input input-bordered"
                 value={selectedDate}
+                disabled={syncingInventory}
                 onChange={(event) => handleDateChange(event.target.value)}
               />
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-primary checkbox-sm"
+                  checked={showStaging}
+                  onChange={(e) => {
+                    setShowStaging(e.target.checked);
+                    setBarcodes(false);
+                    setCopyStatus("");
+                  }}
+                />
+                Show LPNs planned for staging
+              </label>
+              {current &&
+                (inventoryData.manifest ? (
+                  <p className="text-xs text-base-content/75" role="status">
+                    Dispatch {inventoryData.dispatchDate} · Manifest rev. {inventoryData.manifest.revision}
+                    <br />
+                    {staged} of {total} LPNs {showStaging ? "marked for staging" : "hidden for staging"}
+                  </p>
+                ) : (
+                  <p role="status" className="text-xs rounded-lg bg-warning/15 p-2">
+                    No manifest for {inventoryData.dispatchDate}. All received LPNs are included.
+                  </p>
+                ))}
+              {current && inventoryData.manifest && results.some((row) => !row.sku && !row.stagingRoute) && (
+                <p className="text-xs">
+                  Rows without a SKU stay visible unless the manifest lists their LPN.
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {!barcodes && (
+                <button
+                  type="button"
+                  className="btn btn-primary w-full"
+                  disabled={!results.length}
+                  onClick={() => setBarcodes(true)}
+                >
+                  Generate Barcodes · {results.length}
+                </button>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline flex-1"
+                  onClick={() => void handleCopyLpns()}
+                  disabled={!results.length}
+                >
+                  Copy LPNs
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline flex-1"
+                  onClick={() => downloadCsv(results, selectedDate)}
+                  disabled={!results.length}
+                >
+                  CSV
+                </button>
+              </div>
+              {copyStatus && <p className="text-xs text-success text-center">{copyStatus}</p>}
             </div>
 
             {sourceMode === "inventory" ? (
@@ -374,8 +491,7 @@ export default function LpnPutAwayClient({
                   {inventoryData.latestSync ? (
                     <div className="text-xs text-base-content/70 space-y-0.5">
                       <div>
-                        <strong>{inventoryData.latestSync.uniqueLpns.toLocaleString()}</strong> total LPNs (
-                        <strong>{inventoryData.totalPlacingCount}</strong> Placing)
+                        <strong>{inventoryData.latestSync.uniqueLpns.toLocaleString()}</strong> total LPNs
                       </div>
                       <div>
                         Last sync: {formatDateTime(inventoryData.latestSync.createdAt)}
@@ -388,7 +504,7 @@ export default function LpnPutAwayClient({
 
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm w-full"
+                    className="btn btn-outline btn-sm w-full"
                     disabled={!wmsConnected || syncingInventory}
                     onClick={() => void handleUpdateInventory()}
                   >
@@ -416,12 +532,13 @@ export default function LpnPutAwayClient({
                 {inventoryData.availableDates.length > 0 && (
                   <div className="space-y-1.5">
                     <div className="text-xs font-medium text-base-content/70">
-                      Dates with Placing LPNs ({inventoryData.availableDates.length})
+                      Receipt dates before filtering ({inventoryData.availableDates.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
                       {inventoryData.availableDates.map((d) => (
                         <button
                           key={d.date}
+                          disabled={syncingInventory}
                           type="button"
                           className={`btn btn-xs ${
                             selectedDate === d.date ? "btn-primary" : "btn-ghost border border-base-300"
@@ -469,9 +586,7 @@ export default function LpnPutAwayClient({
                   >
                     Upload Spreadsheet
                   </button>
-                  <p className="text-xs text-base-content/60 mt-3">
-                    Drag and drop the LPN report here.
-                  </p>
+                  <p className="text-xs text-base-content/60 mt-3">Drag and drop the LPN report here.</p>
                 </div>
 
                 {xlsxLoadError && <div className="alert alert-error text-sm">{xlsxLoadError}</div>}
@@ -495,39 +610,6 @@ export default function LpnPutAwayClient({
                 )}
               </div>
             )}
-
-            <div className="stats stats-vertical bg-base-200">
-              <div className="stat py-3">
-                <div className="stat-title">Placing Rows ({selectedDate})</div>
-                <div className="stat-value text-2xl">
-                  {loadingInventory && sourceMode === "inventory" ? (
-                    <span className="loading loading-spinner loading-sm" />
-                  ) : (
-                    results.length
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="btn btn-sm btn-outline flex-1"
-                onClick={() => void handleCopyLpns()}
-                disabled={results.length === 0}
-              >
-                Copy LPNs
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline flex-1"
-                onClick={() => downloadCsv(results, selectedDate)}
-                disabled={results.length === 0}
-              >
-                CSV
-              </button>
-            </div>
-            {copyStatus && <p className="text-xs text-success text-center">{copyStatus}</p>}
           </div>
         </aside>
 
@@ -540,24 +622,33 @@ export default function LpnPutAwayClient({
             <div className="flex items-center justify-center min-h-72 border border-dashed border-warning rounded-lg text-warning text-sm px-4 text-center">
               The workbook loaded, but the expected report columns were not found.
             </div>
-          ) : loadingInventory && sourceMode === "inventory" ? (
+          ) : loadingInventory || syncingInventory ? (
             <div className="flex items-center justify-center gap-2 min-h-72 border border-dashed border-base-300 rounded-lg text-base-content/60 text-sm">
               <span className="loading loading-spinner loading-sm" />
-              Loading Placing LPNs for {selectedDate}…
+              Loading received LPNs for {selectedDate}…
+            </div>
+          ) : !current ? (
+            <p>Choose a received date to load the list.</p>
+          ) : !results.length && staged > 0 ? (
+            <div className="rounded-xl border border-base-300 p-6 text-center">
+              All {staged} received LPNs are planned for staging. Nothing to put away.
             </div>
           ) : results.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 min-h-72 border border-dashed border-base-300 rounded-lg text-base-content/50 text-sm px-4 text-center">
-              <span>No Placing rows found for {selectedDate}.</span>
+              <span>No LPNs received on {selectedDate}.</span>
               {sourceMode === "inventory" && inventoryData.availableDates.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-xs btn-outline"
                   onClick={() => handleDateChange(inventoryData.availableDates[0].date)}
                 >
-                  Jump to {inventoryData.availableDates[0].date} ({inventoryData.availableDates[0].count} Placing)
+                  Jump to {inventoryData.availableDates[0].date} ({inventoryData.availableDates[0].count}{" "}
+                  received)
                 </button>
               )}
             </div>
+          ) : barcodes ? (
+            <PutAwayBarcodes rows={results} day={selectedDate} back={() => setBarcodes(false)} />
           ) : (
             <div className="overflow-x-auto bg-base-100 border border-base-200 rounded-lg shadow-sm">
               <table className="table table-sm">
@@ -573,7 +664,14 @@ export default function LpnPutAwayClient({
                 <tbody>
                   {results.map((row, index) => (
                     <tr key={`${row.lpn}-${row.orderNumber}-${index}`}>
-                      <td className="font-mono whitespace-nowrap">{row.lpn}</td>
+                      <td className="font-mono whitespace-nowrap">
+                        {row.lpn}
+                        {row.stagingRoute && (
+                          <div className="mt-1">
+                            <span className="badge badge-info badge-sm">Staging · {row.stagingRoute}</span>
+                          </div>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap">{row.vendor}</td>
                       <td className="whitespace-nowrap">{row.customerName || "—"}</td>
                       <td className="font-mono whitespace-nowrap">{row.orderNumber}</td>
