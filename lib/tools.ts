@@ -16,6 +16,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "dmp-manager", name: "DMP Manager", href: "/tools/dmp", description: "Sync delivery dates, review missed attempts and look up individual orders, MSNs or delivery IDs." },
   { id: "property-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Count physical units and review dispatch assignments." },
   { id: "reconciliation", name: "Reconciliation", href: "/tools/reconciliation", description: "Check missing items and verify discrepancies from each completed audit." },
+  { id: "ship-to-home", name: "Ship To Home", href: "/tools/ship-to-home", description: "Review arrivals, routing, staging and seven-day storage for Ship To Home items." },
   { id: "worklist", name: "Worklist", href: "/tools/worklist", description: "Follow up on dock checks, replacements, freight claims, MARS and aging stock." },
   { id: "wms-inventory", name: "Inventory Manager", href: "/tools/inventory", description: "Sync and search the running WMS LPN inventory list and statuses directly from WMS." },
   { id: "staging-lanes", name: "Staging Lanes", href: "/tools/staging-lanes", description: "Configure blocked lanes, route locks, and distance-based employee staging assignments for WMS." },
@@ -43,6 +44,7 @@ export function visibleFavoriteIds(ids: readonly string[], role: ToolRole) {
 const mobileTasks = [
   ["property-audit", "Inventory Audit", "Scan the warehouse and finish the count"],
   ["reconciliation", "Reconciliation", "Check missing units after each count"],
+  ["ship-to-home", "Ship To Home", "Check arrivals, age and staging"],
   ["worklist", "Worklist", "Dock checks and follow-up tasks"],
   ["finals", "Finals", "Check items by lane"],
   ["parts", "Parts", "Pack and verify route bins"],

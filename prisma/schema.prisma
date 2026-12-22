@@ -1145,3 +1145,17 @@ model PartsEvent {
 
   @@id([reportId, route, code, id])
 }
+
+// Per-unit routing exceptions. Closing or renewing adds a new review.
+model ShipToHomeReview {
+  id        String   @id @default(uuid())
+  identity  String
+  reason    String
+  note      String
+  reviewDay String?
+  actorId   String
+  actorName String
+  createdAt DateTime @default(now())
+
+  @@index([identity, createdAt])
+}

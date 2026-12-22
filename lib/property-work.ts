@@ -1,3 +1,4 @@
+import { isSthUnit } from "./property-sth";
 import { createHash } from "node:crypto";
 import type { Prisma, PropertyReviewEvent } from "@prisma/client";
 import { z } from "zod";
@@ -87,6 +88,7 @@ async function sources(tx: Tx, id: string) {
   const rows = new Map(run.rows.map((r) => [r.identity, r]));
   const result = new Map<string, Source>();
   for (const previous of (snapshot?.workCarry ?? []) as Source[]) {
+    if (previous.topic === "age" && isSthUnit(previous)) continue;
     const row = rows.get(previous.identity);
     if (
       row &&

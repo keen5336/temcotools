@@ -1,3 +1,4 @@
+import { receipt } from "./property-receipt";
 import { Prisma, type PropertyUnit } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "./db/warehouse";
@@ -41,17 +42,6 @@ const inventoryFields = {
 };
 type Inventory = Prisma.WmsInventoryItemGetPayload<{ select: typeof inventoryFields }>;
 type Identity = Pick<PropertyUnit, "lpn" | "orderNumber" | "sku" | "serialNumber" | "trackingNumber">;
-function receipt(row: Inventory) {
-  const report = !row.asnOnly && !row.reportPending && parseLookup("date", row.receivedDate)?.query;
-  if (report) return report;
-  const asn = row.asn as AsnUnit | null;
-  return asn?.received === true &&
-    asn.lpn === row.lpn &&
-    asn.orderNumber === row.orderNumber &&
-    asn.sku === row.sku
-    ? (parseLookup("date", asn.scanDate)?.query ?? null)
-    : null;
-}
 function identity(row: Identity) {
   const { lpn, orderNumber, sku, serialNumber, trackingNumber } = row;
   return { lpn, orderNumber, sku, serialNumber, trackingNumber };

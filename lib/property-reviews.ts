@@ -340,7 +340,7 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     row.date = row.observed ? dmp.date : future;
     row.projected = row.date ? daysSinceReceipt(u.receivedDate, row.date) : null;
     row.detail = isSth
-      ? "7-day storage target"
+      ? "Ship To Home"
       : dmp.date
         ? dmp.uncertain
           ? "Same date · verify unit"
@@ -458,7 +458,7 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
                 ? "Locate for dispatch"
                 : "Unaccounted for",
           "Warehouse",
-          [id, row.previous, row.date, row.detail],
+          [id, row.previous, row.date, isSth ? "7-day storage target" : row.detail], // Preserve prior count decisions.
         );
       }
     } else {
@@ -483,39 +483,30 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
         row.manual,
         row.observed,
       ]);
-    } else if (row.observed) {
+    } else if (row.observed && !isSth) {
       const ageFacts = [u.receivedDate, row.date];
       if (row.age === null) issue("age", "Check receipt date", "Router", ageFacts);
-      else if (isSth && row.age >= 5)
-        issue(
-          "age",
-          row.age > 7 ? "Over 7 days" : row.age === 7 ? "Day 7 · due today" : "Nearing 7 days",
-          "Router",
-          ageFacts,
-        );
-      else if (!isSth && (row.age > 30 || (row.projected ?? 0) > 30))
+      else if (row.age > 30 || (row.projected ?? 0) > 30)
         issue("age", row.age > 30 ? "Over 30 days" : "Will exceed 30 days", "Router", ageFacts);
-      if (!isSth) {
-        if (!row.date)
-          issue("date", "No confirmed delivery · " + row.detail, "Router", [
-            dmp.latest?.d.id,
-            dmp.latest?.d.day,
-          ]);
-        else if (row.date === day) issue("date", "Due today · still here", "Router", row.date);
-        if (line?.route) {
-          const plan = labelPlan(u, deliveries[u.orderNumber] ?? [], null, day, {
-            dispatch: run.dispatchDate ?? "",
-            route: line.route,
-            lane: line.lane,
-          });
-          if (plan.labelKind === "hold" || conflict)
-            issue(
-              "stage",
-              "Check staging · " + (conflict ? line.labelReason : plan.labelReason),
-              "Warehouse",
-              [row.route, row.date, run.dispatchDate],
-            );
-        }
+      if (!row.date)
+        issue("date", "No confirmed delivery · " + row.detail, "Router", [
+          dmp.latest?.d.id,
+          dmp.latest?.d.day,
+        ]);
+      else if (row.date === day) issue("date", "Due today · still here", "Router", row.date);
+      if (line?.route) {
+        const plan = labelPlan(u, deliveries[u.orderNumber] ?? [], null, day, {
+          dispatch: run.dispatchDate ?? "",
+          route: line.route,
+          lane: line.lane,
+        });
+        if (plan.labelKind === "hold" || conflict)
+          issue(
+            "stage",
+            "Check staging · " + (conflict ? line.labelReason : plan.labelReason),
+            "Warehouse",
+            [row.route, row.date, run.dispatchDate],
+          );
       }
     }
   }
