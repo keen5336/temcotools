@@ -1,5 +1,4 @@
-import Link from "next/link";
-import type { DailyHistory as History } from "@/lib/daily-history";
+import type { ProgressDay } from "@/lib/daily-history";
 import { WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
 import { offsetDay } from "@/lib/warehouse-days";
 
@@ -15,8 +14,85 @@ const time = (at: Date | string) =>
     minute: "2-digit",
   });
 
-export default function DailyHistory({ data }: { data: History }) {
-  const { cycle, dates, counts, yesterday } = data;
+export function DailyCalendar({ data }: { data: ProgressDay }) {
+  const { day, today, dates } = data;
+  return (
+    <section
+      aria-label="Warehouse calendar"
+      className="rounded-2xl border border-base-300 bg-base-100 p-3 sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <form action="/tools/daily-progress" className="flex items-center gap-2">
+          <input
+            aria-label="Warehouse day"
+            name="day"
+            type="date"
+            required
+            key={day}
+            defaultValue={day}
+            min="2000-01-01"
+            max={today}
+            className="input input-bordered w-44"
+          />
+          <button className="btn btn-primary">View day</button>
+        </form>
+        <div className="flex items-center gap-2 text-sm">
+          <a className="btn btn-sm btn-ghost" href={url(offsetDay(day, -1))}>
+            ← Previous
+          </a>
+          {day < today && (
+            <a className="btn btn-sm btn-ghost" href={url(offsetDay(day, 1))}>
+              Next →
+            </a>
+          )}
+          <a href={url("today")} className={"btn btn-sm " + (day === today ? "btn-primary" : "btn-outline")}>
+            Today
+          </a>
+        </div>
+      </div>
+      <nav aria-label="Browse days" className="grid grid-cols-7 gap-1 mt-4 sm:gap-2">
+        {dates.map((d) => {
+          const label =
+            d.date === today
+              ? "Live"
+              : d.counts
+                ? d.counts === 1
+                  ? "1 count"
+                  : d.counts + " counts"
+                : d.finals
+                  ? "Finals"
+                  : d.wms
+                    ? "WMS"
+                    : "";
+          return (
+            <a
+              key={d.date}
+              href={url(d.date === today ? "today" : d.date)}
+              aria-current={d.date === day ? "date" : undefined}
+              aria-label={date(d.date) + " " + label}
+              className={
+                "rounded-xl text-center py-2 transition-colors " +
+                (d.date === day ? "bg-primary text-primary-content" : "bg-base-200 hover:bg-base-300")
+              }
+            >
+              <span className="block text-xs">
+                {d.date === today ? "Today" : date(d.date, { weekday: "short" })}
+              </span>
+              <strong className="text-lg tabular-nums">{Number(d.date.slice(-2))}</strong>
+              <span className="hidden sm:block text-xs">{label || "—"}</span>
+              <span
+                className={"mx-auto block size-1 rounded-full sm:hidden " + (label ? "bg-current" : "")}
+              />
+            </a>
+          );
+        })}
+      </nav>
+    </section>
+  );
+}
+
+export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["history"]> }) {
+  const { cycle, counts } = data;
   const { day, dispatch, phases, live, partial, finals, archived, parts, reconciliation } = cycle;
   const saved = cycle.done > 0 || counts.length > 0;
   const links = new Map([
@@ -27,74 +103,6 @@ export default function DailyHistory({ data }: { data: History }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold sm:text-3xl">Daily Progress</h1>
-        <Link href="/tools/daily-progress?day=today" className="btn btn-sm btn-outline">
-          Back to Today
-        </Link>
-      </div>
-      <section
-        aria-label="Warehouse calendar"
-        className="rounded-2xl border border-base-300 bg-base-100 p-3 sm:p-5"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <form action="/tools/daily-progress" className="flex items-center gap-2">
-            <input
-              aria-label="Past warehouse day"
-              name="day"
-              type="date"
-              required
-              defaultValue={day}
-              min="2000-01-01"
-              max={yesterday}
-              className="input input-bordered w-44"
-            />
-            <button className="btn btn-primary">View day</button>
-          </form>
-          <div className="flex items-center gap-2 text-sm">
-            <a className="btn btn-sm btn-ghost" href={url(offsetDay(day, -1))}>
-              ← Previous
-            </a>
-            {day === yesterday ? (
-              <span className="px-3 text-base-content/60">Yesterday</span>
-            ) : (
-              <a className="btn btn-sm btn-ghost" href={url(offsetDay(day, 1))}>
-                Next →
-              </a>
-            )}
-          </div>
-        </div>
-        <nav aria-label="Browse days" className="grid grid-cols-7 gap-1 mt-4 sm:gap-2">
-          {dates.map((d) => {
-            const label = d.counts
-              ? d.counts === 1
-                ? "1 count"
-                : d.counts + " counts"
-              : d.finals
-                ? "Finals"
-                : d.wms ? "WMS" : "";
-            return (
-              <a
-                key={d.date}
-                href={url(d.date)}
-                aria-current={d.date === day ? "date" : undefined}
-                aria-label={date(d.date) + " " + label}
-                className={
-                  "rounded-xl text-center py-2 transition-colors " +
-                  (d.date === day ? "bg-primary text-primary-content" : "bg-base-200 hover:bg-base-300")
-                }
-              >
-                <span className="block text-xs">{date(d.date, { weekday: "short" })}</span>
-                <strong className="text-lg tabular-nums">{Number(d.date.slice(-2))}</strong>
-                <span className="hidden sm:block text-xs">{label || "—"}</span>
-                <span
-                  className={"mx-auto block size-1 rounded-full sm:hidden " + (label ? "bg-current" : "")}
-                />
-              </a>
-            );
-          })}
-        </nav>
-      </section>
       <section className="rounded-2xl border border-base-300 bg-base-100 p-4 sm:p-6">
         <div className="flex items-center justify-between gap-3">
           <div>

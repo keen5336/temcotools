@@ -16,7 +16,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "dmp-manager", name: "DMP Manager", href: "/tools/dmp", description: "Sync delivery dates, review missed attempts and look up individual orders, MSNs or delivery IDs." },
   { id: "property-audit", name: "Inventory Audit", href: "/tools/inventory-audit", description: "Count physical units and review dispatch assignments." },
   { id: "reconciliation", name: "Reconciliation", href: "/tools/reconciliation", description: "Check missing items and verify discrepancies from each completed audit." },
-  { id: "daily-progress", name: "Daily Progress", href: "/tools/daily-progress", description: "Review prior warehouse days, counts, receiving, Finals and Parts.", roles: ["admin"] },
+  { id: "daily-progress", name: "Daily Progress", href: "/tools/daily-progress", description: "Track today’s warehouse progress or review earlier days.", roles: ["admin"] },
   { id: "ship-to-home", name: "Ship To Home", href: "/tools/ship-to-home", description: "Review arrivals, routing, staging and seven-day storage for Ship To Home items." },
   { id: "worklist", name: "Worklist", href: "/tools/worklist", description: "Follow up on dock checks, replacements, freight claims, MARS and aging stock." },
   { id: "wms-inventory", name: "Inventory Manager", href: "/tools/inventory", description: "Sync and search the running WMS LPN inventory list and statuses directly from WMS." },
@@ -52,7 +52,7 @@ const mobileTasks = [
   ["scan-lists", "Scan Lists", "Start or resume a list"],
   ["wms-inventory", "Inventory Lookup", "Find an LPN, order or SKU"],
   ["mars", "MARS Audit", "Scan returns and record sightings"],
-  ["daily-progress", "Daily Progress", "Review previous warehouse days"],
+  ["daily-progress", "Daily Progress", "Track today or review previous days"],
   ["scanner-diagnostic", "Scanner Diagnostic", "Test scanner input"],
 ] as const;
 

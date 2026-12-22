@@ -5,9 +5,11 @@ import { readCycle } from "./daily-cycle";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
 import { offsetDay, warehouseDayRange } from "./warehouse-days";
 
-export function dailyHistory(input?: string, today = warehouseCalendarDay()) {
-  const requested = parseLookup("date", input)?.query;
-  if (input !== undefined && (!requested || requested >= today)) return null;
+// Only the explicit History shortcut jumps back to the last count. The
+// catalog, live stage links and a calendar selection of today share one view.
+export function dailyProgressDay(input?: string, today = warehouseCalendarDay()) {
+  const requested = input === undefined || input === "today" ? today : parseLookup("date", input)?.query;
+  if (input !== "history" && (!requested || requested > today)) return null;
   return prisma.$transaction(
     async (tx) => {
       const yesterday = offsetDay(today, -1);
@@ -19,7 +21,7 @@ export function dailyHistory(input?: string, today = warehouseCalendarDay()) {
             select: { startedAt: true },
           });
       const day = requested ?? (last ? warehouseCalendarDay(last.startedAt) : yesterday);
-      const end = offsetDay(day, 3) < yesterday ? offsetDay(day, 3) : yesterday;
+      const end = offsetDay(day, 3) < today ? offsetDay(day, 3) : today;
       const week = Array.from({ length: 7 }, (_, i) => offsetDay(end, i - 6));
       const range = { gte: warehouseDayRange(week[0]).gte, lt: warehouseDayRange(end).lt };
       const runs = await tx.propertyAudit.findMany({
@@ -44,7 +46,7 @@ export function dailyHistory(input?: string, today = warehouseCalendarDay()) {
         where: { createdAt: range, uniqueLpns: { gt: 0 }, asnSummary: { not: Prisma.AnyNull } },
         select: { createdAt: true },
       });
-      const synced = new Set(pulls.map(p => warehouseCalendarDay(p.createdAt)));
+      const synced = new Set(pulls.map((p) => warehouseCalendarDay(p.createdAt)));
       const dates = week.map((date) => ({
         date,
         wms: synced.has(date),
@@ -52,14 +54,16 @@ export function dailyHistory(input?: string, today = warehouseCalendarDay()) {
           .length,
         finals: reports.filter((r) => warehouseCalendarDay(r.createdAt) === date).length,
       }));
+      // Live progress polls the admin endpoint. Never reconstruct it as a past count.
+      if (day === today) return { today, day, dates, history: null };
       const counts = runs.filter((r) => warehouseCalendarDay(r.startedAt) === day);
       const dayReports = reports.filter((r) => warehouseCalendarDay(r.createdAt) === day);
-      const dispatch = counts.find(c => c.mode === "walk")?.dispatchDate;
-      const final = dayReports.find(r => r.dispatchDate === dispatch) ?? dayReports[0];
+      const dispatch = counts.find((c) => c.mode === "walk")?.dispatchDate;
+      const final = dayReports.find((r) => r.dispatchDate === dispatch) ?? dayReports[0];
       const cycle = await readCycle(tx, day, { dispatch: final?.dispatchDate });
-      return { today, yesterday, dates, counts, cycle };
+      return { today, day, dates, history: { counts, cycle } };
     },
     { isolationLevel: "RepeatableRead", timeout: 15000 },
   );
 }
-export type DailyHistory = NonNullable<Awaited<ReturnType<typeof dailyHistory>>>;
+export type ProgressDay = NonNullable<Awaited<ReturnType<typeof dailyProgressDay>>>;

@@ -90,7 +90,8 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const { dailyCycle } = await import("./daily-cycle");
     const { previewFinalsReport, createFinalsReport, scanFinalsReport, toggleFinalsItemManual, updateFinalsReport } =
       await import("./finals");
-    const { dailyHistory } = await import("./daily-history");
+    const { dailyProgressDay } = await import("./daily-history");
+    const dailyHistory = async (input: string, today: string) => (await dailyProgressDay(input, today))?.history;
     const { offsetDay } = await import("./warehouse-days");
     const { dailyStages, stageAction } = await import("./daily-stages");
     const empty = await dailyCycle();
@@ -460,7 +461,16 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(priorDay?.cycle.live, null);
     assert.equal(priorDay?.cycle.finals, null);
     assert.equal(priorDay?.cycle.phases[3].checks?.length, 0);
-    assert.equal((await dailyHistory(undefined, tomorrow))?.cycle.day, plan.today);
+    for (const input of [undefined, "today", plan.today]) {
+      const view = await dailyProgressDay(input, plan.today);
+      assert.equal(view?.day, plan.today);
+      assert.equal(view?.history, null);
+      assert.equal(view?.dates.at(-1)?.date, plan.today);
+    }
+    const lastCount = await dailyProgressDay("history", tomorrow);
+    assert.equal(lastCount?.history?.cycle.day, plan.today);
+    assert.equal(lastCount?.dates.at(-1)?.date, tomorrow);
+    assert.equal(lastCount?.dates.length, 7);
     assert.equal(done.phases[3].checks![0].at, reload.lastLoadedAt!.toISOString());
     assert.equal(done.finals?.finalized, 1);
     await toggleFinalsItemManual({ id: final.id, userId: actor, itemId: final.items[0].id, finalized: false });

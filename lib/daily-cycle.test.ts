@@ -61,18 +61,18 @@ test("receiving uses local shipment ETA, counts each LPN once and preserves clos
 });
 
 import { warehouseDayRange } from "./warehouse-days";
-import { dailyHistory } from "./daily-history";
+import { dailyProgressDay } from "./daily-history";
 import { toolSections } from "./tools";
 
-test("history is admin only in both catalogs and accepts only past calendar dates", () => {
+test("daily progress is admin only and rejects future and invalid dates", () => {
   for (const mode of ["mobile", "desktop"] as const) {
     for (const role of ["admin", "manager", "user"] as const) {
       const sections = toolSections(role, ["daily-progress"], mode);
       assert.equal(sections.favorites.length, role === "admin" ? 1 : 0);
     }
   }
-  for (const value of ["", "2026-02-29", "2026-12-21", "2026-12-22", "yesterday"]) {
-    assert.equal(dailyHistory(value, "2026-12-21"), null);
+  for (const value of ["", "2026-02-29", "2026-12-22", "yesterday"]) {
+    assert.equal(dailyProgressDay(value, "2026-12-21"), null);
   }
 });
 

@@ -173,7 +173,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
                 Today
               </a>
               <span className="text-sm text-base-content/70">{date(data.day, mobile)}</span>
-              <a className="text-sm link link-primary" href="/tools/daily-progress">
+              <a className="text-sm link link-primary" href="/tools/daily-progress?day=history">
                 History
               </a>
               <strong className="ml-auto text-xl tabular-nums">{data.percent}%</strong>
