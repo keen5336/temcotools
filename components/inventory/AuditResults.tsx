@@ -2,7 +2,7 @@
 import FollowUps from "./FollowUps";
 import { missingTopic, type FollowUp } from "@/lib/property-topics";
 import AuditSteps from "./AuditSteps";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReviewReport, ResultRow, ReviewInput } from "@/lib/property-reviews";
 
 const time = (s: string) =>
@@ -85,6 +85,69 @@ const priority = (r: ResultRow) =>
               ? 4
               : 5;
 type Command = { choice: ReviewInput["choice"]; topic: string; hours?: number };
+type Resolution = { row: ResultRow; issue: ResultRow["issues"][number]; note: string };
+
+function QuickResolve({ row, busy, resolve }: {
+  row: ResultRow;
+  busy: boolean;
+  resolve: (item: Resolution) => void;
+}) {
+  const open = row.issues.filter(i => i.state === "Open");
+  if (open.length !== 1) return null;
+  return (
+    <button type="button" className="btn btn-sm btn-primary" disabled={busy}
+      onClick={() => resolve({ row, issue: open[0], note: "" })}>
+      Resolve
+    </button>
+  );
+}
+
+function ResolveDialog({ resolution, busy, error, cancel, save }: {
+  resolution: Resolution;
+  busy: boolean;
+  error: string;
+  cancel: () => void;
+  save: (note: string) => void;
+}) {
+  const { row, issue } = resolution;
+  const [note, setNote] = useState(resolution.note);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog ref={dialog} className="modal" aria-labelledby="resolve-title"
+      onCancel={e => { e.preventDefault(); if (!busy) cancel(); }}>
+      <form className="modal-box max-w-md space-y-4 p-5" onSubmit={e => {
+        e.preventDefault();
+        if (!busy) save(note);
+      }}>
+        <h2 id="resolve-title" className="text-xl font-bold">Mark discrepancy resolved?</h2>
+        <div className="rounded-lg bg-base-200 p-3 text-sm break-words">
+          <p className="font-semibold">{[row.orderNumber, row.sku].filter(Boolean).join(" · ") || row.kind}</p>
+          {row.lpn && <p className="font-mono">{row.lpn}</p>}
+          <p className="mt-2">{issue.reason}</p>
+        </div>
+        <p className="text-sm">Your decision will be recorded for this audit. Scans stay unchanged and no new Worklist task will be created.</p>
+        {row.issues.some(i => i.topic !== issue.topic && i.state === "Open") &&
+          <p className="text-sm font-semibold">Other open issues on this unit still need separate review.</p>}
+        <label className="block text-sm font-medium">
+          Resolution note (optional)
+          <textarea className="textarea mt-1 w-full font-normal" maxLength={1000} disabled={busy}
+            value={note} onChange={e => setNote(e.target.value)} placeholder="How was this resolved?" />
+        </label>
+        {error && <p role="alert" className="text-error text-sm">{error}</p>}
+        <div className="modal-action flex-wrap gap-2">
+          <button type="button" className="btn" disabled={busy} onClick={cancel}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : "Mark resolved"}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 function Editor({
   r,
   manager,
@@ -92,6 +155,7 @@ function Editor({
   open,
   reconcile,
   busy,
+  resolve,
   submit,
 }: {
   r: ResultRow;
@@ -100,6 +164,7 @@ function Editor({
   open: boolean;
   reconcile: boolean;
   busy: boolean;
+  resolve: (resolution: Resolution) => void;
   submit: (c: Command, note: string, tasks?: FollowUp[]) => void;
 }) {
   const [tasks, setTasks] = useState<FollowUp[]>([]);
@@ -174,7 +239,8 @@ function Editor({
                           ? [7, 14, 30].map((d) => (
                               <span key={d}>{button("Keep " + d + " days", "snooze", i.topic, d * 24)}</span>
                             ))
-                          : button("Resolve", "resolve", i.topic)}
+                          : <button type="button" className="btn btn-sm btn-primary" disabled={busy}
+                              onClick={() => resolve({ row: r, issue: i, note })}>Resolve</button>}
                       </>
                     )}
                   </div>
@@ -235,6 +301,12 @@ function Editor({
   );
 }
 export default function AuditResults({ initial, manager, reconcile = false }: { initial: ReviewReport; manager: boolean; reconcile?: boolean }) {
+  const [resolution, setResolution] = useState<Resolution | null>(null);
+  function resolve(item: Resolution) {
+    warn("");
+    tell("");
+    setResolution(item);
+  }
   const [data, setData] = useState(initial),
     [tab, setTab] = useState<Tab>(reconcile ? "Needs review" : "All"),
     [query, search] = useState(""),
@@ -294,10 +366,12 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
       const body = await res.json();
       if (!res.ok) throw Error(body.error || "Refresh to check the review.");
       setData(body);
+      setResolution(null);
       select("");
       tell(change?.choice === "no_action" ? "Checked off for this audit. Undo from Answered."
         : change?.choice === "undo_no_action" ? "Returned to Needs review."
         : change?.choice === "refer" ? "Sent to Worklist. The scan record is unchanged."
+        : change?.choice === "resolve" ? "Discrepancy resolved. View the decision in Resolved."
         : change ? "Decision saved." : "Results refreshed.");
     } catch (e) {
       warn((e as Error).message);
@@ -364,7 +438,7 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
             <p className="max-w-2xl">
               {reconciliation.complete
                 ? "Every discrepancy has an answer. Follow-up tasks stay on the Worklist."
-                : "Account for each unit or send it to the Worklist. No action today checks off this unit for this audit only and leaves follow-ups open."}
+                : "Resolve discrepancies here or send follow-ups to the Worklist. No action today checks off this unit for this audit only and leaves follow-ups open."}
             </p>
             <a className="btn btn-sm btn-outline no-paper" href="/tools/inventory-audit">Audit dashboard</a>
           </div>
@@ -497,11 +571,17 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
           {message}
         </p>
       )}
-      {!!error && (
+      {!!error && !resolution && (
         <p role="alert" className="sticky top-2 alert alert-error z-10">
           {error}
         </p>
       )}
+      {resolution && <ResolveDialog resolution={resolution} busy={busy} error={error}
+        cancel={() => { setResolution(null); warn(""); }}
+        save={note => update({
+          id: data.id, identity: resolution.row.identity, version: resolution.row.version,
+          choice: "resolve", topic: resolution.issue.topic, note,
+        })} />}
       <div className="bg-base-100 rounded-xl border border-base-300 divide-y divide-base-300">
         {!list.length && <p className="p-6">
           {query ? "No matches in this view." : tab === "Needs review" && reconciliation.complete
@@ -569,6 +649,8 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                 >
                   {selected === r.identity ? "Close" : (reconcile || data.open) && data.editable ? "Review" : "History"}
                 </button>
+                {reconcile && manager && data.editable && !data.open && selected !== r.identity &&
+                  <QuickResolve row={r} busy={busy} resolve={resolve} />}
                 {reconcile && manager && data.available && !data.open && (r.needsAnswer || r.noAction) && (
                   <button
                     className="btn btn-sm btn-soft"
@@ -593,6 +675,7 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                   reconcile={reconcile}
                   open={data.open}
                   busy={busy}
+                  resolve={resolve}
                   submit={(cmd, note, tasks) =>
                     update({ id: data.id, identity: r.identity, version: r.version, note, tasks, ...cmd })
                   }

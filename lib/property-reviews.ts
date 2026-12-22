@@ -664,7 +664,8 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
         if (choice === "resolve" && topic === "age")
           throw new RelayError("Choose a follow-up time for storage approval.");
       }
-      if (!checkoff && !note.trim() && choice !== "moved") throw new RelayError("Add a note explaining the decision.");
+      const resolvingDiscrepancy = input.view === "reconciliation" && choice === "resolve" && physicalTopic(topic);
+      if (!checkoff && !note.trim() && choice !== "moved" && !resolvingDiscrepancy) throw new RelayError("Add a note explaining the decision.");
       if (
         choice === "snooze" &&
         (!hours || ![24, 48, 168, 336, 720].includes(hours) || (!["age"].includes(topic) && hours > 48))

@@ -397,6 +397,29 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await assert.rejects(recordReview(skip(critical), reviewer), /changed/);
     const withNote = await reviewReport(id);
     assert.deepEqual(withNote.reconciliation, results.reconciliation);
+    // A note is not a resolution. Closing a physical discrepancy needs no
+    // second note and retires the implicit dock check without a handoff.
+    const noted = (await physical()).rows.find(r => r.lpn === "LPN2")!;
+    const resolve = { ...skip(noted), view: "reconciliation" as const, choice: "resolve" as const, topic: "critical" };
+    await assert.rejects(recordReview(resolve, operator), /Manager/);
+    await assert.rejects(recordReview({ ...resolve, choice: "note", topic: "unit" }, reviewer), /note/);
+    await recordReview(resolve, reviewer);
+    await assert.rejects(recordReview(resolve, reviewer), /changed/);
+    const afterResolve = await physical();
+    const resolvedUnit = afterResolve.rows.find(r => r.identity === noted.identity)!;
+    assert.equal(afterResolve.reconciliation.remaining, withNote.reconciliation.remaining - 1);
+    assert.equal(resolvedUnit.needsAnswer, false);
+    assert.equal(resolvedUnit.noAction, false);
+    assert.equal(resolvedUnit.observed, noted.observed);
+    assert.equal(resolvedUnit.issues.find(i => i.topic === "critical")?.state, "Resolved");
+    assert.equal(resolvedUnit.history[0].action, "resolve");
+    assert.equal(resolvedUnit.history[0].actorName, reviewer.name);
+    assert.equal(resolvedUnit.history[0].note, "");
+    assert.deepEqual(resolvedUnit.history[0].tasks, []);
+    assert.equal(resolvedUnit.history[1].note, "Investigating");
+    assert.equal(await dockJob(), undefined);
+    await recordReview({ ...resolve, version: resolvedUnit.version, choice: "reopen", note: "Check again" }, reviewer);
+    assert.equal((await physical()).reconciliation.remaining, withNote.reconciliation.remaining);
     const unknown = withNote.rows.find(r => r.kind === "Unknown")!;
     await recordReview({ ...skip(unknown), choice: "resolve", topic: "unknown", note: "Identified" }, reviewer);
     const resolved = await reviewReport(id);
