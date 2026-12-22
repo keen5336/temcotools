@@ -7,10 +7,10 @@ import type { DailyCycle } from "@/lib/daily-cycle";
 export default function FinishDay({
   data,
   onClosed,
-}: {
-  data: DailyCycle;
-  onClosed: (cycle: DailyCycle) => void;
-}) {
+  historical,
+}: { data: DailyCycle } & (
+  { historical: true; onClosed?: never } | { historical?: false; onClosed: (cycle: DailyCycle) => void }
+)) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [reason, setReason] = useState("");
   // Keep the exact count the admin reviewed, even if polling loads another scan.
@@ -36,6 +36,7 @@ export default function FinishDay({
           day: displayed.day,
           revision: displayed.revision,
           confirmedEarly,
+          historical,
           openCount: open
             ? { id: open.id, count: open.count, finish, explanation: explain ? explanation.trim() : "" }
             : undefined,
@@ -46,7 +47,8 @@ export default function FinishDay({
       if (!response.ok || !result.closure)
         throw Error(result.error || "Refresh Daily Progress to check the closing status.");
       dialog.current?.close();
-      onClosed(result);
+      if (historical) window.location.replace("/tools/daily-progress?day=" + displayed.day);
+      else onClosed(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Refresh to check whether the day closed.");
     } finally {
@@ -60,7 +62,7 @@ export default function FinishDay({
         disabled={busy}
         onClick={() => {
           setError("");
-          if (early || open) {
+          if (historical || early || open) {
             setReview(data);
             dialog.current?.showModal();
           } else void close(false);
@@ -96,7 +98,7 @@ export default function FinishDay({
           }}
         >
           <h2 id="day-close-title" tabIndex={-1} className="text-xl font-bold">
-            Close the day early?
+            {historical ? "Close " + displayed.day + "?" : "Close the day early?"}
           </h2>
           <p>
             {displayed.day} · {displayed.percent}% complete · {displayed.done} of {displayed.total} steps
@@ -139,11 +141,16 @@ export default function FinishDay({
             </div>
           )}
           <p>
-            Closing saves today’s progress and clears the next step. These stages are currently incomplete.
+            {historical
+              ? "This saves the recorded progress for this date. Past days can’t be reopened."
+              : "Closing saves today’s progress and clears the next step."}
           </p>
-          <div className="rounded-xl bg-base-200 p-3 font-medium">
-            {pending.map((p) => p.name).join(" · ")}
-          </div>
+          {early && (
+            <div className="rounded-xl bg-base-200 p-3 font-medium">
+              <p className="text-xs font-normal mb-1">Unfinished stages</p>
+              {pending.map((p) => p.name).join(" · ")}
+            </div>
+          )}
           <label className="block">
             Reason (optional)
             <textarea
@@ -168,7 +175,7 @@ export default function FinishDay({
               className="btn btn-primary"
               disabled={busy || (explain && !explanation.trim())}
             >
-              {busy ? "Closing…" : finish ? "Finish both" : "Close day early"}
+              {busy ? "Closing…" : finish ? "Finish both" : historical ? "Close day" : "Close day early"}
             </button>
           </div>
         </form>

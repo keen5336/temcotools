@@ -843,6 +843,35 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(previousDay?.dates.find(d=>d.date===plan.today)?.closed,true);
     assert.equal(previousDay?.history?.cycle.closure?.reason,closed.closure?.reason);
     assert.equal((await dailyProgressDay("today",tomorrow))?.history,null);
+
+    // An explicit historical review can settle a past day, even without a count.
+    // Today's frozen report and the previously finished count stay unchanged.
+    const prior = offsetDay(plan.today,-2);
+    const older = offsetDay(prior,-1);
+    assert.equal(closeRequest.safeParse({day:"2026-02-30",revision:0,historical:true,confirmedEarly:true}).success,false);
+    const signPast = closeRequest.parse({day:prior,revision:0,historical:true,confirmedEarly:true});
+    await assert.rejects(finishDay({...signPast,day:tomorrow},closer.id),/changed/);
+    await assert.rejects(finishDay({...signPast,day:plan.today},closer.id),/changed/);
+    await assert.rejects(finishDay(signPast,actor),/Administrator/);
+    const at = new Date(prior + "T12:00:00Z");
+    await prisma.propertyAudit.update({where:{id:checkMars},data:{startedAt:at}});
+    await prisma.finalsReport.update({where:{id:final.id},data:{createdAt:at}});
+    const beforePast = (await dailyHistory(prior,plan.today))!;
+    assert.equal(beforePast.cycle.live?.count,1);
+    assert.ok(beforePast.cycle.finals);
+    await assert.rejects(finishDay({...signPast,confirmedEarly:false},closer.id),/confirm closing early/);
+    const settled = await finishDay(signPast,closer.id);
+    assert.equal(settled.percent,beforePast.cycle.percent);
+    assert.deepEqual(settled.phases,beforePast.cycle.phases);
+    assert.equal(settled.closure?.reason,"");
+    assert.equal((await dailyHistory(prior,plan.today))?.counts[0]._count.observations,1);
+    assert.equal((await dailyProgressDay(prior,plan.today))?.dates.find(d=>d.date===prior)?.closed,true);
+    await assert.rejects(reopenDay({...reopen,day:prior,revision:settled.revision},closer.id),/changed/);
+    const noCount = await finishDay({...signPast,day:older,reason:"Handled offline"},closer.id);
+    assert.equal(noCount.live,null);
+    assert.equal(noCount.closure?.reason,"Handled offline");
+    assert.equal((await dailyCycle()).revision,stored.revision);
+    assert.equal((await dailyCycle()).closure?.at,stored.closure?.at);
   } finally {
     await prisma.$disconnect();
   }

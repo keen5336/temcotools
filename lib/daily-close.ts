@@ -3,11 +3,12 @@ import { z } from "zod";
 import { RelayError } from "./api-relay/model";
 import { AuthError } from "./auth/policy";
 import { prisma } from "./db/warehouse";
+import { parseLookup } from "./dmp-core";
 import { readCycle } from "./daily-cycle";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
 import { finishCount } from "./property-audit";
 
-const day = z.string().regex(/^20\d\d-\d\d-\d\d$/);
+const day = z.string().refine((value) => parseLookup("date", value)?.query === value);
 const note = z
   .string()
   .trim()
@@ -19,6 +20,7 @@ export const closeRequest = z
     day,
     revision: z.number().int().nonnegative(),
     confirmedEarly: z.boolean(),
+    historical: z.literal(true).optional(),
     reason: note,
     openCount: z
       .object({
@@ -73,12 +75,16 @@ export async function finishDay(input: z.infer<typeof closeRequest>, actor: stri
   try {
     return await prisma.$transaction(
       async (tx) => {
-        assertToday(input.day);
+        const today = warehouseCalendarDay();
+        const historical = input.historical === true;
+        if (!parseLookup("date", input.day) || (historical ? input.day >= today : input.day !== today))
+          throw new AuthError("The warehouse day changed. Refresh Daily Progress.", 409);
+        const history = historical ? {} : undefined;
         // Wait for any in-flight scanner FOR UPDATE lock before the repeatable
         // snapshot starts, so a scan that just arrived cannot be missed.
         if (input.openCount?.finish) await tx.$executeRaw`LOCK TABLE "PropertyAudit" IN EXCLUSIVE MODE`;
         const name = await administrator(tx, actor);
-        let cycle = await readCycle(tx, input.day);
+        let cycle = await readCycle(tx, input.day, history);
         if (cycle.closure) return cycle;
         if (cycle.revision !== input.revision) throw changed();
         if (cycle.done < cycle.total && !input.confirmedEarly)
@@ -91,10 +97,10 @@ export async function finishDay(input: z.infer<typeof closeRequest>, actor: stri
           );
         if (count?.finish) {
           await finishCount(tx, count.id, actor, count.count, count.explanation);
-          cycle = await readCycle(tx, input.day);
+          cycle = await readCycle(tx, input.day, history);
         }
         const closedAt = new Date();
-        assertToday(input.day, closedAt);
+        assertToday(today, closedAt);
         const row = await tx.dailyClosure.create({
           data: {
             day: input.day,

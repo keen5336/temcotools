@@ -143,7 +143,11 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boole
   };
 }
 
-async function collectCycle(tx: Tx, day: string, history?: { dispatch?: string }) {
+// History and sign-off must choose the same dispatch, even when a later
+// Final was built for a different dispatch than the morning count.
+type History = { dispatches?: string[] };
+
+async function collectCycle(tx: Tx, day: string, history?: History) {
   const range = warehouseDayRange(day);
   const latest = await tx.propertyAudit.findFirst({
     where: { mode: "walk", startedAt: history ? range : undefined },
@@ -168,7 +172,12 @@ async function collectCycle(tx: Tx, day: string, history?: { dispatch?: string }
     select: { id: true, startedAt: true },
   });
   const recovery = partial && warehouseCalendarDay(partial.startedAt) === day ? partial : null;
-  const dispatch = walk?.dispatchDate ?? history?.dispatch ?? nextDispatchDay(day);
+  const dispatches = history ? history.dispatches ?? (await tx.finalsReport.findMany({
+    where: { createdAt: range },
+    orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }, { id: "desc" }],
+    select: { dispatchDate: true },
+  })).map(r => r.dispatchDate) : [];
+  const dispatch = walk?.dispatchDate ?? dispatches[0] ?? nextDispatchDay(day);
   // Once a walk starts, its source snapshot survives later refreshes and date changes.
   const plan = walk || history ? null : await previewAudit(dispatch, tx);
   const s = plan?.sources ?? (walk ? walk.sources as Plan["sources"] : await savedPreparation(tx, day, dispatch));
@@ -307,7 +316,7 @@ async function collectCycle(tx: Tx, day: string, history?: { dispatch?: string }
   };
   // Sync readiness guides creation. Count generation and finalization once, without
   // double-counting morning syncs or losing progress when a new walk begins.
-  const finalDispatch = history?.dispatch ?? dispatch;
+  const finalDispatch = dispatches.includes(dispatch) ? dispatch : dispatches[0] ?? dispatch;
   const finals = await finalsPhase(tx, day, finalDispatch, !!history);
   const receiving = history ? await savedReceiving(tx, day) : await dailyReceiving(tx, day);
   const received = receiving.current && receiving.received === receiving.expected;
@@ -355,7 +364,7 @@ type CycleSnapshot = Awaited<ReturnType<typeof collectCycle>>;
 export type Closure = { at: string; by: string; reason: string };
 export type DailyCycle = CycleSnapshot & { revision: number; closure: Closure | null };
 
-export async function readCycle(tx: Tx, day: string, history?: { dispatch?: string }): Promise<DailyCycle> {
+export async function readCycle(tx: Tx, day: string, history?: History): Promise<DailyCycle> {
   const saved = await tx.dailyClosure.findFirst({ where: { day }, orderBy: { id: "desc" } });
   if (saved && !saved.reopenedAt) {
     return {

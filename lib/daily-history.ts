@@ -48,7 +48,7 @@ export function dailyProgressDay(input?: string, today = warehouseCalendarDay())
       });
       const reports = await tx.finalsReport.findMany({
         where: { createdAt: range },
-        orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }],
+        orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }, { id: "desc" }],
         select: { dispatchDate: true, createdAt: true },
       });
       const pulls = await tx.wmsInventorySync.findMany({
@@ -76,9 +76,7 @@ export function dailyProgressDay(input?: string, today = warehouseCalendarDay())
       if (day === today && !closed.has(day)) return { today, day, dates, history: null };
       const counts = runs.filter((r) => warehouseCalendarDay(r.startedAt) === day);
       const dayReports = reports.filter((r) => warehouseCalendarDay(r.createdAt) === day);
-      const dispatch = counts.find((c) => c.mode === "walk")?.dispatchDate;
-      const final = dayReports.find((r) => r.dispatchDate === dispatch) ?? dayReports[0];
-      const cycle = await readCycle(tx, day, { dispatch: final?.dispatchDate });
+      const cycle = await readCycle(tx, day, { dispatches: dayReports.map((r) => r.dispatchDate) });
       return { today, day, dates, history: { counts, cycle } };
     },
     { isolationLevel: "RepeatableRead", timeout: 15000 },

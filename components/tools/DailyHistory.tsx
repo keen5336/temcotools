@@ -1,5 +1,5 @@
 import type { ProgressDay } from "@/lib/daily-history";
-import { ReopenDay } from "./FinishDay";
+import FinishDay, { ReopenDay } from "./FinishDay";
 import { warehouseCalendarDay, WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
 import { offsetDay } from "@/lib/warehouse-days";
 
@@ -115,6 +115,12 @@ export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["
           </div>
           {saved && <strong className="text-3xl tabular-nums">{cycle.percent}%</strong>}
         </div>
+        {!cycle.closure && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm text-base-content/70">Day still open</span>
+            <FinishDay key={day} data={cycle} historical />
+          </div>
+        )}
         {saved ? (
           <>
             <progress
