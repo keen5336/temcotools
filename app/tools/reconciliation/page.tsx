@@ -1,3 +1,4 @@
+import { checkingDeliveries } from "@/lib/property-checks";
 import AuditResults from "@/components/inventory/AuditResults";
 import NavBar from "@/components/NavBar";
 import { requireAuth } from "@/lib/auth";
@@ -111,7 +112,7 @@ export default async function Page({
               Finish the count before reconciliation
             </a>
           ) : (
-            <AuditResults initial={data} manager={reviewManager(session.role)} reconcile />
+            <AuditResults checking={checkingDeliveries(data.id)} initial={data} manager={reviewManager(session.role)} reconcile />
           )
         ) : (
           <Counts page={page && /^\d{1,5}$/.test(page) ? Number(page) : 0} />

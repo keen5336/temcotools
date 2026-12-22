@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Prisma, PropertyReviewEvent } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
+import { applianceFinding, type Finding } from "./property-investigation";
 import type { Delivery } from "./dmp-deliveries";
 import type { SthState } from "./sth-sync";
 import { daysSinceReceipt } from "./property-age";
@@ -53,6 +54,8 @@ export type ResultRow = Receipt & {
   detail: string;
   issues: Issue[];
   needsAnswer: boolean;
+  finding?: Finding & { at: string };
+  autoResolved?: boolean;
   noAction: boolean;
   category: string;
   critical: string;
@@ -216,7 +219,7 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     where: {
       OR: [
         // Count decisions stay with the original audit even after another walk starts.
-        { auditId: id, OR: [{ action: { in: checklistActions } }, { topic: { in: ["unit", "critical", "locate", "identity", "history", "return", "unknown", "manifest"] } }] },
+        { auditId: id, OR: [{ topic: "investigation" }, { action: { in: checklistActions } }, { topic: { in: ["unit", "critical", "locate", "identity", "history", "return", "unknown", "manifest"] } }] },
         {
           action: { notIn: checklistActions },
           createdAt: { lte: cutoff },
@@ -226,8 +229,15 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
+  const checks = new Map<string, PropertyReviewEvent>();
   const histories = new Map<string, PropertyReviewEvent[]>();
   for (const e of events) {
+    // Checks inform the reviewer but cannot change checklist evidence or
+    // invalidate a concurrent manual decision.
+    if (e.topic === "investigation") {
+      if (physical && e.auditId === id && !checks.has(e.identity)) checks.set(e.identity, e);
+      continue;
+    }
     if (e.topic.startsWith("work:") || (physicalTopic(e.topic) && e.auditId !== id)) continue;
     histories.set(e.identity, [...(histories.get(e.identity) ?? []), e]);
   }
@@ -348,6 +358,7 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
         : ambiguous
           ? "Multiple LPNs match cancellation"
           : dmp.issue;
+    if (physical && conflict) row.eligible = false;
     const match = !isSth && mars && marsEvidence(u, mars.rows, byOrder.get(u.orderNumber) ?? []);
     if (match) {
       row.marsRequest = match.request;
@@ -556,9 +567,26 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     }
     if (row.needsAnswer) remaining++;
     row.version = hash([id, row.identity, row.history[0]?.id, row.issues, row.reads, row.eligible, row.marsRequest, row.detail]);
+    if (physical) {
+      const check = checks.get(row.identity);
+      if (row.needsAnswer && check?.evidence === row.version) {
+        row.finding = { action: check.action as Finding["action"], note: check.note, at: check.createdAt.toISOString() };
+      }
+      if (row.needsAnswer && !row.finding && row.kind === "Appliance" && !row.marsRequest &&
+          Array.isArray(deliveries[row.orderNumber]) && deliveries[row.orderNumber].some(d => d.exceptions)) {
+        const saved = applianceFinding(row, deliveries[row.orderNumber], day);
+        row.finding = { action: "hold", note: "Morning sync · " + saved.note + " Run a live check.", at: sources.dmpAt };
+      }
+      const decision = history.find(h => h.topic === "locate" && h.action !== "note");
+      row.autoResolved = decision?.actorId === "system:dmp" && decision.action === "resolve" &&
+        discrepancies.some(i => i.topic === "locate" && i.state === "Resolved");
+    }
   }
   return {
     id,
+    current: physical && editable && day === warehouseCalendarDay() && !!run.finishedAt && !!run.observations.length &&
+      !(await tx.dailyClosure.findFirst({ where: { day, reopenedAt: null }, select: { id: true } })),
+    automaticChecks: process.env.TEMCO_AUTO_RESOLVE_DELIVERIES === "true",
     reconciliation: {
       total,
       answered: total - remaining,
@@ -605,6 +633,7 @@ export function reviewReport(id: string, view: "results" | "reconciliation" = "r
 
 export type ReviewInput = {
   view?: "reconciliation";
+  findingAt?: string;
   tasks?: FollowUp[];
   id: string;
   identity: string;
@@ -632,6 +661,8 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
         throw new RelayError("Finish scanning a full audit before checking off items.", 409);
       if ((!checkoff && !data.editable && !physicalTopic(topic)) || !row || row.version !== version)
         throw new RelayError("This review changed. Refresh before saving.", 409);
+      if (input.findingAt && input.findingAt !== row.finding?.at)
+        throw new RelayError("Delivery evidence changed. Refresh and review it before accepting.", 409);
       if (row.lpn)
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;
       const issue = row.issues.find((i) => i.topic === topic);

@@ -1,3 +1,4 @@
+import { exceptionEvidence, reviewSignals, type ExceptionEvidence } from "./dmp-exceptions";
 import type { Pace, PacingStats } from "./dmp-pacing";
 import { z } from "zod";
 import { parseLookup, type Lookup } from "./dmp-core";
@@ -39,7 +40,11 @@ const record = z.object({
   deliveryDate: date,
   customerDetail: z.object({ custOrdId: field, scheduledDeliveryDate: date.nullish() }),
   deliveryWindowDetail: z.object({ orderEvents: z.array(event).nullish() }).nullish(),
-  deliveryDetail: z.object({ poDetailList: z.array(po).nullish() }),
+  deliveryDetail: z.object({
+    poDetailList: z.array(po).nullish(),
+    woDetail: z.object({ lineLevelDetailList: z.unknown() }).nullish().catch(null),
+  }),
+  deliveryNoteList: z.unknown().optional(),
   actionTask: z.object({ reschedule: z.object({ newDeliveryDate: date.nullish() }).nullish() }).nullish(),
 });
 const batch = z.array(
@@ -73,6 +78,8 @@ export type Delivery = {
   events: { code: string; description: string; at: string }[];
   lines: DmpLine[];
   conflict: boolean;
+  exceptions?: ExceptionEvidence;
+  reviewSignals?: string[];
 };
 export type SyncTask = Lookup & { reason: string };
 export type JobResult = SyncTask & { deliveries: Delivery[] };
@@ -158,6 +165,7 @@ function normalize(r: z.infer<typeof record>): Delivery {
       serial: /^(NO[ _-]?SERIAL|N\/?A|UNKNOWN|NONE|0+|X+)$/.test(l.serialNbr) ? "" : l.serialNbr,
     })),
   );
+  const signals = reviewSignals(r.deliveryNoteList);
   const scheduled = r.customerDetail.scheduledDeliveryDate || r.deliveryDate;
   return {
     id: r.referenceId,
@@ -168,6 +176,10 @@ function normalize(r: z.infer<typeof record>): Delivery {
     events,
     lines,
     outcome,
+    ...(signals.length && { reviewSignals: signals }),
+    ...((outcome === "Delivered with exception" || outcome === "Delivered") && {
+      exceptions: exceptionEvidence(r.deliveryNoteList, r.deliveryDetail.woDetail?.lineLevelDetailList),
+    }),
     conflict:
       !r.customerDetail.custOrdId ||
       !ordered ||

@@ -1,4 +1,5 @@
-import type { NextRequest } from "next/server";
+import { checkDeliveries, checkingDeliveries } from "@/lib/property-checks";
+import { after, type NextRequest } from "next/server";
 import { previewRecovery, recoverWave, recoveryChoices } from "@/lib/property-recovery";
 import { recordReview, reviewReport, reviewManager } from "@/lib/property-reviews";
 import { z } from "zod";
@@ -15,6 +16,8 @@ import {
   previewAudit,
 } from "@/lib/property-audit";
 
+export const maxDuration = 320;
+
 const id = z.string().uuid();
 const value = z
   .string()
@@ -26,10 +29,12 @@ const input = z.discriminatedUnion("action", [
   z.object({ action: z.literal("waves") }),
   z.object({ action: z.literal("previewRecovery"), waveId: z.string().min(1).max(100) }),
   z.object({ action: z.literal("recover"), waveId: z.string().min(1).max(100), digest: z.string().length(64) }),
+  z.object({ action: z.literal("investigate"), id }),
   z.object({ action: z.literal("results"), id, view: z.literal("reconciliation").optional() }),
   z.object({
     action: z.literal("review"),
     view: z.literal("reconciliation").optional(),
+    findingAt: z.string().datetime().optional(),
     tasks: z.array(z.enum(["dock","freight","replacement","short"])).max(4).optional(),
     id,
     identity: z.string().min(1).max(2000),
@@ -71,6 +76,7 @@ export async function POST(request: NextRequest) {
     const parsed = input.safeParse(await relayBody(request));
     if (!parsed.success) throw new RelayError("Check the audit, date and scan value.");
     const data = parsed.data;
+    const owner = session.apiRelaySessionId && { userId: user.id, sessionId: session.apiRelaySessionId };
     switch (data.action) {
       case "waves":
       case "previewRecovery":
@@ -82,8 +88,13 @@ export async function POST(request: NextRequest) {
       case "review":
         await recordReview(data, { id: user.id, role: user.role, name: session.displayName || user.id });
         return relayReply(await reviewReport(data.id, data.view));
+      case "investigate":
+        if (!reviewManager(user.role)) throw new RelayError("Manager access required.", 403);
+        if (!owner) throw new RelayError("Connect DMP and Ship to Home, then retry.", 409);
+        await checkDeliveries(data.id, owner);
+        return relayReply(await reviewReport(data.id, "reconciliation"));
       case "results":
-        return relayReply(await reviewReport(data.id, data.view));
+        return relayReply({ ...await reviewReport(data.id, data.view), checking: checkingDeliveries(data.id) });
       case "preview":
         return relayReply(await previewAudit(data.dispatch));
       case "begin":
@@ -95,6 +106,14 @@ export async function POST(request: NextRequest) {
         break;
       case "finish":
         await finishAudit(data.id, user.id, data.count, data.notes);
+        if (owner && data.count) after(async () => {
+          try {
+            await checkDeliveries(data.id, owner);
+          } catch {
+            // Closing the walk is independent of the relay. Managers can retry.
+            console.warn("Audit delivery checks unavailable", data.id);
+          }
+        });
         break;
       case "cancel":
         await cancelEmpty(data.id, user.id);

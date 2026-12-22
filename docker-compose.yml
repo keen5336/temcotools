@@ -29,6 +29,7 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       ADMIN_FILE_MANAGER_ROOT: /data/admin-files
+      TEMCO_AUTO_RESOLVE_DELIVERIES: "${TEMCO_AUTO_RESOLVE_DELIVERIES:-false}"
       DATABASE_URL: postgresql://ops_tools:password@db:5432/ops_tools
       SESSION_SECRET: ${SESSION_SECRET:?Set a strong SESSION_SECRET}
       TRUST_PROXY: "true"

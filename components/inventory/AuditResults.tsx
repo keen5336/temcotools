@@ -30,6 +30,8 @@ const labels = {
 };
 const tabs = [
   "Needs review",
+  "Suggestions",
+  "Automatically resolved",
   "Answered",
   "Critical missing",
   "Warehouse",
@@ -63,12 +65,18 @@ function include(row: ResultRow, tab: Tab) {
       return row.issues.some((i) => i.owner === tab && i.state === "Open");
     case "Needs review":
       return row.needsAnswer;
+    case "Suggestions":
+      return rSuggest(row);
+    case "Automatically resolved":
+      return !!row.autoResolved;
     case "Answered":
       return row.issues.length > 0 && !row.needsAnswer;
     default:
       return row.issues.some((i) => i.state === tab);
   }
 }
+const rSuggest = (r: ResultRow) => r.needsAnswer &&
+  (r.finding?.action === "candidate" || r.finding?.action === "suggest");
 const rCritical = (r: ResultRow) => r.issues.some((i) => i.topic === "critical" && i.state === "Open");
 const priority = (r: ResultRow) =>
   rCritical(r)
@@ -96,8 +104,8 @@ function QuickResolve({ row, busy, resolve }: {
   if (open.length !== 1) return null;
   return (
     <button type="button" className="btn btn-sm btn-primary" disabled={busy}
-      onClick={() => resolve({ row, issue: open[0], note: "" })}>
-      Resolve
+      onClick={() => resolve({ row, issue: open[0], note: rSuggest(row) ? row.finding!.note : "" })}>
+      {rSuggest(row) ? "Accept resolution" : "Resolve"}
     </button>
   );
 }
@@ -300,7 +308,11 @@ function Editor({
     </section>
   );
 }
-export default function AuditResults({ initial, manager, reconcile = false }: { initial: ReviewReport; manager: boolean; reconcile?: boolean }) {
+export default function AuditResults({ initial, manager, reconcile = false, checking = false }: {
+  initial: ReviewReport; manager: boolean; reconcile?: boolean; checking?: boolean;
+}) {
+  const [pending, setPending] = useState(checking);
+  const [checkingNow, setCheckingNow] = useState(false);
   const [resolution, setResolution] = useState<Resolution | null>(null);
   function resolve(item: Resolution) {
     warn("");
@@ -316,8 +328,8 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
     [error, warn] = useState("");
   const { reconciliation } = data;
   const rows = reconcile ? data.rows.filter(r => r.issues.length > 0) : data.rows;
-  const visibleTabs = reconcile ? tabs.filter(t=>["Needs review","Answered","Critical missing","Snoozed","Resolved","All"].includes(t))
-    : tabs.filter(t=>!["Needs review","Answered"].includes(t));
+  const visibleTabs = reconcile ? tabs.filter(t=>["Needs review","Suggestions","Automatically resolved","Answered","Critical missing","Snoozed","Resolved","All"].includes(t))
+    : tabs.filter(t=>!["Needs review","Suggestions","Automatically resolved","Answered"].includes(t));
   const scanned = rows.filter((r) => r.observed);
   const appliances = scanned.filter((r) => r.kind === "Appliance"),
     sth = scanned.filter((r) => r.kind === "STH");
@@ -336,6 +348,7 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
           r.category,
           r.route,
           r.detail,
+          r.finding?.note,
           r.date,
           r.note,
           ...r.issues.map((i) => i.reason),
@@ -352,7 +365,32 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
         (b.age ?? -1) - (a.age ?? -1) ||
         a.orderNumber.localeCompare(b.orderNumber),
     );
-  async function update(change?: ReviewInput) {
+  useEffect(() => {
+    if (!pending || selected || busy || resolution) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/inventory-audit", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "results", id: data.id, view: "reconciliation" }),
+        });
+        if (!res.ok) throw Error();
+        const body = await res.json();
+        if (!stopped && !body.checking) {
+          setData(body);
+          setPending(false);
+        }
+      } catch {
+        if (!stopped) {
+          setPending(false);
+          warn("Refresh to see the latest delivery checks.");
+        }
+      }
+    }, 6000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [pending, selected, busy, resolution, data.id]);
+  async function update(change?: ReviewInput, check = false) {
+    setCheckingNow(check);
     wait(true);
     warn("");
     tell("");
@@ -360,15 +398,16 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
       const res = await fetch("/api/inventory-audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(change ? { action: "review", ...change } : { action: "results", id: data.id }),
+        body: JSON.stringify({ ...(change ? { action: "review", ...change } : { action: check ? "investigate" : "results", id: data.id }),
           ...(reconcile && { view: "reconciliation" }) }),
       });
       const body = await res.json();
       if (!res.ok) throw Error(body.error || "Refresh to check the review.");
       setData(body);
+      if (!change) setPending(!!body.checking);
       setResolution(null);
       select("");
-      tell(change?.choice === "no_action" ? "Checked off for this audit. Undo from Answered."
+      tell(check ? "Delivery checks updated. Review any suggestions below." : change?.choice === "no_action" ? "Checked off for this audit. Undo from Answered."
         : change?.choice === "undo_no_action" ? "Returned to Needs review."
         : change?.choice === "refer" ? "Sent to Worklist. The scan record is unchanged."
         : change?.choice === "resolve" ? "Discrepancy resolved. View the decision in Resolved."
@@ -376,6 +415,7 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
     } catch (e) {
       warn((e as Error).message);
     } finally {
+      setCheckingNow(false);
       wait(false);
     }
   }
@@ -441,6 +481,28 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                 : "Resolve discrepancies here or send follow-ups to the Worklist. No action today checks off this unit for this audit only and leaves follow-ups open."}
             </p>
             <a className="btn btn-sm btn-outline no-paper" href="/tools/inventory-audit">Audit dashboard</a>
+          </div>
+        </section>
+      )}
+      {reconcile && data.current && reconciliation.remaining > 0 && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-primary/25 bg-base-100 p-4 no-paper">
+          <div className="space-y-1 text-sm">
+            <h2 className="font-bold text-base">Delivery checks · DMP and Ship to Home</h2>
+            <p role="status">{pending || checkingNow ? "Checking open orders…" :
+              count("Suggestions") + " suggestions · " +
+              rows.filter(r => r.needsAnswer && r.finding?.action === "candidate").length + " meet automatic rules"}</p>
+            <p>{data.automaticChecks ? "Verified matches resolve automatically. Review them in Automatically resolved."
+              : "Preview only. A manager must confirm each resolution."}</p>
+            {!pending && !checkingNow && rows.some(r => r.needsAnswer && !r.finding) &&
+              <p>Some orders have no check yet. A manager can connect both DMP tabs and check open orders.</p>}
+            {rows.some(r => r.needsAnswer && r.finding?.action === "unavailable") &&
+              <p className="text-warning-content bg-warning/70 rounded px-2">Some checks failed. Reconnect the affected relay and retry.</p>}
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            {manager && <button className="btn btn-sm btn-outline" disabled={busy || pending}
+              onClick={() => update(undefined, true)}>Check open orders</button>}
+            {count("Suggestions") > 0 && <button className="btn btn-sm btn-primary"
+              onClick={() => { setTab("Suggestions"); search(""); select(""); }}>Review suggestions</button>}
           </div>
         </section>
       )}
@@ -581,6 +643,7 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
         save={note => update({
           id: data.id, identity: resolution.row.identity, version: resolution.row.version,
           choice: "resolve", topic: resolution.issue.topic, note,
+          findingAt: resolution.row.finding?.at,
         })} />}
       <div className="bg-base-100 rounded-xl border border-base-300 divide-y divide-base-300">
         {!list.length && <p className="p-6">
@@ -616,6 +679,16 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                   {r.projected !== null && " · " + r.projected + "d at delivery"}
                 </b>
                 <p>{r.detail}</p>
+                {reconcile && r.finding && (
+                  <div className={"mt-2 rounded-lg border-l-4 p-2 " +
+                    (rSuggest(r) ? "border-primary bg-primary/10" : "border-base-300 bg-base-200")}>
+                    <b>{{ candidate: "Meets automatic rules", suggest: "Likely delivered",
+                      hold: "Verify first", unavailable: "Check unavailable" }[r.finding.action]}</b>
+                    <p>{r.finding.note}</p>
+                    <p className="text-xs mt-1">Checked {time(r.finding.at)} CT</p>
+                  </div>
+                )}
+                {r.autoResolved && <p className="text-success font-semibold">Automatically resolved</p>}
               </div>
               <div className="space-y-1 min-w-0 break-words">
                 {r.issues.map((i) => (
@@ -633,7 +706,9 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                 {reconcile && !!r.issues.length && !r.needsAnswer && (
                   <p className="font-semibold text-success">✓ {r.noAction ? "No action today" : "Answered"}</p>
                 )}
-                {r.history[0] && (
+                {r.autoResolved && r.history.filter(h => h.action === "resolve" && h.topic === "locate").slice(0,1)
+                  .map(h => <p key={h.id}>{h.note} · {time(h.at)} CT</p>)}
+                {!r.autoResolved && r.history[0] && (
                   <p className="text-xs">
                     {r.history[0].actorName} ·{" "}
                     {r.history[0].note || labels[r.history[0].action as keyof typeof labels]}
@@ -647,8 +722,9 @@ export default function AuditResults({ initial, manager, reconcile = false }: { 
                   aria-expanded={selected === r.identity}
                   onClick={() => select(selected === r.identity ? "" : r.identity)}
                 >
-                  {selected === r.identity ? "Close" : (reconcile || data.open) && data.editable ? "Review" : "History"}
+                  {selected === r.identity ? "Close" : r.autoResolved ? "History & reopen" : rSuggest(r) ? "Investigate" : (reconcile || data.open) && data.editable ? "Review" : "History"}
                 </button>
+                {reconcile && rSuggest(r) && <span className="sr-only">Review delivery evidence before accepting</span>}
                 {reconcile && manager && data.editable && !data.open && selected !== r.identity &&
                   <QuickResolve row={r} busy={busy} resolve={resolve} />}
                 {reconcile && manager && data.available && !data.open && (r.needsAnswer || r.noAction) && (
