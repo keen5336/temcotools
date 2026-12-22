@@ -1,4 +1,4 @@
-import { receivingAt } from "./daily-receiving";
+import { captureReceiving } from "./daily-receiving";
 import { normalized, serialSearchKeys, shippingIdentifier } from "./scan-match";
 import { isDeepStrictEqual } from "node:util";
 import { pullInventory, type AsnUnit, type ReceivingSnapshot } from "./wms-receiving";
@@ -189,14 +189,14 @@ export async function syncWmsInventoryFromWorkbook(options: {
     });
     // The LPN rows change on later pulls. Keep the day's receiving evidence
     // with the combined sync so history never borrows another day's receipts.
-    const daily = summary ? await receivingAt(tx, warehouseCalendarDay(now), now) : null;
+    const evidence = summary ? await captureReceiving(tx, warehouseCalendarDay(now)) : null;
     const durationMs = Date.now() - started;
     const sync = await tx.wmsInventorySync.create({
       data: {
         source: options.source,
         filename: options.filename.slice(0, 255),
         totalRows: parsed.totalRows,
-        uniqueLpns: lpns.size, createdAt: now, asnSummary: summary && { ...summary, daily },
+        uniqueLpns: lpns.size, createdAt: now, asnSummary: summary && { ...summary, inbound: evidence },
         insertedCount, updatedCount, unchangedCount: lpns.size - insertedCount - updatedCount,
         duplicateCount: parsed.duplicateCount,
         skippedBlankCount: parsed.skippedBlankCount,

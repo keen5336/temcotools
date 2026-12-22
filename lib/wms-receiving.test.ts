@@ -107,6 +107,10 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
   const { prisma } = await import("./db");
   const { syncWmsInventoryFromWorkbook, queryWmsInventory } = await import("./wms-inventory");
   const receiving = await fetchReceiving(read);
+  const { warehouseCalendarDay } = await import("./pick-waves-manifest-core");
+  const day = warehouseCalendarDay();
+  for (const item of receiving.items) item.eta = day;
+  const audits: string[] = [];
   const workbook = (...labels: string[]) => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(labels.map(LPN =>
@@ -119,14 +123,22 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     assert.equal(a.uniqueLpns, 3);
     assert.equal(a.asnSummary?.overlapping, 1);
     const { dailyReceiving, savedReceiving } = await import("./daily-receiving");
-    const { warehouseCalendarDay } = await import("./pick-waves-manifest-core");
-    const day = warehouseCalendarDay();
+
     assert.deepEqual(await savedReceiving(prisma, day), await dailyReceiving(prisma, day));
-    const inbound = await dailyReceiving(prisma, shipment.Eta.slice(0, 10));
-    assert.deepEqual([inbound.expected, inbound.received, inbound.shipments.length], [2, 1, 1]);
+    const start = async (inventoryId: string) => {
+      const run = await prisma.propertyAudit.create({
+        data: { mode: "walk", startedBy: "fixture", sources: { inventoryId }, finishedAt: new Date() },
+      });
+      audits.push(run.id);
+    };
+    await start(a.id);
+    const inbound = await dailyReceiving(prisma, day);
+    assert.ok(inbound.breakdown?.auditAt);
+    assert.deepEqual([inbound.expected, inbound.received, inbound.shipments.length], [1, 0, 1]);
     const board = await queryWmsInventory({ search: "ser", asnFilter: "open" });
     assert.equal(board.total, 2);
     assert.ok(!JSON.stringify(board).includes('"daily":'));
+    assert.ok(!JSON.stringify(board).includes('"inbound":'));
     const one = board.items.find(r => r.lpn === "ONE")!;
     assert.deepEqual([one.status, one.vendor, one.asnOnly, one.asn?.serialNumber], ["Placing", "Report", false, "SER"]);
     assert.equal((await queryWmsInventory({ asnFilter: "pending" })).items[0].lpn, "TWO");
@@ -146,9 +158,13 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     await syncWmsInventoryFromWorkbook({ ...source, receiving: { shipments: 0, items: [], moving: 0 } });
     assert.equal((await queryWmsInventory({ search: "ser" })).total, 1);
     assert.equal((await queryWmsInventory({ asnFilter: "history" })).total, 2);
-    const closed = await dailyReceiving(prisma, shipment.Eta.slice(0, 10));
+    const latest = await prisma.wmsInventorySync.findFirstOrThrow({ orderBy: { createdAt: "desc" } });
+    await start(latest.id);
+    const closed = await dailyReceiving(prisma, day);
+    assert.equal(closed.breakdown?.auditAt, inbound.breakdown?.auditAt);
+    assert.deepEqual(await savedReceiving(prisma, day), closed);
     assert.equal(closed.shipments[0].open, false);
-    assert.deepEqual([closed.expected, closed.received], [2, 1]);
+    assert.deepEqual([closed.expected, closed.received], [1, 0]);
     const supplement = { source: "order_inquiry", sku: "SKU", orderNumber: "ORDER" };
     await prisma.wmsInventoryItem.update({ where: { lpn: "TWO" }, data: { supplement } });
     await syncWmsInventoryFromWorkbook({ ...source, buffer: workbook("ONE", "TWO") });
@@ -182,7 +198,20 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     assert.equal((await lookup("TD2557X")).total, 1);
     await assert.rejects(syncWmsInventoryFromWorkbook({ ...source, receiving, reportStartedAt: new Date(0) }), /Another/);
     assert.equal((await queryWmsInventory({ asnFilter: "open" })).total, 0);
+
+    // The ASN is gone. A dated LPN report can still close the original plan.
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(["TWO", "OTHER"].map(LPN =>
+      ({ LPN, Status: "Placing", "Order Number": "ORDER", SKU: "SKU", "Received Date": day }))), "Report");
+    await syncWmsInventoryFromWorkbook({
+      ...source, buffer: XLSX.write(book, { type: "buffer", bookType: "xlsx" }),
+      receiving: { shipments: 0, items: [], moving: 0 },
+    });
+    const done = await dailyReceiving(prisma, day);
+    assert.deepEqual([done.expected, done.received, done.breakdown?.additional, done.breakdown?.total], [1, 1, 1, 2]);
+    assert.deepEqual(await savedReceiving(prisma, day), done);
   } finally {
+    await prisma.propertyAudit.deleteMany({ where: { id: { in: audits } } });
     await prisma.wmsInventorySync.deleteMany({ where: { filename: source.filename } });
     await prisma.wmsInventoryItem.deleteMany({ where: { lpn: { in: ["ONE", "TWO", "OTHER"] } } });
     await prisma.$disconnect();

@@ -1,3 +1,4 @@
+import Receiving from "./Receiving";
 import type { ProgressDay } from "@/lib/daily-history";
 import FinishDay, { ReopenDay } from "./FinishDay";
 import { warehouseCalendarDay, WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
@@ -300,24 +301,7 @@ export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["
                     })}
                   </div>
                 )}
-                {receiving?.current && (
-                  <div className="space-y-2 text-sm">
-                    <p>
-                      {receiving.received} of {receiving.expected} units · WMS{" "}
-                      {receiving.asOf && time(receiving.asOf)}
-                    </p>
-                    {receiving.shipments.map((s) => (
-                      <p key={s.id} className="flex justify-between gap-2">
-                        <span>
-                          {[s.carrier, s.trailer].filter(Boolean).join(" · ") || "ASN " + s.id} · {s.status}
-                        </span>
-                        <b>
-                          {s.received}/{s.expected}
-                        </b>
-                      </p>
-                    ))}
-                  </div>
-                )}
+                {receiving?.current && <Receiving data={receiving} history />}
                 {!!checks?.length && (
                   <details className="mt-2 text-sm">
                     <summary className="cursor-pointer font-semibold">Final source updates</summary>

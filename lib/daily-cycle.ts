@@ -319,13 +319,14 @@ async function collectCycle(tx: Tx, day: string, history?: History) {
   const finalDispatch = dispatches.includes(dispatch) ? dispatch : dispatches[0] ?? dispatch;
   const finals = await finalsPhase(tx, day, finalDispatch, !!history);
   const receiving = history ? await savedReceiving(tx, day) : await dailyReceiving(tx, day);
-  const received = receiving.current && receiving.received === receiving.expected;
+  const preview = receiving.breakdown?.auditAt === null;
+  const received = receiving.current && !preview && receiving.received === receiving.expected;
   const receipt: Step = {
     name: "Receive today’s shipments",
     done: received,
-    detail: !receiving.current ? "Update WMS inventory" : receiving.expected
+    detail: !receiving.current ? "Update WMS inventory" : preview ? "Awaiting the first audit" : receiving.expected
       ? receiving.complete + " of " + receiving.shipments.length + " shipments received"
-      : "No shipments due",
+      : receiving.breakdown ? "No units outstanding at audit start" : "No shipments due",
     at: null,
     href: "/tools/inventory",
   };
