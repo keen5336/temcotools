@@ -142,10 +142,10 @@ export default function DailyProgress() {
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-xl font-bold">Daily progress</h2>
-                  <span className="badge badge-sm badge-outline">Admin</span>
+                  <a href="/tools/daily-progress" className="link link-primary text-sm font-semibold">History →</a>
                 </div>
                 <p className="mt-1 text-sm text-base-content/75">
-                  {date(data.day, mobile)} ·{" "}
+                  Today · {date(data.day, mobile)} ·{" "}
                   <span className="whitespace-nowrap">Dispatch {date(data.dispatch, mobile)}</span>
                 </p>
               </div>

@@ -1,0 +1,65 @@
+import { Prisma } from "@prisma/client";
+import { prisma } from "./db/warehouse";
+import { parseLookup } from "./dmp-core";
+import { readCycle } from "./daily-cycle";
+import { warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { offsetDay, warehouseDayRange } from "./warehouse-days";
+
+export function dailyHistory(input?: string, today = warehouseCalendarDay()) {
+  const requested = parseLookup("date", input)?.query;
+  if (input !== undefined && (!requested || requested >= today)) return null;
+  return prisma.$transaction(
+    async (tx) => {
+      const yesterday = offsetDay(today, -1);
+      const last = requested
+        ? null
+        : await tx.propertyAudit.findFirst({
+            where: { mode: { in: ["walk", "recovery"] }, startedAt: { lt: warehouseDayRange(today).gte } },
+            orderBy: { startedAt: "desc" },
+            select: { startedAt: true },
+          });
+      const day = requested ?? (last ? warehouseCalendarDay(last.startedAt) : yesterday);
+      const end = offsetDay(day, 3) < yesterday ? offsetDay(day, 3) : yesterday;
+      const week = Array.from({ length: 7 }, (_, i) => offsetDay(end, i - 6));
+      const range = { gte: warehouseDayRange(week[0]).gte, lt: warehouseDayRange(end).lt };
+      const runs = await tx.propertyAudit.findMany({
+        where: { startedAt: range, mode: { in: ["walk", "recovery", "cancelled"] } },
+        orderBy: { startedAt: "desc" },
+        select: {
+          id: true,
+          startedAt: true,
+          finishedAt: true,
+          notes: true,
+          mode: true,
+          dispatchDate: true,
+          _count: { select: { observations: true } },
+        },
+      });
+      const reports = await tx.finalsReport.findMany({
+        where: { createdAt: range },
+        orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }],
+        select: { dispatchDate: true, createdAt: true },
+      });
+      const pulls = await tx.wmsInventorySync.findMany({
+        where: { createdAt: range, uniqueLpns: { gt: 0 }, asnSummary: { not: Prisma.AnyNull } },
+        select: { createdAt: true },
+      });
+      const synced = new Set(pulls.map(p => warehouseCalendarDay(p.createdAt)));
+      const dates = week.map((date) => ({
+        date,
+        wms: synced.has(date),
+        counts: runs.filter((r) => warehouseCalendarDay(r.startedAt) === date && r.mode !== "cancelled")
+          .length,
+        finals: reports.filter((r) => warehouseCalendarDay(r.createdAt) === date).length,
+      }));
+      const counts = runs.filter((r) => warehouseCalendarDay(r.startedAt) === day);
+      const dayReports = reports.filter((r) => warehouseCalendarDay(r.createdAt) === day);
+      const dispatch = counts.find(c => c.mode === "walk")?.dispatchDate;
+      const final = dayReports.find(r => r.dispatchDate === dispatch) ?? dayReports[0];
+      const cycle = await readCycle(tx, day, { dispatch: final?.dispatchDate });
+      return { today, yesterday, dates, counts, cycle };
+    },
+    { isolationLevel: "RepeatableRead", timeout: 15000 },
+  );
+}
+export type DailyHistory = NonNullable<Awaited<ReturnType<typeof dailyHistory>>>;

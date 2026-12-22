@@ -85,6 +85,8 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const { dailyCycle } = await import("./daily-cycle");
     const { previewFinalsReport, createFinalsReport, scanFinalsReport, toggleFinalsItemManual, updateFinalsReport } =
       await import("./finals");
+    const { dailyHistory } = await import("./daily-history");
+    const { offsetDay } = await import("./warehouse-days");
     const empty = await dailyCycle();
     assert.deepEqual(empty.phases.map(p => p.name), ["Morning audit", "Reconciliation", "Receiving", "Finals", "Parts"]);
     assert.equal(empty.done, 0);
@@ -427,12 +429,26 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(done.phases[2].receiving?.received, 1);
     await prisma.wmsInventoryItem.delete({ where: { lpn: incoming.lpn } });
     assert.equal(done.percent, 100);
+    const tomorrow = offsetDay(plan.today, 1);
+    const pastDay = await dailyHistory(plan.today, tomorrow);
+    assert.equal(pastDay?.cycle.live?.count, done.live?.count);
+    assert.equal(pastDay?.cycle.finals?.finalized, 1);
+    assert.equal(pastDay?.cycle.parts?.complete, done.parts?.complete);
+    assert.equal(pastDay?.cycle.phases[2].receiving?.current, false);
+    assert.equal(pastDay?.cycle.done, done.done - 1);
+    const priorDay = await dailyHistory(offsetDay(plan.today, -1), tomorrow);
+    assert.equal(priorDay?.cycle.done, 0);
+    assert.equal(priorDay?.cycle.live, null);
+    assert.equal(priorDay?.cycle.finals, null);
+    assert.equal(priorDay?.cycle.phases[3].checks?.length, 0);
+    assert.equal((await dailyHistory(undefined, tomorrow))?.cycle.day, plan.today);
     assert.equal(done.phases[3].checks![0].at, reload.lastLoadedAt!.toISOString());
     assert.equal(done.finals?.finalized, 1);
     await toggleFinalsItemManual({ id: final.id, userId: actor, itemId: final.items[0].id, finalized: false });
     assert.equal((await dailyCycle()).percent, 92);
     await updateFinalsReport({ id: final.id, archived: true });
     assert.equal((await dailyCycle()).finals, null);
+    assert.equal((await dailyHistory(plan.today, tomorrow))?.cycle.archived, true);
     await assert.rejects(recordPart(part, actor), /archived/);
     await prisma.dmpSync.delete({ where: { id: runs.dmp.id } });
     await prisma.sthSync.delete({ where: { id: runs.sth.id } });
@@ -686,6 +702,9 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(zeroResult.zeroScanClose?.by, "Fixture");
     assert.equal(zeroResult.zeroScanClose?.at, (await auditDetail(zero)).finishedAt?.toISOString());
     assert.equal(zeroResult.notes, "Shift reassigned");
+    const many = await dailyHistory(plan.today, tomorrow);
+    assert.ok(many && many.counts.length >= 2);
+    assert.equal(many.counts.find(c => c.id === zero)?.notes, "Shift reassigned");
     assert.ok(zeroResult.reconciliation.remaining > 0);
     assert.equal(zeroResult.reconciliation.complete, false);
     assert.equal((await dailyCycle()).live?.closed, true);
@@ -714,6 +733,10 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok(rollover.earlier);
     assert.equal(rollover.live, null);
     assert.equal(rollover.partial?.count, 4);
+    const historyRecovery = await dailyHistory(plan.today, tomorrow);
+    assert.equal(historyRecovery?.cycle.partial?.count, 4);
+    assert.equal(historyRecovery?.cycle.live, null);
+    assert.equal(historyRecovery?.cycle.earlier, null);
     assert.equal(rollover.done, 4);
     assert.equal(rollover.percent, 33);
     assert.ok(rollover.next.href.includes(checkMars));

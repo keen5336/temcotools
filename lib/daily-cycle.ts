@@ -1,8 +1,9 @@
-import type { Prisma } from "@prisma/client";
+import { warehouseDayRange } from "./warehouse-days";
+import { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
 import { readParts } from "./parts";
-import { dailyReceiving, type DailyReceiving } from "./daily-receiving";
+import { dailyReceiving, savedReceiving, type DailyReceiving } from "./daily-receiving";
 import { reconciliationProgress } from "./property-reviews";
 import { finalsReadiness, type FinalsSources } from "./finals-readiness";
 import { previewAudit } from "./property-audit";
@@ -26,13 +27,49 @@ export function cycleProgress(phases: Phase[]) {
   };
 }
 
-async function finalsPhase(tx: Tx, day: string, dispatch: string) {
+// Without a walk there is no locked preparation snapshot. Only show completed
+// syncs for this day and dispatch. Never rebuild lane assignments from today's rules.
+async function savedPreparation(tx: Prisma.TransactionClient, day: string, dispatch: string) {
+  const range = warehouseDayRange(day);
+  const [inventory, manifest, dmp, sth] = await Promise.all([
+    tx.wmsInventorySync.findFirst({
+      where: { createdAt: range, uniqueLpns: { gt: 0 }, asnSummary: { not: Prisma.AnyNull } },
+      orderBy: { createdAt: "desc" }, select: { id: true, createdAt: true },
+    }),
+    tx.routeManifestSnapshot.findFirst({
+      where: { manifestDate: dispatch, physicalCount: { gt: 0 }, OR: [{ createdAt: range }, { lastLoadedAt: range }] },
+      orderBy: { revision: "desc" }, select: { id: true, createdAt: true, lastLoadedAt: true },
+    }),
+    tx.dmpSync.findFirst({
+      where: { phase: "complete", startedAt: range, finishedAt: range, AND: [
+        { plan: { path: ["mode"], equals: "morning" } },
+        { plan: { path: ["dispatch"], equals: dispatch } },
+      ] },
+      orderBy: { finishedAt: "desc" }, select: { id: true, finishedAt: true },
+    }),
+    tx.sthSync.findFirst({
+      where: { phase: "complete", mode: "morning", dispatch, startedAt: range, finishedAt: range,
+        state: { path: ["mars", "batchId"], not: Prisma.AnyNull } },
+      orderBy: { finishedAt: "desc" }, select: { id: true, finishedAt: true },
+    }),
+  ]);
+  const loaded = manifest?.lastLoadedAt && manifest.lastLoadedAt < range.lt ? manifest.lastLoadedAt : manifest?.createdAt;
+  return {
+    inventoryId: inventory?.id, inventoryAt: inventory?.createdAt.toISOString() ?? null,
+    manifestId: manifest?.id, loadedAt: loaded?.toISOString() ?? null,
+    dmpId: dmp?.id, dmpAt: dmp?.finishedAt?.toISOString() ?? null,
+    sthId: sth?.id, sthAt: sth?.finishedAt?.toISOString() ?? null,
+    assignments: [],
+  };
+}
+
+async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boolean) {
   const create = "/tools/finals/create?dispatch=" + dispatch;
   const latest = await tx.finalsReport.findFirst({
-    where: { dispatchDate: dispatch, archivedAt: null, createdAt: { gte: new Date(day + "T00:00:00Z") } },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    where: { dispatchDate: dispatch, archivedAt: history ? undefined : null, createdAt: warehouseDayRange(day) },
+    orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }, { id: "desc" }],
     select: {
-      id: true, createdAt: true, generationSources: true, createdByUser: { select: { displayName: true } },
+      id: true, archivedAt: true, createdAt: true, generationSources: true, createdByUser: { select: { displayName: true } },
       items: { where: { removedInAmendment: null }, select: {
         finalizedAt: true, finalizedByUser: { select: { displayName: true } },
       } },
@@ -40,7 +77,7 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string) {
   });
   const report = latest && warehouseCalendarDay(latest.createdAt) === day ? latest : null;
   const href = report ? "/tools/finals/" + encodeURIComponent(report.id) + "/board" : create;
-  const current = report ? null : await finalsReadiness(tx, dispatch);
+  const current = report || history ? null : await finalsReadiness(tx, dispatch);
   const sources = current?.snapshot ?? (report?.generationSources as FinalsSources | null);
   const status = current?.status;
   const ids = sources ? [sources.manifest, sources.inventory, sources.dmp, sources.sth]
@@ -81,7 +118,7 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string) {
       detail: report ? [finished.length + " of " + total, ...operators].join(" · ") : "Waiting for Final",
     },
   ];
-  const parts = report ? await readParts(tx, report.id) : null;
+  const parts = report ? await readParts(tx, report.id, history) : null;
   const packed = parts?.bins.flatMap(b => b.lines.flatMap(l => l.confirmation ? [l.confirmation] : [])) ?? [];
   const ready = !!parts && parts.complete === parts.bins.length && !parts.warnings.length;
   const bins: Step = {
@@ -101,13 +138,15 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string) {
     binProgress: parts && { href: bins.href, complete: parts.complete, total: parts.bins.length, shortages: parts.shortages },
     phase: { name: "Finals", steps, checks },
     next: { label: report ? "Open Finals Board" : status?.ready ? "Generate Final" : "Prepare Finals", href },
+    archived: !!report?.archivedAt,
     progress: report ? { finalized: finished.length, total, href } : null,
   };
 }
 
-async function readCycle(tx: Tx, day: string) {
+export async function readCycle(tx: Tx, day: string, history?: { dispatch?: string }) {
+  const range = warehouseDayRange(day);
   const latest = await tx.propertyAudit.findFirst({
-    where: { mode: "walk" },
+    where: { mode: "walk", startedAt: history ? range : undefined },
     orderBy: { startedAt: "desc" },
     select: {
       id: true,
@@ -124,15 +163,15 @@ async function readCycle(tx: Tx, day: string) {
   const walk = latest && warehouseCalendarDay(latest.startedAt) === day ? latest : null;
   const earlier = !walk && latest?.active ? latest : null;
   const partial = await tx.propertyAudit.findFirst({
-    where: { mode: "recovery" },
+    where: { mode: "recovery", startedAt: range },
     orderBy: { startedAt: "desc" },
     select: { id: true, startedAt: true },
   });
   const recovery = partial && warehouseCalendarDay(partial.startedAt) === day ? partial : null;
-  const dispatch = walk?.dispatchDate ?? nextDispatchDay(day);
+  const dispatch = walk?.dispatchDate ?? history?.dispatch ?? nextDispatchDay(day);
   // Once a walk starts, its source snapshot survives later refreshes and date changes.
-  const plan = walk ? null : await previewAudit(dispatch, tx);
-  const s = plan?.sources ?? (walk!.sources as Plan["sources"]);
+  const plan = walk || history ? null : await previewAudit(dispatch, tx);
+  const s = plan?.sources ?? (walk ? walk.sources as Plan["sources"] : await savedPreparation(tx, day, dispatch));
   const [inventory, manifest, appliances, shipping, scans] = await Promise.all([
     s.inventoryId &&
       tx.wmsInventorySync.findUnique({ where: { id: s.inventoryId }, select: { syncedByUserId: true } }),
@@ -243,7 +282,7 @@ async function readCycle(tx: Tx, day: string) {
   );
   // Each full count owns its checklist, even if a second walk starts the same day.
   const closed = walk ? await tx.propertyAudit.findMany({
-    where: { mode: "walk", startedAt: { gte: new Date(day + "T00:00:00Z") }, finishedAt: { not: null } },
+    where: { mode: "walk", startedAt: range, finishedAt: { not: null } },
     orderBy: { startedAt: "asc" },
     select: { id: true, startedAt: true },
   }) : [];
@@ -267,8 +306,9 @@ async function readCycle(tx: Tx, day: string) {
   };
   // Sync readiness guides creation. Count generation and finalization once, without
   // double-counting morning syncs or losing progress when a new walk begins.
-  const finals = await finalsPhase(tx, day, dispatch);
-  const receiving = await dailyReceiving(tx, day);
+  const finalDispatch = history?.dispatch ?? dispatch;
+  const finals = await finalsPhase(tx, day, finalDispatch, !!history);
+  const receiving = history ? await savedReceiving(tx, day) : await dailyReceiving(tx, day);
   const received = receiving.current && receiving.received === receiving.expected;
   const receipt: Step = {
     name: "Receive today’s shipments",
@@ -298,6 +338,8 @@ async function readCycle(tx: Tx, day: string) {
     day,
     dispatch,
     next,
+    finalDispatch,
+    archived: finals.archived,
     finals: finals.progress,
     parts: finals.binProgress,
     live: live && { ...live, closed: !!walk?.finishedAt },

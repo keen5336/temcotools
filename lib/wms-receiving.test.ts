@@ -118,11 +118,15 @@ test("combined PostgreSQL sync retains report status, serials and supplements th
     const a = await syncWmsInventoryFromWorkbook({ ...source, receiving });
     assert.equal(a.uniqueLpns, 3);
     assert.equal(a.asnSummary?.overlapping, 1);
-    const { dailyReceiving } = await import("./daily-receiving");
+    const { dailyReceiving, savedReceiving } = await import("./daily-receiving");
+    const { warehouseCalendarDay } = await import("./pick-waves-manifest-core");
+    const day = warehouseCalendarDay();
+    assert.deepEqual(await savedReceiving(prisma, day), await dailyReceiving(prisma, day));
     const inbound = await dailyReceiving(prisma, shipment.Eta.slice(0, 10));
     assert.deepEqual([inbound.expected, inbound.received, inbound.shipments.length], [2, 1, 1]);
     const board = await queryWmsInventory({ search: "ser", asnFilter: "open" });
     assert.equal(board.total, 2);
+    assert.ok(!JSON.stringify(board).includes('"daily":'));
     const one = board.items.find(r => r.lpn === "ONE")!;
     assert.deepEqual([one.status, one.vendor, one.asnOnly, one.asn?.serialNumber], ["Placing", "Report", false, "SER"]);
     assert.equal((await queryWmsInventory({ asnFilter: "pending" })).items[0].lpn, "TWO");

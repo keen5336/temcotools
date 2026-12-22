@@ -5,6 +5,7 @@ import Star from "./Star";
 
 const icons: Record<string, string> = {
   reconciliation: "M4 12l5 5L20 6 M4 5h5 M15 19h5",
+  "daily-progress": "M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M8 15l3 3 5-5",
   "ship-to-home": "M2 10L12 2l10 8M5 8v13h14V8M9 21v-8h6v8",
   worklist: "M7 6h14 M7 12h14 M7 18h14 M3 6h.1 M3 12h.1 M3 18h.1",
   parts: "M3 6h18v5H3z M5 11v10h14V11 M9 15h6 M8 3h8v3",

@@ -7,7 +7,7 @@ export class PartsError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
 
-export async function readParts(tx: Prisma.TransactionClient, id: string) {
+export async function readParts(tx: Prisma.TransactionClient, id: string, includeArchived = false) {
   const report = await tx.finalsReport.findUnique({
     where: { id },
     select: {
@@ -19,7 +19,7 @@ export async function readParts(tx: Prisma.TransactionClient, id: string) {
       partsEvents: { include: { user: { select: { displayName: true } } } },
     },
   });
-  if (!report || report.archivedAt) throw new PartsError("This Final is unavailable or archived.", 404);
+  if (!report || (report.archivedAt && !includeArchived)) throw new PartsError("This Final is unavailable or archived.", 404);
   const { manifestSnapshot, items, partsEvents, ...info } = report;
   return { ...info, ...buildParts(manifestSnapshot.items, items, partsEvents) };
 }

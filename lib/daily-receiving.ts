@@ -1,3 +1,4 @@
+import { warehouseDayRange } from "./warehouse-days";
 import { Prisma } from "@prisma/client";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
 import type { AsnUnit } from "./wms-receiving";
@@ -84,11 +85,25 @@ export async function dailyReceiving(tx: Prisma.TransactionClient, day: string) 
     where: { asnSummary: { not: Prisma.AnyNull } },
     orderBy: { createdAt: "desc" }, select: { createdAt: true },
   });
+  return receivingAt(tx, day, sync?.createdAt ?? null);
+}
+
+export async function receivingAt(tx: Prisma.TransactionClient, day: string, syncedAt: Date | null) {
   const units = await tx.wmsInventoryItem.findMany({
     where: { asn: { path: ["eta"], equals: day } },
     select: { lpn: true, asn: true, asnOpen: true, asnOnly: true, reportPending: true,
       orderNumber: true, sku: true, receivedDate: true },
   });
-  return summarizeReceiving(day, units, sync?.createdAt ?? null);
+  return summarizeReceiving(day, units, syncedAt);
 }
 export type DailyReceiving = ReturnType<typeof summarizeReceiving>;
+
+export async function savedReceiving(tx: Prisma.TransactionClient, day: string) {
+  const sync = await tx.wmsInventorySync.findFirst({
+    where: { createdAt: warehouseDayRange(day), asnSummary: { not: Prisma.AnyNull } },
+    orderBy: { createdAt: "desc" }, select: { asnSummary: true },
+  });
+  const saved = (sync?.asnSummary as { daily?: DailyReceiving } | null)?.daily;
+  return saved?.day === day && saved.current && Array.isArray(saved.shipments)
+    ? saved : summarizeReceiving(day, [], null);
+}

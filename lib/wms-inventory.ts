@@ -1,3 +1,4 @@
+import { receivingAt } from "./daily-receiving";
 import { normalized, serialSearchKeys, shippingIdentifier } from "./scan-match";
 import { isDeepStrictEqual } from "node:util";
 import { pullInventory, type AsnUnit, type ReceivingSnapshot } from "./wms-receiving";
@@ -23,6 +24,13 @@ type AsnSummary = {
   shipments: number; lpns: number; received: number; overlapping: number;
   withSerial: number; moving: number; reportLpns: number;
 };
+
+// Keep the admin receiving snapshot out of the inventory API.
+function inventorySummary(value: Prisma.JsonValue): AsnSummary | null {
+  if (!value) return null;
+  const { shipments, lpns, received, overlapping, withSerial, moving, reportLpns } = value as AsnSummary;
+  return { shipments, lpns, received, overlapping, withSerial, moving, reportLpns };
+}
 
 export type WmsInventorySyncSummary = {
   asnSummary?: AsnSummary | null;
@@ -177,13 +185,16 @@ export async function syncWmsInventoryFromWorkbook(options: {
     if (receiving) await tx.wmsInventoryItem.updateMany({
       where: { asnOpen: true, asnLastSeenAt: { lt: now } }, data: { asnOpen: false },
     });
+    // The LPN rows change on later pulls. Keep the day's receiving evidence
+    // with the combined sync so history never borrows another day's receipts.
+    const daily = summary ? await receivingAt(tx, warehouseCalendarDay(now), now) : null;
     const durationMs = Date.now() - started;
     const sync = await tx.wmsInventorySync.create({
       data: {
         source: options.source,
         filename: options.filename.slice(0, 255),
         totalRows: parsed.totalRows,
-        uniqueLpns: lpns.size, asnSummary: summary,
+        uniqueLpns: lpns.size, createdAt: now, asnSummary: summary && { ...summary, daily },
         insertedCount, updatedCount, unchangedCount: lpns.size - insertedCount - updatedCount,
         duplicateCount: parsed.duplicateCount,
         skippedBlankCount: parsed.skippedBlankCount,
@@ -458,7 +469,7 @@ export async function queryWmsInventory(params: {
   }
 
   const recentSyncs: WmsInventorySyncSummary[] = recentSyncRows.map((s) => ({
-    asnSummary: s.asnSummary as AsnSummary | null,
+    asnSummary: inventorySummary(s.asnSummary),
     id: s.id,
     source: s.source,
     filename: s.filename,

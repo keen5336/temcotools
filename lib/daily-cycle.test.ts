@@ -59,3 +59,29 @@ test("receiving uses local shipment ETA, counts each LPN once and preserves clos
   assert.equal(summarizeReceiving(day, [], null).current, false);
   assert.equal(summarizeReceiving(day, [], new Date("2026-12-21T04:00:00Z")).current, false);
 });
+
+import { warehouseDayRange } from "./warehouse-days";
+import { dailyHistory } from "./daily-history";
+import { toolSections } from "./tools";
+
+test("history is admin only in both catalogs and accepts only past calendar dates", () => {
+  for (const mode of ["mobile", "desktop"] as const) {
+    for (const role of ["admin", "manager", "user"] as const) {
+      const sections = toolSections(role, ["daily-progress"], mode);
+      assert.equal(sections.favorites.length, role === "admin" ? 1 : 0);
+    }
+  }
+  for (const value of ["", "2026-02-29", "2026-12-21", "2026-12-22", "yesterday"]) {
+    assert.equal(dailyHistory(value, "2026-12-21"), null);
+  }
+});
+
+test("a warehouse day ends at the next Chicago midnight, even across DST", () => {
+  for (const [date, start, hours] of [
+    ["2026-03-08", "06", 23], ["2026-11-01", "05", 25], ["2026-12-19", "06", 24],
+  ] as const) {
+    const range = warehouseDayRange(date);
+    assert.equal(range.gte.toISOString(), date + "T" + start + ":00:00.000Z");
+    assert.equal(+range.lt - +range.gte, hours * 3600000);
+  }
+});
