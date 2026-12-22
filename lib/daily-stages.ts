@@ -67,3 +67,14 @@ export function stageAction(data: DailyCycle, phase: Phase) {
     ? { label: "Open " + check.name, href: check.href }
     : { label: "Prepare Finals", href: finals.steps[0].href };
 }
+
+// Receiving is passive. It can be the last remaining task, but must never
+// hold up Finals or Parts while a shipment is still unloading.
+export function nextStage(data: DailyCycle, stages = dailyStages(data)) {
+  if (data.closure) return null;
+  for (const id of ["audit", "reconciliation", "finals", "parts", "receiving"]) {
+    const stage = stages.find((s) => s.id === id && s.percent < 100);
+    if (stage) return stage;
+  }
+  return null;
+}

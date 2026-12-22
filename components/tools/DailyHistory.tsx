@@ -1,5 +1,6 @@
 import type { ProgressDay } from "@/lib/daily-history";
-import { WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
+import { ReopenDay } from "./FinishDay";
+import { warehouseCalendarDay, WAREHOUSE_TIMEZONE } from "@/lib/pick-waves-manifest-core";
 import { offsetDay } from "@/lib/warehouse-days";
 
 const url = (day: string) => "/tools/daily-progress?day=" + day;
@@ -52,8 +53,9 @@ export function DailyCalendar({ data }: { data: ProgressDay }) {
       </div>
       <nav aria-label="Browse days" className="grid grid-cols-7 gap-1 mt-4 sm:gap-2">
         {dates.map((d) => {
-          const label =
-            d.date === today
+          const label = d.closed
+            ? "Closed"
+            : d.date === today
               ? "Live"
               : d.counts
                 ? d.counts === 1
@@ -94,7 +96,7 @@ export function DailyCalendar({ data }: { data: ProgressDay }) {
 export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["history"]> }) {
   const { cycle, counts } = data;
   const { day, dispatch, phases, live, partial, finals, archived, parts, reconciliation } = cycle;
-  const saved = cycle.done > 0 || counts.length > 0;
+  const saved = !!cycle.closure || cycle.done > 0 || counts.length > 0;
   const links = new Map([
     ["Reconciliation", reconciliation?.href],
     ["Finals", !archived && finals?.href],
@@ -125,8 +127,32 @@ export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["
               <b>
                 {cycle.done} of {cycle.total} steps recorded
               </b>{" "}
-              · Includes later updates to this day’s counts and Final.
+              {cycle.closure
+                ? "· Saved at close"
+                : "· Includes later updates to this day’s counts and Final."}
             </p>
+            {cycle.closure && (
+              <div className="rounded-xl bg-base-200 mt-3 p-3 text-sm">
+                <b>{cycle.done === cycle.total ? "Day closed" : "Day closed early"}</b> · {cycle.closure.by} ·{" "}
+                {time(cycle.closure.at)} CT
+                {(cycle.earlier || (live && !live.closed)) && (
+                  <p className="mt-1">
+                    A count was open at close.{" "}
+                    <a className="link" href={cycle.next.href}>
+                      View count →
+                    </a>
+                  </p>
+                )}
+                {day === warehouseCalendarDay() && (
+                  <div className="mt-2">
+                    <ReopenDay day={day} revision={cycle.revision} />
+                  </div>
+                )}
+                {cycle.closure.reason && (
+                  <p className="mt-1 break-words whitespace-pre-wrap">{cycle.closure.reason}</p>
+                )}
+              </div>
+            )}
             {!phases.find((p) => p.receiving)?.receiving?.current && (
               <p className="mt-1 text-sm text-base-content/70">
                 Receiving has no saved snapshot. The percentage only credits confirmed steps.
@@ -176,7 +202,7 @@ export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["
                 )}
                 {audit && live && (
                   <p className="mt-2 text-sm">
-                    Latest count · {live.count} scans
+                    {cycle.closure ? "Count at close" : "Latest count"} · {live.count} scans
                     {live.operators.length ? " by " + live.operators.join(", ") : ""}
                   </p>
                 )}
@@ -217,7 +243,9 @@ export default function DailyHistory({ data }: { data: NonNullable<ProgressDay["
                 </ul>
                 {audit && counts.length > 0 && (
                   <div className="mt-3 space-y-2">
-                    <h4 className="text-sm font-semibold">Count history</h4>
+                    <h4 className="text-sm font-semibold">
+                      Count history{cycle.closure && " · includes later activity"}
+                    </h4>
                     {counts.map((c) => {
                       const cancelled = c.mode === "cancelled";
                       const recovered = c.mode === "recovery";

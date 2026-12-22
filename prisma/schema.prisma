@@ -1159,3 +1159,20 @@ model ShipToHomeReview {
 
   @@index([identity, createdAt])
 }
+
+// A reopen preserves the original sign-off. The migration allows just one
+// closure with no reopening per warehouse day.
+model DailyClosure {
+  id         Int       @id @default(autoincrement())
+  day        String
+  closedAt   DateTime  @default(now())
+  closedBy   String
+  name       String
+  reason     String
+  snapshot   Json
+  reopenedAt DateTime?
+  reopenedBy String?
+  reopenedName String?
+
+  @@index([day, id])
+}

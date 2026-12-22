@@ -143,7 +143,7 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boole
   };
 }
 
-export async function readCycle(tx: Tx, day: string, history?: { dispatch?: string }) {
+async function collectCycle(tx: Tx, day: string, history?: { dispatch?: string }) {
   const range = warehouseDayRange(day);
   const latest = await tx.propertyAudit.findFirst({
     where: { mode: "walk", startedAt: history ? range : undefined },
@@ -184,7 +184,7 @@ export async function readCycle(tx: Tx, day: string, history?: { dispatch?: stri
     s.sthId && tx.sthSync.findUnique({ where: { id: s.sthId }, select: { userId: true } }),
     tx.propertyObservation.groupBy({
       by: ["auditId", "operatorId"],
-      where: { auditId: { in: [walk, recovery].flatMap((run) => (run ? [run.id] : [])) } },
+      where: { auditId: { in: [walk, recovery, earlier].flatMap((run) => (run ? [run.id] : [])) } },
       _count: true,
     }),
   ]);
@@ -213,6 +213,7 @@ export async function readCycle(tx: Tx, day: string, history?: { dispatch?: stri
     };
   }
   const live = walk ? activity(walk.id) : null;
+  const open = walk?.active ? walk : earlier;
   const detail = walk ? walkLink(walk.id) : audit;
   const steps: Step[] = [];
   function check(
@@ -335,6 +336,7 @@ export async function readCycle(tx: Tx, day: string, history?: { dispatch?: stri
         : { label: plan?.ready ? "Begin audit" : "Prepare audit", href: audit };
   return {
     ...progress,
+    openCount: open ? { id: open.id, day: warehouseCalendarDay(open.startedAt), count: activity(open.id).count } : null,
     day,
     dispatch,
     next,
@@ -349,10 +351,25 @@ export async function readCycle(tx: Tx, day: string, history?: { dispatch?: stri
   };
 }
 
+type CycleSnapshot = Awaited<ReturnType<typeof collectCycle>>;
+export type Closure = { at: string; by: string; reason: string };
+export type DailyCycle = CycleSnapshot & { revision: number; closure: Closure | null };
+
+export async function readCycle(tx: Tx, day: string, history?: { dispatch?: string }): Promise<DailyCycle> {
+  const saved = await tx.dailyClosure.findFirst({ where: { day }, orderBy: { id: "desc" } });
+  if (saved && !saved.reopenedAt) {
+    return {
+      ...(saved.snapshot as unknown as CycleSnapshot),
+      revision: saved.id,
+      closure: { at: saved.closedAt.toISOString(), by: saved.name, reason: saved.reason },
+    };
+  }
+  return { ...(await collectCycle(tx, day, history)), revision: saved?.id ?? 0, closure: null };
+}
+
 export function dailyCycle() {
   return prisma.$transaction((tx) => readCycle(tx, warehouseCalendarDay()), {
     isolationLevel: "RepeatableRead",
     timeout: 15000,
   });
 }
-export type DailyCycle = Awaited<ReturnType<typeof dailyCycle>>;

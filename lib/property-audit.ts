@@ -622,24 +622,26 @@ export async function auditNote(id: string, lpn: string, note: string) {
   });
 }
 export async function finishAudit(id: string, actor: string, count: number, notes: string) {
-  return prisma.$transaction(async (tx) => {
-    await lockOpen(tx, id);
-    const actual = await tx.propertyObservation.count({ where: { auditId: id } });
-    if (actual !== count)
-      throw new RelayError("Refresh and review the latest scans before completing.", 409);
-    if (actual === 0 && !notes.trim())
-      throw new RelayError("Explain why you are finishing without scans.");
-    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(79019412)`;
-    const now = new Date();
-    await tx.propertyUnit.updateMany({
-      where: { lastAuditId: { not: id }, unverifiedSince: null },
-      data: { unverifiedSince: now },
-    });
-    await tx.propertyAudit.update({
-      where: { id },
-      data: { finishedAt: now, finishedBy: actor, notes: notes.trim(), active: null },
-    });
-  }, { timeout: 20000 });
+  return prisma.$transaction((tx) => finishCount(tx, id, actor, count, notes), { timeout: 20000 });
+}
+
+export async function finishCount(tx: Tx, id: string, actor: string, count: number, notes: string) {
+  await lockOpen(tx, id);
+  const actual = await tx.propertyObservation.count({ where: { auditId: id } });
+  if (actual !== count)
+    throw new RelayError("Refresh and review the latest scans before completing.", 409);
+  if (actual === 0 && !notes.trim())
+    throw new RelayError("Explain why you are finishing without scans.");
+  await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(79019412)`;
+  const now = new Date();
+  await tx.propertyUnit.updateMany({
+    where: { lastAuditId: { not: id }, unverifiedSince: null },
+    data: { unverifiedSince: now },
+  });
+  await tx.propertyAudit.update({
+    where: { id },
+    data: { finishedAt: now, finishedBy: actor, notes: notes.trim(), active: null },
+  });
 }
 
 export function cancelEmpty(id: string, actor: string) {

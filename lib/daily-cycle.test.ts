@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { withApplicationSession } from "./auth/application-context";
-import { GET } from "../app/api/admin/daily-cycle/route";
+import { GET, POST } from "../app/api/admin/daily-cycle/route";
 import { cycleProgress } from "./daily-cycle";
 
 test("the daily checklist is private to active admins", async () => {
@@ -86,7 +86,7 @@ test("a warehouse day ends at the next Chicago midnight, even across DST", () =>
   }
 });
 
-import { dailyStages } from "./daily-stages";
+import { dailyStages, nextStage } from "./daily-stages";
 import type { DailyCycle } from "./daily-cycle";
 
 test("stage percentages use physical counts and never round an incomplete stage up to 100", () => {
@@ -104,4 +104,27 @@ test("stage percentages use physical counts and never round an incomplete stage 
   assert.deepEqual(stages.map(s=>s.id),["audit","reconciliation","receiving","finals","parts"]);
   data.phases[2].receiving!.current=false;
   assert.equal(dailyStages(data)[2].percent,0);
+});
+
+test("closing a day requires an active admin, the app origin and a valid request",async()=>{
+  const request = (role:"admin"|"manager"|"user",origin:string,body:object) => withApplicationSession(
+    async()=>({userId:"fixture",isActive:true,role,displayName:"Fixture",username:"fixture"}),
+    ()=>POST(new Request("https://example.test/api/admin/daily-cycle",{method:"POST",headers:{origin},body:JSON.stringify(body)}))
+  );
+  const origin=new URL(process.env.NEXT_PUBLIC_APP_URL||"https://example.test").origin;
+  assert.equal((await request("admin",origin,{day:"2026-12-19",revision:0,reopen:true})).status,400);
+  assert.equal((await request("manager",origin,{day:"2026-12-19",revision:1,reopen:true})).status,403);
+  for(const role of ["user","manager"] as const) assert.equal((await request(role,origin,{})).status,403);
+  assert.equal((await request("admin","https://unrelated.test",{})).status,403);
+  assert.equal((await request("admin",origin,{day:"2026-12-19",revision:0,confirmedEarly:"false"})).status,400);
+  assert.equal((await request("admin",origin,{day:"2026-12-19",revision:0,confirmedEarly:true,reason:"x".repeat(1001)})).status,400);
+});
+
+test("the next step skips passive receiving until Finals and Parts are handled",()=>{
+  const data={phases:["Morning audit","Reconciliation","Receiving","Finals","Parts"].map((name,i)=>({name,steps:[{done:i<2}]}))} as DailyCycle;
+  for(const i of [3,4,2]){
+    assert.equal(nextStage(data)?.phase,data.phases[i]);
+    data.phases[i].steps[0].done=true;
+  }
+  assert.equal(nextStage(data),null);
 });

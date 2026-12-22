@@ -1,6 +1,7 @@
 "use client";
 
-import { dailyStages, stageAction } from "@/lib/daily-stages";
+import FinishDay, { ReopenDay } from "./FinishDay";
+import { dailyStages, nextStage, stageAction } from "@/lib/daily-stages";
 import { useEffect, useState } from "react";
 import type { DailyReceiving } from "@/lib/daily-receiving";
 import type { DailyCycle } from "@/lib/daily-cycle";
@@ -116,7 +117,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
         if (!response.ok) throw Error();
         const cycle: DailyCycle = await response.json();
         if (!controller.signal.aborted) {
-          setData(cycle);
+          setData((old) => (old?.day === cycle.day && old.revision > cycle.revision ? old : cycle));
           setError(false);
         }
       } catch {
@@ -134,12 +135,21 @@ export default function DailyProgress({ stage }: { stage?: string }) {
       document.removeEventListener("visibilitychange", load);
     };
   }, [refresh, denied]);
+  // The calendar and the saved report are server-rendered. Refresh them together
+  // when this tab (or another admin) finishes the day.
+  useEffect(() => {
+    if (stage !== undefined && data?.closure) {
+      window.location.replace("/tools/daily-progress?day=" + data.day);
+    }
+  }, [data, stage]);
   if (denied) return null;
   const stages = data ? dailyStages(data) : [];
+  const next = data ? nextStage(data, stages) : null;
+  const nextAction = data && next ? stageAction(data, next.phase) : null;
   const selected =
-    stage === undefined
+    stage === undefined || data?.closure
       ? undefined
-      : (stages.find((s) => s.id === stage) ?? stages.find((s) => s.percent < 100) ?? stages[0]);
+      : (stages.find((s) => s.id === stage) ?? next ?? stages[0]);
   const action = data && selected ? stageAction(data, selected.phase) : null;
   function toTool(href: string) {
     return mobile && href.endsWith("/board") ? href.slice(0, -6) : href;
@@ -219,6 +229,32 @@ export default function DailyProgress({ stage }: { stage?: string }) {
                 </a>
               ))}
             </nav>
+            <div className="mt-2 pt-2 flex flex-wrap gap-2 items-center justify-between border-t border-base-300 text-sm">
+              {data.closure ? (
+                <>
+                  <a className="link link-primary" href={"/tools/daily-progress?day=" + data.day}>
+                    {complete ? "Closed" : "Closed early"} · {data.closure.by} ·{" "}
+                    {clock.format(new Date(data.closure.at))} CT →
+                  </a>
+                  <ReopenDay day={data.day} revision={data.revision} />
+                </>
+              ) : (
+                <>
+                  {next && nextAction ? (
+                    <a
+                      className="min-w-0 flex-1 link link-primary font-semibold"
+                      href={toTool(nextAction.href)}
+                    >
+                      Next ·{" "}
+                      {mobile && nextAction.label === "Open Finals Board" ? "Open Final" : nextAction.label} →
+                    </a>
+                  ) : (
+                    <span className="font-semibold">All steps complete</span>
+                  )}
+                  <FinishDay key={data.day} data={data} onClosed={setData} />
+                </>
+              )}
+            </div>
           </div>
           {selected && action && (
             <div className="border-t border-base-300 px-4 py-4 sm:p-6">
