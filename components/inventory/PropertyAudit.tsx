@@ -277,15 +277,17 @@ function Prepare({ tomorrow, today, blocked }: { tomorrow: string; today: string
       title: "Check staging lanes",
       ok: plan?.stagingReady,
       url: "/tools/staging-lanes?date=" + encodeURIComponent(dispatch),
-      text: plan?.stagingReady
-        ? s?.assignments.length + " routes have lanes in TemcoTools. Confirm WMS separately."
+      text: s?.stagingWarning || (plan?.stagingReady
+        ? s?.laneMoves ? s.laneMoves + " staged lanes changed. Check the moves in Staging Lanes."
+          : s?.pendingTrucks ? s.pendingTrucks + " routes await SH. Starting the audit saves truck lanes in TemcoTools."
+          : s?.assignments.length + " routes have lanes in TemcoTools. Confirm WMS separately."
         : !s?.assignments.length
           ? "Load the manifest and check the saved lane rules."
           : "Assign lanes for " +
             s.assignments
               .filter((a) => !a.targetLane)
               .map((a) => a.routeCode)
-              .join(", "),
+              .join(", ")),
     },
   ];
   return (

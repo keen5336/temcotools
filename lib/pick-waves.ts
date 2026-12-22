@@ -1,3 +1,4 @@
+import { saveTruckPlan } from "./dispatch-staging";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
 import { createHash } from "node:crypto";
@@ -127,6 +128,7 @@ export async function createPickWaveFromItems(options: {
   dispatchDate?: string | null;
   manifestSnapshotId?: string | null;
   inventorySyncId?: string | null;
+  truckReview?: string;
 }) {
   const name = options.name.trim();
   if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
@@ -140,7 +142,7 @@ export async function createPickWaveFromItems(options: {
   if (missingRoutes.length) throw new PickWaveValidationError(`Choose a staging location or No Location for every route. Missing: ${missingRoutes.join(", ")}.`);
   if (extraRoutes.length) throw new PickWaveValidationError(`These mapped routes are not in the imported items: ${extraRoutes.map((mapping) => mapping.routeNumber).join(", ")}.`);
 
-  const wave = await prisma.pickWave.create({
+  const create = (tx: Prisma.TransactionClient) => tx.pickWave.create({
     data: {
       name,
       sourceFilename: options.sourceFilename.slice(0, 255),
@@ -153,6 +155,12 @@ export async function createPickWaveFromItems(options: {
     },
     select: { id: true, name: true, createdAt: true, _count: { select: { items: true } } },
   });
+  const wave = options.truckReview && options.dispatchDate
+    ? await prisma.$transaction(async tx => {
+        await saveTruckPlan(tx, options.dispatchDate!, options.truckReview!, options.userId);
+        return create(tx);
+      }, { isolationLevel: "Serializable" })
+    : await create(prisma);
   return { ...wave, missingColumns: options.missingColumns ?? [] };
 }
 
@@ -193,7 +201,7 @@ export async function getPickWave(id: string) {
   return prisma.pickWave.findUnique({
     where: { id },
     select: {
-      id: true, name: true, manifestSnapshotId: true, sourceFilename: true, createdAt: true, updatedAt: true, archivedAt: true,
+      id: true, name: true, dispatchDate: true, manifestSnapshotId: true, sourceFilename: true, createdAt: true, updatedAt: true, archivedAt: true,
       createdByUser: { select: { displayName: true } },
       routeMappings: { orderBy: { routeNumber: "asc" }, select: { routeNumber: true, stagingLocation: true } },
       _count: { select: { scans: true } },

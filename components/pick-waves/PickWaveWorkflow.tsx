@@ -193,6 +193,7 @@ export default function PickWaveWorkflow({ initialDate, today, tomorrow, initial
           receipt = await request<Receipt>("pick-waves/manifest", {
             name: name.trim(), dispatchDate: date, connectionId: relay?.connectionId || connection?.id,
             manifestSnapshotId: readiness.manifest.id, inventorySyncId: readiness.inventory.id,
+            stagingReview: readiness.staging?.reviewId ?? "",
           });
         } catch (err) {
           await readSources();
@@ -280,7 +281,8 @@ export default function PickWaveWorkflow({ initialDate, today, tomorrow, initial
                 {stock && <p>{stock.uniqueLpns.toLocaleString()} LPNs · {centralTime(stock.createdAt)} CT</p>}
               </div>
             </section>
-            {readiness.existingWave && <div className="tf-notice" role="alert">
+            {readiness.staging && !readiness.canCreate && <div className="tf-notice">{readiness.warnings.join(" ")} <a className="tf-text-link" href={"/tools/staging-lanes?date=" + date}>Review staging →</a></div>}
+          {readiness.existingWave && <div className="tf-notice" role="alert">
               These sources already produced a wave. Load a new manifest revision or refresh inventory to build another.{" "}
               <a className="tf-text-link" href={"/tools/pick-waves/" + encodeURIComponent(readiness.existingWave.id)}>Open {readiness.existingWave.name} →</a>
             </div>}
@@ -318,9 +320,17 @@ export default function PickWaveWorkflow({ initialDate, today, tomorrow, initial
           </> : manifest && stock && <>
             <p><strong>{date} · Revision {manifest.revision}</strong> · {manifest.routeCount} routes · {manifest.physicalCount} physical items</p>
             <p className="tf-muted">Match against {stock.uniqueLpns.toLocaleString()} inventory LPNs from {centralTime(stock.createdAt)} CT. Service and accessory lines are skipped.</p>
-            <p className={connection ? "tf-notice tf-good" : "tf-notice"}>{connection
+            {readiness?.staging ? <>
+              <p className="tf-notice">{readiness.staging.pending
+                ? "Creating the wave also saves truck lanes in TemcoTools. Reload the manifest after drivers are assigned, then check Staging Lanes for moves."
+                : "Using the truck lanes matched to the new SH assignments. Check any moves before picking."}</p>
+              <div className="tf-row sl-key">{readiness.staging.lanes.map(l =>
+                <span key={l.route} data-kind={l.previous && l.previous !== l.lane ? "clear" : "open"}>
+                  {l.route} · {l.previous && l.previous !== l.lane && l.previous + " → "}{l.lane}
+                </span>)}</div>
+            </> : <p className={connection ? "tf-notice tf-good" : "tf-notice"}>{connection
               ? "✓ WMS connected. Matching routes will use their WMS staging locations."
-              : "WMS is disconnected. Connect for automatic staging or assign missing lanes on the wave before printing."}</p>
+              : "WMS is disconnected. Connect for automatic staging or assign missing lanes on the wave before printing."}</p>}
           </>}
           <label className="tf-field">Pick-wave name
             <input maxLength={120} required disabled={busy} value={name} onChange={e => setName(e.target.value)} placeholder="Morning dispatch"/>

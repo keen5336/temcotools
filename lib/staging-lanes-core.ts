@@ -78,7 +78,33 @@ export type WmsRouteEditOp = {
   sunday: string;
 };
 
+export const stagingEditsSchema = z.array(z.object({
+  routeCode: z.string().min(1).max(100), lane: z.string().min(1).max(32),
+}).strict()).max(500);
+export type StagingEdit = z.infer<typeof stagingEditsSchema>[number];
+
+export function parseStagingEdits(raw: unknown) {
+  const result = stagingEditsSchema.optional().safeParse(raw);
+  if (!result.success) throw new StagingLaneValidationError("Invalid lane changes. Review staging again.");
+  return result.data ?? [];
+}
+
+export type DispatchLane = {
+  manual?: boolean;
+  routeId: string;
+  truck: string | null;
+  routeCode: string;
+  lane: string;
+};
+
+export function pendingTruck(code: string) {
+  return /^TRUCK-\d+$/i.test(code.trim());
+}
+
 export type StagingPlanResult = {
+  pending: number;
+  links: (DispatchLane & { previousLane: string | null; previousCode: string | null })[];
+  removed: DispatchLane[];
   doorZones: DoorZones;
   openLaneOrder: string[];
   assignments: StagingAssignmentRow[];
@@ -257,10 +283,20 @@ function parseDistance(raw: string | null | undefined): number {
 export function computeStagingPlan(options: {
   rules: readonly StagingLaneRuleState[];
   config: StagingLaneConfigState;
-  manifestRoutes: readonly Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance">[];
+  manifestRoutes: readonly (Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance"> &
+    Partial<Pick<ManifestRouteSummary, "routeId" | "resourceKey">>)[];
+  previous?: readonly DispatchLane[];
+  edits?: readonly StagingEdit[];
   wmsRoutes?: readonly WmsWarehouseRoute[];
 }): StagingPlanResult {
-  const { rules, config, manifestRoutes, wmsRoutes = [] } = options;
+  const { rules, config, manifestRoutes, previous = [] } = options;
+  const pending = manifestRoutes.filter(m => pendingTruck(m.routeCode)).length;
+  // A partial SH roster cannot tell us which WMS routes are inactive.
+  const wmsRoutes = pending ? [] : options.wmsRoutes ?? [];
+  const warnings: string[] = [];
+  const prior = new Map(previous.map(r => [r.routeId, r]));
+  const routeIds = new Set<string>();
+  const byCode = new Map<string, (typeof manifestRoutes)[number]>();
   const wmsByRoute = new Map<string, WmsWarehouseRoute>();
   for (const r of wmsRoutes) {
     wmsByRoute.set(r.routeNumber.toUpperCase(), r);
@@ -271,6 +307,14 @@ export function computeStagingPlan(options: {
   for (const m of manifestRoutes) {
     const code = m.routeCode.trim().toUpperCase();
     if (!code) continue;
+    const id = m.routeId?.trim();
+    if (pending || previous.length || options.edits?.length) {
+      if (!id) warnings.push(`${code} is missing its Route Planner ID. Reload the manifest.`);
+      else if (routeIds.has(id)) warnings.push(`Route Planner ID ${id} appears twice. Check the manifest.`);
+      if (byCode.has(code)) warnings.push(`${code} appears twice. Check the manifest before staging.`);
+    }
+    if (id) routeIds.add(id);
+    byCode.set(code, m);
     manifestByRoute.set(code, {
       driverName: m.driverName ?? null,
       distanceKm: parseDistance(m.totalDistance),
@@ -289,12 +333,12 @@ export function computeStagingPlan(options: {
 
   const targetLaneByRoute = new Map<string, string | null>();
   const assignments: StagingAssignmentRow[] = [];
-  const warnings: string[] = [];
 
   // 1. Locked routes always hold their configured locked lane
   for (const [routeCode, lane] of [...lockedLaneByRoute.entries()].sort((a, b) =>
     a[0].localeCompare(b[0], undefined, { numeric: true }),
   )) {
+    if (pending && !manifestByRoute.has(routeCode)) continue;
     targetLaneByRoute.set(routeCode, lane);
     const m = manifestByRoute.get(routeCode);
     const wms = wmsByRoute.get(routeCode);
@@ -328,7 +372,71 @@ export function computeStagingPlan(options: {
     .filter(([code]) => !lockedLaneByRoute.has(code))
     .sort((a, b) => b[1].distanceKm - a[1].distanceKm || a[0].localeCompare(b[0], undefined, { numeric: true }));
 
-  const pools = lanePools(openLanes, config.doorZones);
+  // Keep a known route's physical lane across manifest revisions, even if
+  // distance or the driver changed. Locks and zone eligibility take priority.
+  const fixed = new Map<string, string>();
+  const free = new Map(openLanes.map(l => [l.lane, l]));
+  const keep = (code: string) => {
+    const old = prior.get(byCode.get(code)?.routeId?.trim() ?? "");
+    const lane = old && free.get(old.lane);
+    if (!lane) return;
+    const zone = config.doorZones?.[lane.door] ?? "shared";
+    if ((old.manual && old.routeCode === code) || pendingTruck(code) || zone === "shared" || zone === routeGroup(code)) {
+      fixed.set(code, lane.lane);
+      free.delete(lane.lane);
+    }
+  };
+  const known = dynamicManifestRoutes.filter(([code]) => !pendingTruck(code));
+  const trucks = dynamicManifestRoutes.filter(([code]) => pendingTruck(code));
+  for (const [code] of known) keep(code);
+  const pools = lanePools([...free.values()], config.doorZones);
+  for (const [code] of known) {
+    if (fixed.has(code)) continue;
+    const group = routeGroup(code);
+    const lane = (group ? pools[group].shift() : undefined) ?? pools.shared.shift();
+    if (lane) {
+      fixed.set(code, lane.lane);
+      free.delete(lane.lane);
+    }
+  }
+  // A retained shared lane can strand another group even with dedicated
+  // capacity still open. Move only as many routes as the shortage requires.
+  for (const [code] of known) {
+    if (fixed.has(code)) continue;
+    for (const [other, shared] of fixed) {
+      const group = routeGroup(other);
+      const priorLane = prior.get(byCode.get(other)?.routeId?.trim() ?? "");
+      if (!group || !pools[group].length || (priorLane?.manual && priorLane.routeCode === other)) continue;
+      const rule = openLanes.find(l => l.lane === shared);
+      if (!rule || (config.doorZones?.[rule.door] ?? "shared") !== "shared") continue;
+      const dedicated = pools[group].shift()!;
+      fixed.set(other, dedicated.lane);
+      fixed.set(code, shared);
+      free.delete(dedicated.lane);
+      break;
+    }
+  }
+  // Unassigned trucks use any remaining unlocked lane in normal fill order.
+  for (const [code] of trucks) keep(code);
+  const remaining = [...free.keys()];
+  for (const [code] of trucks) {
+    if (fixed.has(code)) continue;
+    const lane = remaining.shift();
+    if (lane) fixed.set(code, lane);
+  }
+  // Apply exceptions together, so swaps never reflow unrelated routes.
+  // A new SH code loses the previous code’s zone exception.
+  const edited = new Set<string>();
+  for (const {routeCode, lane} of options.edits ?? []) {
+    if (edited.has(routeCode) || !manifestByRoute.has(routeCode) ||
+        lockedLaneByRoute.has(routeCode) || !openLaneOrder.includes(lane)) {
+      throw new StagingLaneValidationError("Only active, unlocked routes can move to open lanes. Refresh staging.");
+    }
+    edited.add(routeCode);
+    fixed.set(routeCode, lane);
+  }
+  if (new Set(fixed.values()).size !== fixed.size)
+    throw new StagingLaneValidationError("Two routes would share a lane. Review both sides of the swap.");
   let overflowCount = 0;
   let dynamicAssignedCount = 0;
 
@@ -336,11 +444,10 @@ export function computeStagingPlan(options: {
     const wms = wmsByRoute.get(routeCode);
     const currentLane = wms?.stagingLocation || null;
     const group = routeGroup(routeCode);
-    const dedicated = group ? pools[group].shift() : undefined;
-    const assignedLane = (dedicated ?? pools.shared.shift())?.lane;
+    const assignedLane = fixed.get(routeCode);
     if (!assignedLane) {
       overflowCount++;
-      const pool = group === "ic" ? "IC or shared" : group === "employee" ? "employee or shared" : "shared";
+      const pool = pendingTruck(routeCode) ? "unlocked" : group === "ic" ? "IC or shared" : group === "employee" ? "employee or shared" : "shared";
       warnings.push(`${routeCode} has no open ${pool} lane. Adjust door zones, open a lane or set a route lock.`);
       assignments.push({
         routeCode,
@@ -480,7 +587,20 @@ export function computeStagingPlan(options: {
   const changedCount = assignments.filter((a) => a.status === "assign" || a.status === "move" || a.status === "clear").length;
   const unchangedCount = assignments.filter((a) => a.status === "unchanged").length;
 
+  const links = assignments.flatMap(row => {
+    const route = byCode.get(row.routeCode);
+    const routeId = route?.routeId?.trim();
+    if (!routeId || !row.targetLane) return [];
+    const old = prior.get(routeId);
+    const truckNo = route?.resourceKey?.match(/3PLShakopee_(\d+)/i)?.[1];
+    const truck = pendingTruck(row.routeCode) ? row.routeCode : truckNo ? "TRUCK-" + truckNo : null;
+    return [{ routeId, truck: old?.truck ?? truck, routeCode: row.routeCode, lane: row.targetLane,
+      manual: !row.locked && (edited.has(row.routeCode) ||
+        (!!old?.manual && old.routeCode === row.routeCode && old.lane === row.targetLane)),
+      previousLane: old?.lane ?? null, previousCode: old?.routeCode ?? null }];
+  });
   return {
+    pending, links, removed: previous.filter(r => !routeIds.has(r.routeId)),
     doorZones: config.doorZones ?? {},
     openLaneOrder,
     assignments,
@@ -488,7 +608,7 @@ export function computeStagingPlan(options: {
     warnings,
     summary: {
       activeManifestRoutes: manifestByRoute.size,
-      lockedCount: lockedLaneByRoute.size,
+      lockedCount: assignments.filter(r => r.locked).length,
       dynamicAssignedCount,
       clearedCount,
       changedCount,

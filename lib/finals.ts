@@ -1,3 +1,4 @@
+import { savedDispatch } from "./dispatch-staging";
 import { createHash } from "node:crypto";
 import { finalsReadiness } from "./finals-readiness";
 import type { Prisma } from "@prisma/client";
@@ -7,7 +8,7 @@ import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { normalizeManifestDate, type ManifestRouteSummary } from "@/lib/manifests-core";
 import { listManifestDates } from "@/lib/manifests";
 import { formatWmsDispatchDate, parseWmsRoutesPayload } from "@/lib/pick-waves-wms";
-import { computeStagingPlan, parseWmsWarehouseRoutesPayload } from "@/lib/staging-lanes-core";
+import { computeStagingPlan, pendingTruck, parseWmsWarehouseRoutesPayload } from "@/lib/staging-lanes-core";
 import { ensureStagingLaneState } from "@/lib/staging-lanes";
 import {
   buildFinalsItemsFromManifest,
@@ -165,8 +166,10 @@ async function resolveLaneMapForManifest(options: {
   const laneByRoute = new Map<string, string | null>();
   let laneSource: "wms" | "staging_rules" = "staging_rules";
 
-  // 1. Try live WMS first if relay is connected
-  if (options.owner) {
+  // Keep the same reviewed truck mapping when an SH code arrives.
+  const saved = await savedDispatch(prisma, options.dispatchDate);
+  const local = saved.revision || options.manifestRoutes.some(r => pendingTruck(r.routeCode));
+  if (options.owner && !local) {
     try {
       const status = await getRelayStatus(options.owner);
       const wmsConnections = status.connections.filter((c) => c.relayId === "wms" && c.ready);
@@ -213,8 +216,9 @@ async function resolveLaneMapForManifest(options: {
   const plan = computeStagingPlan({
     rules,
     config,
-    manifestRoutes: options.manifestRoutes,
+    previous: saved.assignments, manifestRoutes: options.manifestRoutes,
   });
+  if (local && plan.warnings.length) throw new FinalsError(plan.warnings[0], 409);
   for (const assignment of plan.assignments) {
     const code = assignment.routeCode.trim().toUpperCase();
     if (!laneByRoute.has(code) && assignment.targetLane) {

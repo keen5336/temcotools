@@ -18,8 +18,7 @@ import {
   matchManifestItemsToInventory,
   warehouseCalendarDay,
 } from "./pick-waves-manifest-core";
-import type { ManifestRouteSummary } from "./manifests-core";
-import { computeStagingPlan, stagingConfig } from "./staging-lanes-core";
+import { dispatchPlan, saveTruckPlan } from "./dispatch-staging";
 import { RelayError } from "./api-relay/model";
 
 type Tx = Prisma.TransactionClient;
@@ -170,7 +169,7 @@ export async function dispatchSyncChecks(tx: Tx, dispatch: string) {
 }
 
 async function preparation(tx: Tx, dispatch: string) {
-  const [checks, prior, expected, config, rules, recovery] = await Promise.all([
+  const [checks, prior, expected, recovery] = await Promise.all([
     dispatchSyncChecks(tx, dispatch),
     tx.propertyAudit.findFirst({
       where: { mode: { in: ["walk", "baseline"] } },
@@ -178,18 +177,14 @@ async function preparation(tx: Tx, dispatch: string) {
       select: { id: true, active: true },
     }),
     tx.propertyUnit.count(),
-    tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
-    tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }),
     tx.propertyAudit.findFirst({ where: { mode: "recovery" }, orderBy: { startedAt: "desc" }, select: { id: true } }),
   ]);
   const { wms, manifest, sync, sth, loaded, sthState, today,
     inventoryReady, manifestReady, dmpReady, dmpMessage, sthReady, sthMessage } = checks;
-  const assignments = computeStagingPlan({
-    rules,
-    config: { ...stagingConfig(config), clearInactiveRoutes: false },
-    manifestRoutes: Array.isArray(manifest?.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
-  }).assignments.filter(a => a.onManifest).map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
-  const stagingReady = !!assignments.length && assignments.every(a => !!a.targetLane);
+  const staging = manifest ? await dispatchPlan(tx, dispatch, manifest) : null;
+  const assignments = (staging?.plan.assignments ?? []).filter(a => a.onManifest)
+    .map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
+  const stagingReady = !!assignments.length && !staging?.plan.warnings.length && assignments.every(a => !!a.targetLane);
   // Return requests span all dispatch dates. A later refresh can replace only
   // the MARS portion of a valid morning run, never satisfy the STH gate.
   const newer = sthReady && sth?.finishedAt ? await tx.sthSync.findFirst({
@@ -222,6 +217,10 @@ async function preparation(tx: Tx, dispatch: string) {
     previousAudit: prior?.id ?? null,
     recoveryId: recovery?.id ?? null,
     assignments,
+    pendingTrucks: staging?.plan.pending ?? 0,
+    truckReview: staging?.plan.pending ? staging.reviewId : null,
+    stagingWarning: staging?.plan.warnings[0] ?? null,
+    laneMoves: staging?.plan.links.filter(l => l.previousLane && l.previousLane !== l.lane).length ?? 0,
     expected,
     dispatch,
     day: today,
@@ -257,6 +256,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       if (!check.ready || check.digest !== digest)
         throw new RelayError("Refresh preparation. Sources changed or an audit is already open.", 409);
       const { sources } = check;
+      if (sources.truckReview) await saveTruckPlan(tx, dispatch, sources.truckReview, actor);
       const manifest = await tx.routeManifestSnapshot.findUniqueOrThrow({
         where: { id: sources.manifestId! },
         select: {

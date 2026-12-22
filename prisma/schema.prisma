@@ -1177,3 +1177,15 @@ model DailyClosure {
 
   @@index([day, id])
 }
+
+/// Append-only local staging reviews. The route ID survives driver assignment.
+model DispatchStaging {
+  dispatchDate String
+  revision     Int
+  manifestId   String
+  assignments  Json
+  savedBy      String
+  savedAt      DateTime @default(now())
+
+  @@id([dispatchDate, revision])
+}

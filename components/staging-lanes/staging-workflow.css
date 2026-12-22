@@ -42,3 +42,9 @@
 .temco-flow .tf-card [data-zone=employee] {background:var(--tint);color:var(--accent-ink);border-color:var(--brand)}
 .temco-flow .tf-card [data-zone=ic] {background:var(--warn-bg);color:var(--warn-ink);border-color:var(--caution)}
 .temco-flow .tf-card [data-zone=shared] {background:var(--surface);color:var(--sub);border-color:var(--control)}
+
+.temco-flow .sl-slot[draggable=true] {cursor:grab;user-select:none}
+.temco-flow .sl-slot[data-active=true] {outline:2px solid var(--brand);outline-offset:1px}
+.temco-flow .sl-slot[data-drop=true] {outline:3px dashed var(--brand);outline-offset:1px}
+.temco-flow .sl-guidance {font-weight:650;font-size:14px;min-height:1.5em}
+.temco-flow [data-trucks=true] .sl-slot {min-height:58px;align-content:center}

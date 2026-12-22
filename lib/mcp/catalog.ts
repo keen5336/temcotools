@@ -4,7 +4,7 @@ import { z } from "zod";
 import { relaySaveInput } from "@/lib/api-relay/model";
 import { saveSchema, templateSchema } from "@/lib/driver-paperwork/templates";
 import { manifestPayloadSchema } from "@/lib/manifests-core";
-import { stagingConfigUpdateSchema } from "@/lib/staging-lanes-core";
+import { stagingEditsSchema, stagingConfigUpdateSchema } from "@/lib/staging-lanes-core";
 import {
   finalsAmendSchema,
   finalsCreateSchema,
@@ -89,8 +89,9 @@ export const ACTIONS: readonly AppAction[] = [
   route("staging_lanes.get", "Read Staging Lanes configuration, blocked lanes, route-to-lane locks, and optional manifest preview (query.date=YYYY-MM-DD).", "read", "GET", "/api/staging-lanes"),
   route("staging_lanes.save", "Save Staging Lanes fill strategy, door order, employee/IC door zones, inactive clearing setting, blocked lanes, and route locks.", "write", "PUT", "/api/staging-lanes", stagingConfigUpdateSchema),
   route("staging_lanes.sync_locks", "Pull live WMS Warehouse Routes and lock routes >= minRouteNumber (default 21) to their current WMS staging lanes.", "write", "POST", "/api/staging-lanes/sync-locks", z.object({ connectionId: id.optional(), minRouteNumber: z.number().int().min(0).max(999).optional() }).strict()),
-  route("staging_lanes.plan", "Compute the live Staging Lanes assignment plan (moves and clears) against WMS Warehouse Routes and the latest manifest for dispatchDate.", "read", "POST", "/api/staging-lanes/plan", z.object({ dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
-  route("staging_lanes.apply", "Apply a reviewed plan to WMS. Supply reviewId from staging_lanes.plan after approval.", "write", "POST", "/api/staging-lanes/apply", z.object({ reviewId: z.string().length(64), dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
+  route("staging_lanes.plan", "Review dispatch lanes and optional one-day moves. Pending trucks use a local plan until SH assignment.", "read", "POST", "/api/staging-lanes/plan", z.object({ edits: stagingEditsSchema.optional(), dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
+  route("staging_lanes.save_trucks", "Save reviewed pending truck lanes in TemcoTools only. Supply the same edits and reviewId.", "write", "PUT", "/api/staging-lanes/plan", z.object({ edits: stagingEditsSchema.optional(), reviewId: z.string().length(64), dispatchDate: z.string().min(8).max(20) }).strict()),
+  route("staging_lanes.apply", "Apply a reviewed plan to WMS. Supply reviewId from staging_lanes.plan after approval.", "write", "POST", "/api/staging-lanes/apply", z.object({ edits: stagingEditsSchema.optional(), reviewId: z.string().length(64), dispatchDate: z.string().min(8).max(20), connectionId: id.optional() }).strict()),
   route("crew.board", "Read the crew schedule for optional start and end dates (YYYY-MM-DD).", "read", "GET", "/api/crew-schedule"),
   route("crew.entry", "Set a schedule entry or clear its code.", "write", "PUT", "/api/crew-schedule/entry", upsertEntrySchema),
   route("crew.rows.create", "Add an employee or divider.", "write", "POST", "/api/crew-schedule/rows", createRowSchema),

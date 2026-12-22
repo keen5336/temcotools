@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { StagingLaneValidationError } from "@/lib/staging-lanes-core";
 import { getSession } from "@/lib/auth";
 import { ManifestValidationError } from "@/lib/manifests-core";
 import { PickWaveValidationError } from "@/lib/pick-wave-validation";
@@ -47,6 +48,7 @@ export async function POST(req: NextRequest) {
     }
     const result = await createPickWaveFromManifest({
       name: input.name,
+      stagingReview: typeof input.stagingReview === "string" ? input.stagingReview : undefined,
       dispatchDate: input.dispatchDate,
       userId: session.userId,
       owner: session.apiRelaySessionId
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ ok: true, ...result }, { status: 201 });
   } catch (error) {
-    if (error instanceof ManifestValidationError || error instanceof PickWaveValidationError || error instanceof SyntaxError) {
+    if (error instanceof ManifestValidationError || error instanceof PickWaveValidationError || error instanceof StagingLaneValidationError || error instanceof SyntaxError) {
       return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
     }
     return NextResponse.json(

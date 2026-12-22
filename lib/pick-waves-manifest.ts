@@ -1,3 +1,4 @@
+import { dispatchPlan } from "./dispatch-staging";
 import { prisma } from "@/lib/db/warehouse";
 import type { RelayOwner } from "@/lib/api-relay/control";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
@@ -16,6 +17,7 @@ export type PickWaveManifestReadiness = {
   dispatchDate: string;
   todayWarehouseDate: string;
   canCreate: boolean;
+  staging: { pending: number; reviewId: string; lanes: { route: string; lane: string; previous: string | null }[] } | null;
   warnings: string[];
   manifest: {
     id: string;
@@ -82,6 +84,11 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
   const inventoryFresh = latestSync ? isSameWarehouseDay(latestSync.createdAt, now) : false;
 
   const warnings: string[] = [];
+  const local = latestManifest && await dispatchPlan(prisma, dispatchDate, latestManifest);
+  const staging = local && (local.plan.pending || local.saved.revision) ? {
+    pending: local.plan.pending, reviewId: local.reviewId,
+    lanes: local.plan.links.map(l => ({ route: l.routeCode, lane: l.lane, previous: l.previousLane })),
+  } : null;
   if (!latestManifest) {
     warnings.push(
       `No Route Manifest has been loaded for ${dispatchDate}. Load it from Route Planner via Connect Temco → Load Manifest first.`,
@@ -108,10 +115,11 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
     );
   }
 
+  if (staging && local) warnings.push(...local.plan.warnings);
   return {
-    dispatchDate,
+    dispatchDate, staging,
     todayWarehouseDate,
-    canCreate: Boolean(manifestFresh && inventoryFresh && !existingWaveRow),
+    canCreate: Boolean(manifestFresh && inventoryFresh && !existingWaveRow && !warnings.length),
     warnings,
     manifest: latestManifest
       ? {
@@ -182,6 +190,7 @@ export async function createPickWaveFromManifest(options: {
   connectionId?: string;
   manifestSnapshotId?: string;
   inventorySyncId?: string;
+  stagingReview?: string;
 }) {
   const name = options.name.trim();
   if (!name) throw new PickWaveValidationError("A pick-wave name is required.");
@@ -196,6 +205,10 @@ export async function createPickWaveFromManifest(options: {
   if ((options.manifestSnapshotId && options.manifestSnapshotId !== readiness.manifest.id) ||
       (options.inventorySyncId && options.inventorySyncId !== readiness.inventory.id)) {
     throw new PickWaveValidationError("The manifest or inventory changed. Check the latest sources before creating this wave.");
+  }
+
+  if (options.stagingReview !== undefined && options.stagingReview !== (readiness.staging?.reviewId ?? "")) {
+    throw new PickWaveValidationError("Staging changed. Check the lanes again before creating this wave.");
   }
 
   const manifestItems = await prisma.routeManifestItem.findMany({
@@ -220,14 +233,20 @@ export async function createPickWaveFromManifest(options: {
   }
 
   const configuredLocations = await listPickWaveLocations();
-  const loadLocationByRoute = await tryFetchWmsLoadLocations(options.owner, readiness.dispatchDate, options.connectionId);
+  const loadLocationByRoute = readiness.staging
+    ? new Map(readiness.staging.lanes.map(row => [row.route.toLowerCase(), row.lane]))
+    : await tryFetchWmsLoadLocations(options.owner, readiness.dispatchDate, options.connectionId);
   const { routeMappings, unmappedLocations } = buildWmsRouteMappings(
     matched.items,
     loadLocationByRoute,
     configuredLocations,
   );
 
+  if (readiness.staging && routeMappings.some(m => !m.stagingLocation)) {
+    throw new PickWaveValidationError("A planned lane is unavailable. Review Staging Lanes before creating this wave.");
+  }
   const pickWave = await createPickWaveFromItems({
+    truckReview: readiness.staging?.pending ? readiness.staging.reviewId : undefined,
     name,
     sourceFilename: `Manifest ${readiness.dispatchDate} Rev #${readiness.manifest.revision}`,
     items: matched.items,

@@ -8,12 +8,10 @@ import { useApiRelays } from "@/components/api-relay/ApiRelayProvider";
 import type {
   StagingLaneConfigState,
   StagingLaneRuleState,
-  StagingPlanResult,
 } from "@/lib/staging-lanes";
-import { computeStagingPlan, lanePools, routeGroup, sortOpenLanes, type DoorZones } from "@/lib/staging-lanes-core";
+import { computeStagingPlan, lanePools, routeGroup, sortOpenLanes, type DoorZones, type DispatchLane } from "@/lib/staging-lanes-core";
 import type { ManifestRouteSummary } from "@/lib/manifests-core";
 
-type PreviewManifestRoute = Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance">;
 
 type WorkspaceData = {
   config: StagingLaneConfigState;
@@ -33,7 +31,8 @@ type WorkspaceData = {
     createdBy: string | null;
     routeCount: number;
   } | null;
-  previewPlan: StagingPlanResult | null;
+  routes: ManifestRouteSummary[] | null;
+  previous: DispatchLane[];
 };
 
 export default function StagingLanesClient({ initialWorkspace }: { initialWorkspace: WorkspaceData }) {
@@ -46,17 +45,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
   const [routeDraft, setRouteDraft] = useState("");
   const [selectedDate, setSelectedDate] = useState(initialWorkspace.selectedDate);
   const [activeManifest, setActiveManifest] = useState(initialWorkspace.manifest);
-  const [manifestRoutes, setManifestRoutes] = useState<PreviewManifestRoute[] | null>(() =>
-    initialWorkspace.previewPlan
-      ? initialWorkspace.previewPlan.assignments
-          .filter((a) => a.onManifest)
-          .map((a) => ({
-            routeCode: a.routeCode,
-            driverName: a.driverName,
-            totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
-          }))
-      : null,
-  );
+  const [manifestRoutes, setManifestRoutes] = useState(initialWorkspace.routes);
+  const [previous, setPrevious] = useState(initialWorkspace.previous);
   const [loadingDate, setLoadingDate] = useState(false);
   const [minLockRouteNum, setMinLockRouteNum] = useState(21);
   const [busy, setBusy] = useState(false);
@@ -221,21 +211,13 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
         ok?: boolean;
         error?: string;
         manifest?: WorkspaceData["manifest"];
-        previewPlan?: StagingPlanResult | null;
+        routes: WorkspaceData["routes"];
+        previous: DispatchLane[];
       };
       if (!res.ok || !json.ok) throw new Error(json.error || "Unable to load the manifest.");
       setActiveManifest(json.manifest ?? null);
-      setManifestRoutes(
-        json.previewPlan
-          ? json.previewPlan.assignments
-              .filter((a) => a.onManifest)
-              .map((a) => ({
-                routeCode: a.routeCode,
-                driverName: a.driverName,
-                totalDistance: a.distanceKm !== null ? String(a.distanceKm) : null,
-              }))
-          : null,
-      );
+      setManifestRoutes(json.routes ?? null);
+      setPrevious(json.previous ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load the manifest.");
     } finally {
@@ -248,9 +230,9 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     return computeStagingPlan({
       rules: lanes,
       config,
-      manifestRoutes,
+      manifestRoutes, previous,
     });
-  }, [config, lanes, manifestRoutes]);
+  }, [config, lanes, manifestRoutes, previous]);
 
   function editConfig(change: Partial<StagingLaneConfigState>) {
     setConfig(current => ({ ...current, ...change }));
@@ -324,7 +306,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             return free.length > 0 && <button className="sl-door-button" aria-label={label + " unlocked lanes at door " + door}
               onClick={() => toggleDoorBlocked(door, block)}>{label}</button>;
           }}/>
-          <p className="tf-muted">Select a lane to lock or block it. A is closest to the door. The longest route gets #1 in its zone. Shared lanes fill last.</p>
+          <p className="tf-muted">Select a lane to lock or block it. A is closest to the door. The longest route gets #1 in its zone. Shared lanes fill last for assigned routes. Trucks awaiting SH use any remaining lane.</p>
           {selected && <div className="tf-row tf-divider">
             <strong>{selected.lane}</strong>
             <input aria-label="Route to lock" maxLength={32} placeholder="SH25" value={routeDraft}
@@ -393,7 +375,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
               <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>Rule</th><th>Proposed lane</th></tr></thead>
               <tbody>{localPreviewPlan.assignments.map(row => <tr key={row.routeCode}>
                 <td>{row.routeCode}</td><td>{row.driverName || "—"}</td><td>{row.distanceKm === null ? "—" : row.distanceKm.toFixed(1) + " km"}</td>
-                <td>{row.locked ? "Locked" : routeGroup(row.routeCode) === "ic" ? "IC" : routeGroup(row.routeCode) === "employee" ? "Employee" : "Shared only"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
+                <td>{row.locked ? "Locked" : routeGroup(row.routeCode) === "ic" ? "IC" : routeGroup(row.routeCode) === "employee" ? "Employee" : row.routeCode.startsWith("TRUCK-") ? "Any open lane" : "Shared only"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
               </tr>)}</tbody>
             </table>
           </div>

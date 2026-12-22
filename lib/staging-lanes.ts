@@ -1,3 +1,4 @@
+import { dispatchPlan, recordDispatch, savedDispatch } from "./dispatch-staging";
 import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import { requireReviewedPlan, reviewId, unverifiedRoutes } from "@/lib/staging-review";
 import { prisma } from "@/lib/db/warehouse";
@@ -9,6 +10,7 @@ import { normalizeManifestDate } from "@/lib/manifests-core";
 import { listPickWaveLocations } from "@/lib/pick-wave-locations";
 import {
   computeStagingPlan,
+  pendingTruck, type StagingEdit,
   defaultLaneBlocked,
   extractRouteNumber,
   normalizeRouteCode,
@@ -258,9 +260,10 @@ export async function getStagingLanesWorkspace(rawDate?: string) {
   const [state, manifestDates] = await Promise.all([ensureStagingLaneState(), listManifestDates()]);
   const selectedDate = rawDate ? normalizeManifestDate(rawDate) : manifestDates[0]?.manifestDate ?? "";
   const manifest = selectedDate ? await getManifestRoutesForDate(selectedDate) : null;
+  const previous = manifest ? (await savedDispatch(prisma, selectedDate)).assignments : [];
   const previewPlan = manifest
     ? computeStagingPlan({
-        rules: state.lanes,
+        previous, rules: state.lanes,
         config: state.config,
         manifestRoutes: manifest.routes,
       })
@@ -286,13 +289,14 @@ export async function getStagingLanesWorkspace(rawDate?: string) {
           routeCount: manifest.routes.length,
         }
       : null,
-    previewPlan,
+    previewPlan, previous, routes: manifest?.routes ?? null,
   };
 }
 
 export async function buildLiveStagingPlan(options: {
   owner: RelayOwner;
   dispatchDate: string;
+  edits?: StagingEdit[];
   connectionId?: string;
 }) {
   const manifestDate = normalizeManifestDate(options.dispatchDate);
@@ -303,18 +307,19 @@ export async function buildLiveStagingPlan(options: {
   if (!manifest.routes.some(route => route.routeCode.trim())) {
     throw new StagingLaneValidationError("This manifest has no active routes. Check the selection in Route Planner.");
   }
-  const conn = await resolveWmsConnection(options.owner, options.connectionId);
-  const [state, wmsRoutes] = await Promise.all([
-    ensureStagingLaneState(),
-    readWarehouseRoutes(options.owner, conn.id),
-  ]);
-  if (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
-      new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length) {
+  const state = await ensureStagingLaneState();
+  const local = await dispatchPlan(prisma, manifestDate, { id: manifest.id, routesJson: manifest.routes }, options.edits);
+  const provisional = manifest.routes.some(r => pendingTruck(r.routeCode));
+  if (!provisional && !options.owner.sessionId) throw new RelayError("Sign in again before using the WMS relay.", 401);
+  const conn = provisional ? null : await resolveWmsConnection(options.owner, options.connectionId);
+  const wmsRoutes = conn ? await readWarehouseRoutes(options.owner, conn.id) : [];
+  if (conn && (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
+      new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length)) {
     throw new StagingLaneValidationError("WMS returned empty or duplicate routes. Check Warehouse Routes and refresh.");
   }
 
-  const plan = computeStagingPlan({
-    rules: state.lanes,
+  const plan = !conn ? local.plan : computeStagingPlan({
+    previous: local.saved.assignments, edits: options.edits, rules: state.lanes,
     config: state.config,
     manifestRoutes: manifest.routes,
     wmsRoutes,
@@ -332,8 +337,12 @@ export async function buildLiveStagingPlan(options: {
     },
     wmsRouteCount: wmsRoutes.length,
     lanes: state.lanes,
-    connectionId: conn.id,
-    reviewId: reviewId(conn.id, manifest.id, state.lanes, plan),
+    connectionId: conn?.id ?? "",
+    edits: options.edits ?? [],
+    savedRevision: local.saved.revision,
+    needsSave: !provisional && (!!options.edits?.length || (!!local.saved.revision && !local.current)),
+    localSaved: provisional && local.current,
+    reviewId: conn ? reviewId(conn.id + ":" + local.saved.revision, manifest.id, state.lanes, plan) : local.reviewId,
     plan,
   };
 }
@@ -341,6 +350,7 @@ export async function buildLiveStagingPlan(options: {
 export async function applyStagingPlanToWms(options: {
   owner: RelayOwner;
   dispatchDate: string;
+  edits?: StagingEdit[];
   connectionId?: string;
   reviewId: string;
   signal?: AbortSignal;
@@ -349,6 +359,7 @@ export async function applyStagingPlanToWms(options: {
   options.signal?.throwIfAborted();
   options.onProgress?.("Rechecking the manifest, locks and WMS lanes…");
   const built = await buildLiveStagingPlan(options);
+  if (built.plan.pending) throw new StagingLaneValidationError("Save truck lanes in TemcoTools. WMS needs assigned SH routes.");
   requireReviewedPlan(options.reviewId, built.reviewId, built.plan);
   // The remote read can take long enough to cross midnight or receive a new revision.
   const latest = await getManifestRoutesForDate(built.dispatchDate);
@@ -437,6 +448,19 @@ export async function applyStagingPlanToWms(options: {
     if (mismatches.length) verificationError = "WMS still differs from the plan for " + mismatches.join(", ") + ".";
   } catch (error) {
     verificationError = "Could not verify the saved lanes. " + (error instanceof Error ? error.message : "Check the WMS connection.");
+  }
+  if (!verificationError && built.needsSave) {
+    try {
+      await prisma.$transaction(async tx => {
+        const active = await tx.routeManifestSnapshot.findFirst({
+          where: { manifestDate: built.dispatchDate }, orderBy: { revision: "desc" }, select: { id: true },
+        });
+        if (active?.id !== built.manifest.id) throw new StagingLaneValidationError("Manifest changed.");
+        await recordDispatch(tx, built.dispatchDate, active.id, built.plan, built.savedRevision, options.owner.userId);
+      }, { isolationLevel: "Serializable" });
+    } catch {
+      verificationError = "WMS lanes were verified, but TemcoTools could not save the mapping. Refresh staging and compare before continuing.";
+    }
   }
   return {
     dispatchDate: built.dispatchDate,

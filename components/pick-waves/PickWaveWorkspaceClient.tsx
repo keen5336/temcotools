@@ -18,6 +18,7 @@ interface PickWaveItem {
 interface RouteMapping { routeNumber: string; stagingLocation: string | null }
 interface RecentScan { id: string; scannedValue: string; matched: boolean; alreadyScanned: boolean; createdAt: string }
 interface PickWaveDetail {
+  dispatchDate?: string | null;
   id: string; name: string; sourceFilename: string; createdAt: string; updatedAt: string; archivedAt: string | null; createdBy: string | null;
   items: PickWaveItem[]; routeMappings: RouteMapping[]; scans: RecentScan[]; scanCount: number;
 }
@@ -229,6 +230,11 @@ export default function PickWaveWorkspaceClient({ initialWave, locations, target
       </div>
 
       {message ? <div className={`alert ${message.tone === "success" ? "alert-success" : message.tone === "warning" ? "alert-warning" : message.tone === "info" ? "alert-info" : "alert-error"}`}><span>{message.text}</span></div> : null}
+
+      {wave.dispatchDate && routeMappings.some(row => /^TRUCK-\d+$/i.test(row.routeNumber)) &&
+        <div className="alert alert-info"><span>This wave keeps its original truck assignments. After drivers are assigned, reload the manifest and{" "}
+          <Link className="link" href={"/tools/staging-lanes?date=" + wave.dispatchDate}>check the truck to SH mapping and lane moves</Link>.
+        </span></div>}
 
       <div className="grid grid-cols-1 xl:grid-cols-[1.2fr_0.8fr] gap-6 items-start">
         <div className="space-y-6">
