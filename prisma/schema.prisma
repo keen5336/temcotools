@@ -719,7 +719,8 @@ model WmsInventorySync {
 model StagingLaneConfig {
   id                  String   @id @default("default")
   fillStrategy        String   @default("letter_first")
-  doorDirection       String   @default("asc")
+  doorDirection       String   @default("desc")
+  doorZones           Json     @default("{}")
   clearInactiveRoutes Boolean  @default(true)
   updatedByUserId     String?
   updatedAt           DateTime @updatedAt

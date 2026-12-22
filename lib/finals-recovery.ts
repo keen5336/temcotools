@@ -1,3 +1,4 @@
+import { lanePools, routeGroup, sortOpenLanes, stagingConfig } from "./staging-lanes-core";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/warehouse";
@@ -48,14 +49,18 @@ async function recoveryContext(db: Prisma.TransactionClient, reportId: string) {
     if (item.lane !== UNASSIGNED_LANE && !lanes.includes(item.lane)) lanes.push(item.lane);
     if (lanes.length) routes.set(route, lanes);
   }
-  const rules = missing.some(m => !routes.has(key(m.line.routeCode)))
-    ? await db.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }] }) : [];
+  const [rules, saved] = missing.some(m => !routes.has(key(m.line.routeCode)))
+    ? await Promise.all([db.stagingLaneRule.findMany(), db.stagingLaneConfig.findUnique({ where: { id: "default" } })])
+    : [[], null] as const;
+  const config = stagingConfig(saved);
+  const pools = lanePools(sortOpenLanes(rules, config), config.doorZones);
   const gaps = new Map(missing.map(({ line, remaining }) => {
     const route = key(line.routeCode);
     const lanes = routes.get(route) ?? [];
     if (!lanes.length) {
       const locked = rules.find(r => r.lockedRoute && key(r.lockedRoute) === route);
-      const choices = locked ? [locked] : rules.filter(r => !r.blocked && !r.lockedRoute);
+      const group = routeGroup(route);
+      const choices = locked ? [locked] : group ? [...pools[group], ...pools.shared] : pools.shared;
       lanes.push(...choices.filter(r => !occupied.has(r.lane)).map(r => r.lane));
       if (!lanes.length) lanes.push(UNASSIGNED_LANE);
     }

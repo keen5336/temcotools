@@ -265,6 +265,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(blocked.ready,false);
     await assert.rejects(beginAudit(dispatch, review.digest, actor));
     await prisma.stagingLaneRule.update({where:{lane:"STG-9-A"},data:{blocked:false}});
+    // Finals also loads the other configured doors. Keep the pick in the
+    // employee zone throughout both counts, even when higher doors appear.
+    await prisma.stagingLaneConfig.update({ where: { id: "default" }, data: { doorZones: { 9: "ic" } } });
+    assert.equal((await previewAudit(dispatch)).stagingReady, false);
+    await prisma.stagingLaneConfig.update({
+      where: { id: "default" },
+      data: { doorZones: { 9: "employee", 10: "ic", 11: "ic", 12: "ic" } },
+    });
     const putAway = await getLpnPutAwayFromInventory();
     assert.equal(putAway.dispatchDate, dispatch);
     assert.equal(putAway.manifest?.revision, manifest.revision);

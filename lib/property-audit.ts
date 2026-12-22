@@ -19,7 +19,7 @@ import {
   warehouseCalendarDay,
 } from "./pick-waves-manifest-core";
 import type { ManifestRouteSummary } from "./manifests-core";
-import { computeStagingPlan } from "./staging-lanes-core";
+import { computeStagingPlan, stagingConfig } from "./staging-lanes-core";
 import { RelayError } from "./api-relay/model";
 
 type Tx = Prisma.TransactionClient;
@@ -186,11 +186,7 @@ async function preparation(tx: Tx, dispatch: string) {
     inventoryReady, manifestReady, dmpReady, dmpMessage, sthReady, sthMessage } = checks;
   const assignments = computeStagingPlan({
     rules,
-    config: {
-      fillStrategy: config?.fillStrategy === "door_first" ? "door_first" : "letter_first",
-      doorDirection: config?.doorDirection === "desc" ? "desc" : "asc",
-      clearInactiveRoutes: false,
-    },
+    config: { ...stagingConfig(config), clearInactiveRoutes: false },
     manifestRoutes: Array.isArray(manifest?.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
   }).assignments.filter(a => a.onManifest).map(a => ({ routeCode: a.routeCode, targetLane: a.targetLane }));
   const stagingReady = !!assignments.length && assignments.every(a => !!a.targetLane);

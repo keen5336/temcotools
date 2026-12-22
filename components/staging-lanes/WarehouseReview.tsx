@@ -30,13 +30,13 @@ export default function WarehouseReview({ lanes, plan, applied }: { lanes: Stagi
     <>
       <section className="tf-card">
         <div className="tf-row sl-between">
-          <div><h2>Shakopee warehouse</h2><p className="tf-muted">804 Valley Park Drive · A is closest to the door</p></div>
+          <div><h2>Shakopee warehouse</h2><p className="tf-muted">A is closest to the door. Emp = SH01–20 · IC = SH21+ · Locks take priority.</p></div>
           <div className="tf-row sl-switch">
             <button aria-pressed={before} onClick={() => setBefore(true)}>{applied ? "Before" : "Current WMS"}</button>
             <button aria-pressed={!before} onClick={() => setBefore(false)}>{applied ? "Verified WMS" : "Proposed"}</button>
           </div>
         </div>
-        <WarehouseFloor lanes={lanes} renderLane={lane => {
+        <WarehouseFloor lanes={lanes} zones={plan.doorZones} renderLane={lane => {
           const prev = current.get(lane.lane);
           const next = target.get(lane.lane);
           const occupants = before ? prev : next;

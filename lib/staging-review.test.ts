@@ -102,3 +102,14 @@ test("verification requires WMS to return the expected route, UID, new lane and 
   assert.deepEqual(unverifiedRoutes(plan, after.slice(0,1)), ["SH02"]);
   assert.deepEqual(unverifiedRoutes(plan, [{ ...after[0], uid: "3" }, after[1]]), ["SH01"]);
 });
+
+test("changing zones invalidates approval and a shortage in one zone blocks WMS edits", () => {
+  const plan = computeStagingPlan(inputs);
+  const approved = reviewId("tab", "manifest", rules, plan);
+  const revised = computeStagingPlan({ ...inputs, config: { ...inputs.config, doorZones: { 9: "employee", 10: "ic" } } });
+  assert.deepEqual(revised.wmsOperations, plan.wmsOperations);
+  assert.throws(() => requireReviewedPlan(approved, reviewId("tab", "manifest", rules, revised), revised), /changed/);
+  const overflow = computeStagingPlan({ ...inputs, config: { ...inputs.config, doorZones: { 9: "ic", 10: "ic" } } });
+  assert.equal(overflow.assignments[0].status, "overflow");
+  assert.throws(() => requireReviewedPlan("same", "same", overflow), /warnings/);
+});

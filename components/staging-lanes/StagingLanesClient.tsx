@@ -10,7 +10,7 @@ import type {
   StagingLaneRuleState,
   StagingPlanResult,
 } from "@/lib/staging-lanes";
-import { computeStagingPlan, sortOpenLanes } from "@/lib/staging-lanes-core";
+import { computeStagingPlan, lanePools, routeGroup, sortOpenLanes, type DoorZones } from "@/lib/staging-lanes-core";
 import type { ManifestRouteSummary } from "@/lib/manifests-core";
 
 type PreviewManifestRoute = Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance">;
@@ -69,11 +69,13 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
   );
   const wmsConnected = Boolean(wmsConnection);
 
-  const openOrderMap = useMemo(() => {
-    const ordered = sortOpenLanes(lanes, config);
-    const map = new Map<string, number>();
-    ordered.forEach((l, idx) => map.set(l.lane, idx + 1));
-    return map;
+  const { pools, openOrderMap } = useMemo(() => {
+    const pools = lanePools(sortOpenLanes(lanes, config), config.doorZones);
+    const openOrderMap = new Map<string, number>();
+    for (const pool of Object.values(pools)) {
+      pool.forEach((l, idx) => openOrderMap.set(l.lane, idx + 1));
+    }
+    return { pools, openOrderMap };
   }, [lanes, config]);
 
   const activeLaneObj = useMemo(
@@ -159,7 +161,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
       setLanes(json.lanes);
       setSelectedLane(null);
       setDirty(false);
-      setMessage("Saved staging lane rules and locks.");
+      setMessage("Saved door zones, lane rules and locks.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save configuration.");
     } finally {
@@ -256,6 +258,16 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
     setDirty(true);
   }
 
+  function setLayout(layout: "split" | "short" | "shared") {
+    const doorZones: DoorZones = {};
+    for (const { door } of lanes) {
+      if (layout === "shared" || door < 4 || door > 14) continue;
+      const ic = layout === "split" ? door <= 8 : door === 9 || door === 10;
+      doorZones[door] = ic ? "ic" : "employee";
+    }
+    editConfig({ doorZones });
+  }
+
   function openStaging() {
     if (!dirty || window.confirm("Discard unsaved lane rules and open staging?")) {
       router.push("/tools/staging-lanes?date=" + encodeURIComponent(selectedDate));
@@ -284,8 +296,21 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
               <span data-kind="blocked">× {counts.blocked} blocked</span>
             </div>
           </div>
-          <p className="tf-muted">Select a lane to reserve it for a route or block it. A is closest to the door. The longest route gets the first open lane (#1). Door controls leave locks in place.</p>
-          <WarehouseFloor lanes={lanes} renderLane={lane => {
+          <div className="tf-row sl-layout">
+            <strong>Door zones</strong>
+            <button onClick={() => setLayout("split")}>ICs at 4–8</button>
+            <button onClick={() => setLayout("short")}>Short day · ICs at 9–10</button>
+            <button onClick={() => setLayout("shared")}>Share all doors</button>
+          </div>
+          <p className="tf-muted">Choose a layout or set each door below. Employees use SH01–SH20 and ICs use SH21+. Locks always win. Blocked lanes stay blocked. Saved zones apply until you change them.</p>
+          <div className="tf-row sl-key" aria-live="polite">
+            <span data-zone="employee">Emp · {pools.employee.length} open</span>
+            <span data-zone="ic">IC · {pools.ic.length} open</span>
+            <span data-zone="shared">Both · {pools.shared.length} open</span>
+          </div>
+          <WarehouseFloor lanes={lanes} zones={config.doorZones}
+            onZone={(door, zone) => editConfig({ doorZones: { ...config.doorZones, [door]: zone } })}
+            renderLane={lane => {
             const kind = lane.lockedRoute ? "locked" : lane.blocked ? "blocked" : "open";
             const label = lane.lockedRoute || (lane.blocked ? "×" : "#" + openOrderMap.get(lane.lane));
             return <button className="sl-slot" key={lane.lane} data-kind={kind} aria-pressed={lane.lane === selectedLane}
@@ -299,6 +324,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             return free.length > 0 && <button className="sl-door-button" aria-label={label + " unlocked lanes at door " + door}
               onClick={() => toggleDoorBlocked(door, block)}>{label}</button>;
           }}/>
+          <p className="tf-muted">Select a lane to lock or block it. A is closest to the door. The longest route gets #1 in its zone. Shared lanes fill last.</p>
           {selected && <div className="tf-row tf-divider">
             <strong>{selected.lane}</strong>
             <input aria-label="Route to lock" maxLength={32} placeholder="SH25" value={routeDraft}
@@ -324,8 +350,8 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             </label>
             <label className="tf-field">Door direction
               <select value={config.doorDirection} onChange={e => editConfig({ doorDirection: e.target.value as StagingLaneConfigState["doorDirection"] })}>
-                <option value="asc">Low to high · 9 → 12</option>
-                <option value="desc">High to low · 12 → 9</option>
+                <option value="desc">High to low · 13 → 9</option>
+                <option value="asc">Low to high · 9 → 13</option>
               </select>
             </label>
             <label className="tf-row"><input type="checkbox" checked={config.clearInactiveRoutes}
@@ -367,7 +393,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
               <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>Rule</th><th>Proposed lane</th></tr></thead>
               <tbody>{localPreviewPlan.assignments.map(row => <tr key={row.routeCode}>
                 <td>{row.routeCode}</td><td>{row.driverName || "—"}</td><td>{row.distanceKm === null ? "—" : row.distanceKm.toFixed(1) + " km"}</td>
-                <td>{row.locked ? "Locked" : "Dynamic"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
+                <td>{row.locked ? "Locked" : routeGroup(row.routeCode) === "ic" ? "IC" : routeGroup(row.routeCode) === "employee" ? "Employee" : "Shared only"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
               </tr>)}</tbody>
             </table>
           </div>

@@ -16,8 +16,7 @@ import {
   parseWmsWarehouseRoutesPayload,
   stagingConfigUpdateSchema,
   StagingLaneValidationError,
-  type DoorDirection,
-  type FillStrategy,
+  stagingConfig,
   type StagingLaneConfigState,
   type StagingLaneRuleState,
   type StagingPlanResult,
@@ -43,7 +42,7 @@ export async function ensureStagingLaneState(): Promise<{
       data: {
         id: "default",
         fillStrategy: "letter_first",
-        doorDirection: "asc",
+        doorDirection: "desc",
         clearInactiveRoutes: true,
       },
     }));
@@ -72,11 +71,7 @@ export async function ensureStagingLaneState(): Promise<{
       : existingRules;
 
   return {
-    config: {
-      fillStrategy: (configRow.fillStrategy === "door_first" ? "door_first" : "letter_first") as FillStrategy,
-      doorDirection: (configRow.doorDirection === "desc" ? "desc" : "asc") as DoorDirection,
-      clearInactiveRoutes: Boolean(configRow.clearInactiveRoutes),
-    },
+    config: stagingConfig(configRow),
     lanes: allRules.map((r) => ({
       lane: r.lane,
       door: r.door,
@@ -117,11 +112,13 @@ export async function saveStagingLaneState(input: unknown, userId?: string) {
       create: {
         id: "default",
         fillStrategy: config.fillStrategy,
+        doorZones: config.doorZones,
         doorDirection: config.doorDirection,
         clearInactiveRoutes: config.clearInactiveRoutes,
         updatedByUserId: userId ?? null,
       },
       update: {
+        doorZones: config.doorZones,
         fillStrategy: config.fillStrategy,
         doorDirection: config.doorDirection,
         clearInactiveRoutes: config.clearInactiveRoutes,

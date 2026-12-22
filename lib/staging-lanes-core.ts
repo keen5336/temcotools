@@ -11,7 +11,12 @@ export class StagingLaneValidationError extends Error {
 export type FillStrategy = "letter_first" | "door_first";
 export type DoorDirection = "asc" | "desc";
 
+const zonesSchema = z.record(z.string().regex(/^([1-9]|1[0-6])$/), z.enum(["employee", "ic", "shared"]));
+export type DoorZones = z.infer<typeof zonesSchema>;
+export type DoorZone = DoorZones[string];
+
 export type StagingLaneConfigState = {
+  doorZones?: DoorZones;
   fillStrategy: FillStrategy;
   doorDirection: DoorDirection;
   clearInactiveRoutes: boolean;
@@ -74,6 +79,7 @@ export type WmsRouteEditOp = {
 };
 
 export type StagingPlanResult = {
+  doorZones: DoorZones;
   openLaneOrder: string[];
   assignments: StagingAssignmentRow[];
   wmsOperations: WmsRouteEditOp[];
@@ -93,6 +99,7 @@ export const stagingConfigUpdateSchema = z.object({
   config: z.object({
     fillStrategy: z.enum(["letter_first", "door_first"]),
     doorDirection: z.enum(["asc", "desc"]),
+    doorZones: zonesSchema.optional(),
     clearInactiveRoutes: z.boolean(),
   }).strict(),
   lanes: z.array(
@@ -103,6 +110,17 @@ export const stagingConfigUpdateSchema = z.object({
     }).strict(),
   ).max(500),
 }).strict();
+
+export function stagingConfig(row?: {
+  fillStrategy: string; doorDirection: string; clearInactiveRoutes: boolean; doorZones: unknown;
+} | null): StagingLaneConfigState {
+  return {
+    fillStrategy: row?.fillStrategy === "door_first" ? "door_first" : "letter_first",
+    doorDirection: row?.doorDirection === "asc" ? "asc" : "desc",
+    clearInactiveRoutes: row?.clearInactiveRoutes ?? true,
+    doorZones: zonesSchema.parse(row?.doorZones ?? {}),
+  };
+}
 
 export function parseLaneParts(lane: string): { door: number; letter: string } {
   const m = lane.trim().toUpperCase().match(/^(?:STG-)?(\d+)-([A-Z]+)$/);
@@ -119,6 +137,12 @@ export function normalizeRouteCode(raw: string | null | undefined): string | nul
 export function extractRouteNumber(routeCode: string): number | null {
   const m = routeCode.trim().toUpperCase().match(/^SH(\d+)$/);
   return m ? Number(m[1]) : null;
+}
+
+export function routeGroup(code: string): Exclude<DoorZone, "shared"> | null {
+  const n = extractRouteNumber(code);
+  if (n === null || n < 1) return null;
+  return n <= 20 ? "employee" : "ic";
 }
 
 export function defaultLaneBlocked(lane: string): boolean {
@@ -146,6 +170,14 @@ export function sortOpenLanes(
     // letter_first: all A's closest to doors first, then B's, C's, D's, E's
     return letterCmp || doorCmp || a.lane.localeCompare(b.lane);
   });
+}
+
+// Use dedicated doors first so a longer route cannot take the only shared
+// space available to another group. Each pool retains the configured order.
+export function lanePools(ordered: readonly StagingLaneRuleState[], zones: DoorZones = {}) {
+  const pools: Record<DoorZone, StagingLaneRuleState[]> = { employee: [], ic: [], shared: [] };
+  for (const lane of ordered) pools[zones[lane.door] ?? "shared"].push(lane);
+  return pools;
 }
 
 function readField(row: Record<string, unknown>, candidates: readonly string[]): string {
@@ -296,17 +328,20 @@ export function computeStagingPlan(options: {
     .filter(([code]) => !lockedLaneByRoute.has(code))
     .sort((a, b) => b[1].distanceKm - a[1].distanceKm || a[0].localeCompare(b[0], undefined, { numeric: true }));
 
-  let openIdx = 0;
+  const pools = lanePools(openLanes, config.doorZones);
   let overflowCount = 0;
   let dynamicAssignedCount = 0;
 
   for (const [routeCode, info] of dynamicManifestRoutes) {
     const wms = wmsByRoute.get(routeCode);
     const currentLane = wms?.stagingLocation || null;
-    const assignedLane = openIdx < openLanes.length ? openLanes[openIdx++].lane : null;
+    const group = routeGroup(routeCode);
+    const dedicated = group ? pools[group].shift() : undefined;
+    const assignedLane = (dedicated ?? pools.shared.shift())?.lane;
     if (!assignedLane) {
       overflowCount++;
-      warnings.push(`Not enough open staging lanes for active route ${routeCode} (${info.distanceKm.toFixed(1)} km).`);
+      const pool = group === "ic" ? "IC or shared" : group === "employee" ? "employee or shared" : "shared";
+      warnings.push(`${routeCode} has no open ${pool} lane. Adjust door zones, open a lane or set a route lock.`);
       assignments.push({
         routeCode,
         driverName: info.driverName,
@@ -446,6 +481,7 @@ export function computeStagingPlan(options: {
   const unchangedCount = assignments.filter((a) => a.status === "unchanged").length;
 
   return {
+    doorZones: config.doorZones ?? {},
     openLaneOrder,
     assignments,
     wmsOperations,

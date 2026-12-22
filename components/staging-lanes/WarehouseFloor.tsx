@@ -1,9 +1,13 @@
 import type { ReactNode } from "react";
-import type { StagingLaneRuleState } from "@/lib/staging-lanes-core";
+import type { DoorZone, DoorZones, StagingLaneRuleState } from "@/lib/staging-lanes-core";
 
 const doors = Array.from({ length: 16 }, (_, index) => 16 - index);
 
-export default function WarehouseFloor({ lanes, renderLane, renderDoor }: {
+const names = { employee: "Emp", ic: "IC", shared: "Both" };
+
+export default function WarehouseFloor({ lanes, renderLane, renderDoor, zones, onZone }: {
+  zones?: DoorZones;
+  onZone?: (door: number, zone: DoorZone) => void;
   lanes: StagingLaneRuleState[];
   renderLane: (lane: StagingLaneRuleState) => ReactNode;
   renderDoor?: (door: number, lanes: StagingLaneRuleState[]) => ReactNode;
@@ -13,14 +17,26 @@ export default function WarehouseFloor({ lanes, renderLane, renderDoor }: {
   return (
     <div className="sl-scroll" tabIndex={0} role="region" aria-label="Warehouse floor, doors 16 through 1">
       <div className="sl-floor">
-        {doors.map(door => (
-          <div className="sl-bay" key={door} style={{gridColumn: door > 8 ? 17-door : 18-door}}>
-            <strong>{door}</strong>
-            {door === 16 || door === 15 ? <div className="sl-trailer">{door === 16 ? "Trash" : "Haul away"}</div> : null}
-            {byDoor.get(door)?.map(renderLane)}
-            {renderDoor?.(door, byDoor.get(door) ?? [])}
-          </div>
-        ))}
+        {doors.map(door => {
+          const slots = byDoor.get(door) ?? [];
+          const zone = zones?.[door] ?? "shared";
+          return (
+            <div className="sl-bay" key={door} style={{gridColumn: door > 8 ? 17-door : 18-door}}>
+              <strong>{door}</strong>
+              {slots.length > 0 && (onZone
+                ? <select className="sl-zone" data-zone={zone} aria-label={"Zone for door " + door} value={zone}
+                    onChange={e => onZone(door, e.target.value as DoorZone)}>
+                    <option value="employee">Emp</option>
+                    <option value="ic">IC</option>
+                    <option value="shared">Both</option>
+                  </select>
+                : <span className="sl-zone" data-zone={zone}>{names[zone]}</span>)}
+              {door === 16 || door === 15 ? <div className="sl-trailer">{door === 16 ? "Trash" : "Haul away"}</div> : null}
+              {slots.map(renderLane)}
+              {renderDoor?.(door, slots)}
+            </div>
+          );
+        })}
         <div className="sl-office">Office</div>
       </div>
       {other.length > 0 && <div className="tf-row tf-divider">
