@@ -1,3 +1,4 @@
+import type { JobRole } from "./job-role";
 import type { SessionOptions } from "iron-session";
 import { SESSION_MS } from "@/lib/auth/policy";
 
@@ -6,6 +7,7 @@ export interface SessionData {
   username: string;
   displayName: string;
   role: "admin" | "manager" | "user";
+  jobRole?: JobRole;
   isActive: boolean;
   apiRelaySessionId?: string;
   sessionId?: string;

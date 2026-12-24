@@ -1,3 +1,4 @@
+import { jobRoles } from "@/lib/job-role";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import type { SessionData } from "@/lib/session";
@@ -6,7 +7,7 @@ import { hashPassword, validatePassword } from "./passwords";
 import { assertActor, legacyEnabled, lockAuthWrites } from "./sessions";
 import { authAudit, ensureAnotherAdmin } from "./identity";
 
-const selectUser = { id: true, username: true, displayName: true, role: true, isActive: true, lastLoginAt: true, createdAt: true, authVersion: true, passwordEnrolledAt: true, passwordChangedAt: true, legacyDisabledAt: true } as const;
+const selectUser = { id: true, username: true, displayName: true, role: true, jobRole: true, isActive: true, lastLoginAt: true, createdAt: true, authVersion: true, passwordEnrolledAt: true, passwordChangedAt: true, legacyDisabledAt: true } as const;
 export async function listManagedUsers(actor: SessionData, search = "") {
   return prisma.$transaction(async tx => {
     await assertActor(tx, actor, true);
@@ -18,6 +19,7 @@ export async function createManagedUser(actor: SessionData, input: unknown) {
   const parsed = z.object({
     username: z.string().trim().min(1).max(80),
     displayName: z.string().trim().min(1).max(100),
+    jobRole: z.enum(jobRoles).optional(),
     role: z.enum(["user", "manager", "admin"]).default("user"),
     password: z.string().max(2048).optional(),
   }).strict().safeParse(input);
@@ -37,6 +39,7 @@ export async function createManagedUser(actor: SessionData, input: unknown) {
         username: parsed.data.username,
         displayName: parsed.data.displayName,
         role: parsed.data.role,
+        jobRole: parsed.data.jobRole,
         ...(passwordHash
           ? {
               passwordHash,
@@ -60,12 +63,17 @@ export async function updateManagedUser(actor: SessionData, id: string, input: u
     expectedAuthVersion: z.number().int().positive(),
     username: z.string().trim().min(1).max(80).optional(),
     displayName: z.string().trim().min(1).max(100).optional(),
+    jobRole: z.enum(jobRoles).optional(),
     role: z.enum(["user", "manager", "admin"]).optional(),
     isActive: z.boolean().optional(),
     revokeSessions: z.boolean().optional(),
     password: z.string().max(2048).optional(),
   }).strict().safeParse(input);
-  if (!parsed.success) throw new AuthError("Provide current account version and valid fields.");
+  if (!parsed.success) {
+    if (input && typeof input === "object" && Object.hasOwn(input, "pin"))
+      throw new AuthError("PIN sign-in cannot be restored.");
+    throw new AuthError("Provide current account version and valid fields.");
+  }
   const rawPassword = parsed.data.password?.trim() ? parsed.data.password : undefined;
   let nextPasswordHash: string | undefined;
   if (rawPassword !== undefined) {
@@ -87,6 +95,7 @@ export async function updateManagedUser(actor: SessionData, id: string, input: u
       data: {
         ...(data.username ? { username: data.username } : {}),
         ...(data.displayName ? { displayName: data.displayName } : {}),
+        ...(data.jobRole ? { jobRole: data.jobRole } : {}),
         ...(data.role ? { role: data.role } : {}),
         ...(data.isActive === undefined ? {} : { isActive: data.isActive }),
         ...(nextPasswordHash
@@ -106,7 +115,9 @@ export async function updateManagedUser(actor: SessionData, id: string, input: u
       await tx.authSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: at } });
       await tx.accountCode.updateMany({ where: { userId: id, consumedAt: null }, data: { consumedAt: at } });
     }
-    await authAudit(tx, nextPasswordHash ? "password_reset_by_admin" : "user_updated", actor.userId, id, actor.sessionId); return user;
+    await authAudit(tx, nextPasswordHash ? "password_reset_by_admin" : "user_updated", actor.userId, id, actor.sessionId,
+      data.jobRole && data.jobRole !== target.jobRole ? `Job role changed from ${target.jobRole} to ${data.jobRole}` : undefined);
+    return user;
   });
 }
 export async function setLegacyLoginPolicy(actor: SessionData, enabled: boolean) {

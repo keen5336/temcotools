@@ -36,7 +36,7 @@ export async function resolveSession(raw: Partial<SessionData>): Promise<Session
     if (!row || row.userId !== raw.userId || row.authVersion !== raw.authVersion || row.authVersion !== row.user.authVersion || row.revokedAt || row.expiresAt <= new Date() || !row.user.isActive) return anonymous;
     if (!await currentWarehouseUser(row.user)) return anonymous;
     if (row.kind === "password" && row.lastUsedAt.getTime() < Date.now() - 300_000) await prisma.authSession.updateMany({ where: { id: row.id, revokedAt: null }, data: { lastUsedAt: new Date() } });
-    if (row.kind === "password" && row.user.passwordHash && row.user.passwordEnrolledAt) return { userId: row.userId, username: row.user.username, displayName: row.user.displayName, role: row.user.role, isActive: true, sessionId: row.id, authVersion: row.authVersion, apiRelaySessionId: row.id, expiresAt: row.expiresAt.getTime(), reauthenticatedAt: row.reauthenticatedAt?.getTime() };
+    if (row.kind === "password" && row.user.passwordHash && row.user.passwordEnrolledAt) return { userId: row.userId, username: row.user.username, displayName: row.user.displayName, role: row.user.role, jobRole: row.user.jobRole, isActive: true, sessionId: row.id, authVersion: row.authVersion, apiRelaySessionId: row.id, expiresAt: row.expiresAt.getTime(), reauthenticatedAt: row.reauthenticatedAt?.getTime() };
     if (row.kind === "enrollment" && legacyEligible(row.user) && await legacyEnabled()) return { ...anonymous, upgradeRequired: true, upgradeUsername: row.user.username };
     return anonymous;
   }

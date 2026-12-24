@@ -128,3 +128,37 @@ test("the next step skips passive receiving until Finals and Parts are handled",
   }
   assert.equal(nextStage(data),null);
 });
+
+import { homeProgress } from "./job-role";
+import { warehouseProgress } from "./daily-stages";
+
+test("the home widget follows job role independently of manager access", () => {
+  for (const role of ["user", "manager", "admin"] as const) {
+    const active = { isActive: true, role };
+    assert.equal(homeProgress({ ...active, jobRole: "office" }), null);
+    assert.equal(homeProgress({ ...active, jobRole: "warehouse" }), role === "admin" ? "admin" : "warehouse");
+    assert.equal(homeProgress({ ...active, jobRole: "unassigned" }), role === "admin" ? "admin" : null);
+    assert.equal(homeProgress({ ...active, jobRole: "warehouse", isActive: false }), null);
+  }
+});
+
+test("warehouse summary provides tool links, preserves totals and omits administrative details", () => {
+  const data = {
+    day: "2026-12-24", percent: 80, total: 10, done: 8, revision: 0,
+    phases: ["Morning audit", "Reconciliation", "Receiving", "Finals", "Parts"].map((name, i) => ({
+      name, steps: [{ name: "Scan", href: "/tools/" + i, done: i !== 1, detail: "private" }],
+    })),
+    reconciliation: { answered: 3, total: 6, href: "/tools/reconciliation?id=123" },
+    live: { operators: ["private"], closed: true },
+  } as DailyCycle;
+  const summary = warehouseProgress(data);
+  assert.equal(summary.percent, 80);
+  assert.equal(summary.stages[1].percent, 50);
+  assert.equal(summary.next?.href, data.reconciliation!.href);
+  assert.ok(summary.stages.every(s => !s.href.includes("daily-progress")));
+  data.closure = { at: "2026-12-24T20:00:00Z", by: "private", reason: "private" };
+  const closed = warehouseProgress(data);
+  assert.equal(closed.closed, true);
+  assert.equal(closed.next, null);
+  assert.ok(!JSON.stringify(closed).includes("private"));
+});

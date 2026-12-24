@@ -114,7 +114,7 @@ export async function authenticateAccessToken(raw: string) {
   const grant = token.grant, session = await liveAccountSession(grant.sessionId, grant.userId);
   if (!session || session.kind !== "mcp" || session.authVersion !== grant.authVersion || session.user.role !== "admin") throw new OAuthError("invalid_token", "Administrator MCP access was revoked.", 401);
   if (session.lastUsedAt.getTime() < Date.now() - 300_000) await prisma.authSession.updateMany({ where: { id: session.id, revokedAt: null }, data: { lastUsedAt: new Date() } });
-  const actor: SessionData = { userId: session.userId, username: session.user.username, displayName: session.user.displayName, role: "admin", isActive: true, sessionId: session.id, authVersion: session.authVersion, apiRelaySessionId: session.id, expiresAt: session.expiresAt.getTime() };
+  const actor: SessionData = { userId: session.userId, username: session.user.username, displayName: session.user.displayName, role: "admin", jobRole: session.user.jobRole, isActive: true, sessionId: session.id, authVersion: session.authVersion, apiRelaySessionId: session.id, expiresAt: session.expiresAt.getTime() };
   return { actor, grant, client: grant.client };
 }
 export async function revokeToken(client: McpClient, raw: string) {

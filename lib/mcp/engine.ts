@@ -89,7 +89,7 @@ async function serviceCall(action: string, input: Record<string, unknown>, princ
   const actor = principal.actor;
   switch (action) {
     case "tools.list": return { tools: TOOLS };
-    case "account.current": return { userId: actor.userId, username: actor.username, displayName: actor.displayName, role: actor.role, deviceId: actor.sessionId, scopes: principal.grant.scopes };
+    case "account.current": return { userId: actor.userId, username: actor.username, displayName: actor.displayName, role: actor.role, jobRole: actor.jobRole, deviceId: actor.sessionId, scopes: principal.grant.scopes };
     case "account.devices.revoke": return revokeOwnDevices(actor, input.sessionId as string || null);
     case "account.sign_out": return revokeOwnDevices(actor, actor.sessionId!);
     case "mars.overview": return getMarsOperationalOverview();

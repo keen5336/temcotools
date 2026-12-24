@@ -1,7 +1,7 @@
 "use client";
 
 import FinishDay, { ReopenDay } from "./FinishDay";
-import { dailyStages, nextStage, stageAction } from "@/lib/daily-stages";
+import { dailyStages, nextStage, stageAction, type WarehouseProgress } from "@/lib/daily-stages";
 import { useEffect, useState } from "react";
 import Receiving from "./Receiving";
 import type { DailyCycle } from "@/lib/daily-cycle";
@@ -29,9 +29,11 @@ function activity(value: Pick<NonNullable<DailyCycle["live"]>, "count" | "operat
   );
 }
 
-export default function DailyProgress({ stage }: { stage?: string }) {
+export default function DailyProgress({ stage, warehouse = false }: { stage?: string; warehouse?: boolean }) {
   const { mobile } = useExperience();
-  const [data, setData] = useState<DailyCycle>();
+  const [snapshot, setData] = useState<DailyCycle | WarehouseProgress>();
+  const data = snapshot && "phases" in snapshot ? snapshot : undefined;
+  const summary = snapshot && "stages" in snapshot ? snapshot : undefined;
   const [error, setError] = useState(false);
   const [denied, hide] = useState(false);
   const [refresh, reload] = useState(0);
@@ -43,7 +45,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
       if (running || document.hidden) return;
       running = true;
       try {
-        const response = await fetch("/api/admin/daily-cycle", {
+        const response = await fetch(warehouse ? "/api/daily-progress" : "/api/admin/daily-cycle", {
           cache: "no-store",
           signal: controller.signal,
         });
@@ -52,7 +54,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
           return;
         }
         if (!response.ok) throw Error();
-        const cycle: DailyCycle = await response.json();
+        const cycle: DailyCycle | WarehouseProgress = await response.json();
         if (!controller.signal.aborted) {
           setData((old) => (old?.day === cycle.day && old.revision > cycle.revision ? old : cycle));
           setError(false);
@@ -71,7 +73,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [refresh, denied]);
+  }, [refresh, denied, warehouse]);
   // The calendar and the saved report are server-rendered. Refresh them together
   // when this tab (or another admin) finishes the day.
   useEffect(() => {
@@ -82,7 +84,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
   if (denied) return null;
   const stages = data ? dailyStages(data) : [];
   const next = data ? nextStage(data, stages) : null;
-  const nextAction = data && next ? stageAction(data, next.phase) : null;
+  const nextAction = data && next ? stageAction(data, next.phase) : summary?.next;
   const selected =
     stage === undefined || data?.closure
       ? undefined
@@ -91,7 +93,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
   function toTool(href: string) {
     return mobile && href.endsWith("/board") ? href.slice(0, -6) : href;
   }
-  const complete = data?.percent === 100;
+  const complete = snapshot?.percent === 100;
   return (
     <section
       aria-label="Daily progress"
@@ -101,34 +103,40 @@ export default function DailyProgress({ stage }: { stage?: string }) {
     >
       {error && (
         <div role="status" className="flex flex-wrap justify-between items-center gap-2 p-4 text-sm">
-          <span>{data ? "Showing the last saved progress." : "Daily progress is unavailable."}</span>
+          <span>{snapshot ? "Showing the last saved progress." : "Daily progress is unavailable."}</span>
           <button className="btn btn-sm btn-outline" onClick={() => reload((n) => n + 1)}>
             Retry
           </button>
         </div>
       )}
-      {!data && !error && (
+      {!snapshot && !error && (
         <div role="status" className="p-5 text-sm">
           Checking today’s progress…
         </div>
       )}
-      {data && (
+      {snapshot && (
         <>
           <div className="p-3 sm:px-5 sm:py-4">
             <div className="flex items-center gap-3">
-              <a className="font-bold text-lg hover:underline" href="/tools/daily-progress?day=today">
-                Today
-              </a>
-              <span className="text-sm text-base-content/70">{date(data.day, mobile)}</span>
-              <a className="text-sm link link-primary" href="/tools/daily-progress?day=history">
-                History
-              </a>
-              <strong className="ml-auto text-xl tabular-nums">{data.percent}%</strong>
+              {summary ? (
+                <span className="font-bold text-lg">Today</span>
+              ) : (
+                <a className="font-bold text-lg hover:underline" href="/tools/daily-progress?day=today">
+                  Today
+                </a>
+              )}
+              <span className="text-sm text-base-content/70">{date(snapshot.day, mobile)}</span>
+              {data && (
+                <a className="text-sm link link-primary" href="/tools/daily-progress?day=history">
+                  History
+                </a>
+              )}
+              <strong className="ml-auto text-xl tabular-nums">{snapshot.percent}%</strong>
             </div>
             <progress
               aria-label="Daily steps complete"
-              value={data.done}
-              max={data.total}
+              value={snapshot.done}
+              max={snapshot.total}
               className={
                 "progress my-2 block w-full h-2 " + (complete ? "progress-success" : "progress-primary")
               }
@@ -137,10 +145,10 @@ export default function DailyProgress({ stage }: { stage?: string }) {
               aria-label="Daily stages"
               className="grid grid-cols-[.85fr_1.35fr_1.15fr_1fr_.85fr] sm:grid-cols-5"
             >
-              {stages.map((item) => (
+              {(summary?.stages ?? stages).map((item) => (
                 <a
                   key={item.id}
-                  href={item.href}
+                  href={toTool(item.href)}
                   aria-label={item.name + " " + item.percent + "%"}
                   aria-current={selected === item ? "page" : undefined}
                   className={
@@ -167,7 +175,9 @@ export default function DailyProgress({ stage }: { stage?: string }) {
               ))}
             </nav>
             <div className="mt-2 pt-2 flex flex-wrap gap-2 items-center justify-between border-t border-base-300 text-sm">
-              {data.closure ? (
+              {summary?.closed ? (
+                <span className="font-semibold">{complete ? "Closed" : "Closed early"}</span>
+              ) : data?.closure ? (
                 <>
                   <a className="link link-primary" href={"/tools/daily-progress?day=" + data.day}>
                     {complete ? "Closed" : "Closed early"} · {data.closure.by} ·{" "}
@@ -177,7 +187,7 @@ export default function DailyProgress({ stage }: { stage?: string }) {
                 </>
               ) : (
                 <>
-                  {next && nextAction ? (
+                  {nextAction ? (
                     <a
                       className="min-w-0 flex-1 link link-primary font-semibold"
                       href={toTool(nextAction.href)}
@@ -188,12 +198,12 @@ export default function DailyProgress({ stage }: { stage?: string }) {
                   ) : (
                     <span className="font-semibold">All steps complete</span>
                   )}
-                  <FinishDay key={data.day} data={data} onClosed={setData} />
+                  {data && <FinishDay key={data.day} data={data} onClosed={setData} />}
                 </>
               )}
             </div>
           </div>
-          {selected && action && (
+          {data && selected && action && (
             <div className="border-t border-base-300 px-4 py-4 sm:p-6">
               <div className="flex flex-wrap justify-between gap-3 items-center mb-4">
                 <div>

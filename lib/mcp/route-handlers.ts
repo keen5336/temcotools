@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 export type ApiHandler = (request: NextRequest, context: { params: Promise<Record<string,string>> }) => Promise<Response>;
 export const ROUTE_HANDLERS: Record<string, () => Promise<ApiHandler>> = {
+  "GET /api/daily-progress": async () => (await import("@/app/api/daily-progress/route")).GET as unknown as ApiHandler,
   "GET /api/crew-schedule": async () => (await import("@/app/api/crew-schedule/route")).GET as unknown as ApiHandler,
   "PUT /api/crew-schedule/entry": async () => (await import("@/app/api/crew-schedule/entry/route")).PUT as unknown as ApiHandler,
   "POST /api/crew-schedule/rows": async () => (await import("@/app/api/crew-schedule/rows/route")).POST as unknown as ApiHandler,

@@ -1,3 +1,4 @@
+import { jobRoles } from "@/lib/job-role";
 import { createCodeSchema, updateCodeSchema, createRowSchema, updateRowSchema, reorderRowsSchema, upsertEntrySchema } from "@/lib/crew-schedule-core";
 import { recoveryRequest } from "@/lib/finals-recovery";
 import { z } from "zod";
@@ -29,9 +30,10 @@ const routeMappings = z.array(z.object({ routeNumber: str, stagingLocation: z.st
 const printer = z.object({ resource: z.literal("printer"), name: id, endpoint: z.string().max(2048), contentType: z.string().max(100).optional() }).strict();
 const labelTemplate = z.object({ resource: z.literal("template"), name: id, kind: z.enum(["mars_return","pick_wave"]), zpl: z.string().min(1).max(100000) }).strict();
 export const ACTIONS: readonly AppAction[] = [
+  route("progress.today", "Read today's warehouse stage percentages and next step.", "read", "GET", "/api/daily-progress"),
   route("users.list", "Search accounts, migration state and active-device counts.", "read", "GET", "/api/admin/users"),
-  route("users.create", "Create an account with a username, display name and role; password setup is performed privately in the browser.", "write", "POST", "/api/admin/users", z.object({ username: id, displayName: z.string().min(1).max(100), role: z.enum(["user","manager","admin"]).optional() }).strict()),
-  route("users.update", "Edit username/display name/role/active state or sign out all devices. Use the current expectedAuthVersion from users.list.", "write", "PATCH", "/api/admin/users/[id]", z.object({ expectedAuthVersion: z.number().int().positive(), username: id.optional(), displayName: str.optional(), role: z.enum(["user","manager","admin"]).optional(), isActive: z.boolean().optional(), revokeSessions: z.boolean().optional() }).strict()),
+  route("users.create", "Create an account with a username, display name, access level and job role. Password setup is performed privately in the browser.", "write", "POST", "/api/admin/users", z.object({ username: id, displayName: z.string().min(1).max(100), role: z.enum(["user","manager","admin"]).optional(), jobRole: z.enum(jobRoles).optional() }).strict()),
+  route("users.update", "Edit username/display name/access level/job role/active state or sign out all devices. Use the current expectedAuthVersion from users.list.", "write", "PATCH", "/api/admin/users/[id]", z.object({ expectedAuthVersion: z.number().int().positive(), username: id.optional(), displayName: str.optional(), role: z.enum(["user","manager","admin"]).optional(), jobRole: z.enum(jobRoles).optional(), isActive: z.boolean().optional(), revokeSessions: z.boolean().optional() }).strict()),
   route("users.devices", "List one user's browser and MCP devices with activity and expiration; never returns credentials.", "read", "GET", "/api/admin/users/[id]/devices"),
   route("users.devices.revoke", "Sign out exactly one device belonging to the specified user.", "write", "DELETE", "/api/admin/users/[id]/devices", z.object({ sessionId: id }).strict()),
   route("users.legacy_policy", "Enable or disable legacy PIN entry into the restricted setup flow. Upgraded PINs remain disabled.", "write", "POST", "/api/admin/auth-policy", z.object({ legacyLoginEnabled: z.boolean() }).strict()),

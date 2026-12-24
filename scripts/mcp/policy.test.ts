@@ -63,3 +63,19 @@ test("OpenAI CIMD negotiation accepts public PKCE despite a legacy JWT preferenc
   assert.throws(() => publicClientMetadata({ ...common, token_endpoint_auth_methods_supported: ["none"] }, "https://other.example/client.json"));
   assert.deepEqual(parseScopes("temco.read offline_access"), ["temco.read", "offline_access"]);
 });
+
+test("job roles can be set independently and warehouse progress is read-only", () => {
+  const action = (name: string) => ACTIONS.find(entry => entry.name === name)!;
+  assert.ok(action("users.create").schema.safeParse({ body: {
+    username: "fixture", displayName: "Fixture", jobRole: "office", role: "manager",
+  } }).success);
+  const update = (jobRole: string) => action("users.update").schema.safeParse({
+    params: { id: "fixture" }, body: { expectedAuthVersion: 1, jobRole },
+  }).success;
+  assert.ok(update("warehouse") && update("office") && update("unassigned"));
+  assert.ok(!update("admin"));
+  const summary = action("progress.today");
+  assert.equal(summary.mode, "read");
+  assert.equal(summary.method, "GET");
+  assert.equal(summary.path, "/api/daily-progress");
+});

@@ -1,5 +1,6 @@
 "use client";
 
+import { jobRoles, type JobRole } from "@/lib/job-role";
 import Link from "next/link";
 import UserDevices from "@/components/admin-UserDevices";
 import { useCallback, useEffect, useState } from "react";
@@ -9,6 +10,7 @@ type User = {
   username: string;
   displayName: string;
   role: "admin" | "manager" | "user";
+  jobRole: JobRole;
   isActive: boolean;
   authVersion: number;
   passwordEnrolledAt: string | null;
@@ -17,6 +19,18 @@ type User = {
   _count: { authSessions: number };
 };
 type Data = { users: User[]; legacyLoginEnabled: boolean };
+
+function JobRoleField({ value, onChange }: { value: JobRole; onChange: (value: JobRole) => void }) {
+  return (
+    <label>
+      <span className="label-text text-xs font-medium">Job role</span>
+      <select className="select select-bordered select-sm w-full mt-1" value={value}
+        onChange={(event) => onChange(event.target.value as JobRole)}>
+        {jobRoles.map((role) => <option key={role} value={role}>{role[0].toUpperCase() + role.slice(1)}</option>)}
+      </select>
+    </label>
+  );
+}
 
 export default function AdminUsersClient() {
   const [data, setData] = useState<Data | null>(null);
@@ -30,6 +44,7 @@ export default function AdminUsersClient() {
     displayName: "",
     password: "",
     role: "user" as User["role"],
+    jobRole: "unassigned" as JobRole,
   });
   const [showCreatePassword, setShowCreatePassword] = useState(false);
 
@@ -91,6 +106,7 @@ export default function AdminUsersClient() {
       username: create.username.trim(),
       displayName: create.displayName.trim(),
       role: create.role,
+      jobRole: create.jobRole,
       ...(create.password.trim() ? { password: create.password } : {}),
     };
     const result = await send("/api/admin/users", payload);
@@ -101,7 +117,7 @@ export default function AdminUsersClient() {
           ? `Created "${result.username}" — ready to sign in right away with the password you set.`
           : `Created "${result.username}" without a password. Set a password via Edit or copy a 7-day invite link.`,
       );
-      setCreate({ username: "", displayName: "", password: "", role: "user" });
+      setCreate({ username: "", displayName: "", password: "", role: "user", jobRole: "unassigned" });
       setShowCreatePassword(false);
     }
   }
@@ -114,6 +130,7 @@ export default function AdminUsersClient() {
       username: edit.username.trim(),
       displayName: edit.displayName.trim(),
       role: edit.role,
+      jobRole: edit.jobRole,
       isActive: edit.isActive,
     };
     if (editPassword.trim()) {
@@ -195,11 +212,11 @@ export default function AdminUsersClient() {
           <div>
             <h2 className="card-title text-lg">Create account</h2>
             <p className="text-xs text-base-content/65">
-              Set a password right here (6+ characters) so they can sign in immediately — no invite codes required.
+              Access level controls permissions. Choose Warehouse to show today’s progress on the home page or Office to hide it.
             </p>
           </div>
-          <form className="grid sm:grid-cols-12 gap-2.5 items-end" onSubmit={handleCreateUser}>
-            <label className="sm:col-span-3">
+          <form className="grid sm:grid-cols-3 gap-3 items-end" onSubmit={handleCreateUser}>
+            <label>
               <span className="label-text text-xs font-medium">Username</span>
               <input
                 aria-label="New username"
@@ -212,7 +229,7 @@ export default function AdminUsersClient() {
                 onChange={(e) => setCreate({ ...create, username: e.target.value })}
               />
             </label>
-            <label className="sm:col-span-3">
+            <label>
               <span className="label-text text-xs font-medium">Display name</span>
               <input
                 aria-label="New display name"
@@ -224,7 +241,7 @@ export default function AdminUsersClient() {
                 onChange={(e) => setCreate({ ...create, displayName: e.target.value })}
               />
             </label>
-            <label className="sm:col-span-3">
+            <label>
               <span className="label-text text-xs font-medium">Password (6+ chars)</span>
               <div className="join w-full mt-1">
                 <input
@@ -249,10 +266,10 @@ export default function AdminUsersClient() {
                 </button>
               </div>
             </label>
-            <label className="sm:col-span-1">
-              <span className="label-text text-xs font-medium">Role</span>
+            <label>
+              <span className="label-text text-xs font-medium">Access level</span>
               <select
-                aria-label="New account role"
+                aria-label="New account access level"
                 className="select select-bordered select-sm w-full mt-1"
                 value={create.role}
                 onChange={(e) =>
@@ -264,7 +281,8 @@ export default function AdminUsersClient() {
                 <option value="admin">admin</option>
               </select>
             </label>
-            <div className="sm:col-span-2">
+            <JobRoleField value={create.jobRole} onChange={(jobRole) => setCreate({ ...create, jobRole })} />
+            <div>
               <button className="btn btn-primary btn-sm w-full" disabled={busy}>
                 Create account
               </button>
@@ -313,7 +331,7 @@ export default function AdminUsersClient() {
                 />
               </label>
               <label>
-                <span className="label-text text-xs font-medium">Role</span>
+                <span className="label-text text-xs font-medium">Access level</span>
                 <select
                   className="select select-bordered select-sm w-full mt-1"
                   value={edit.role}
@@ -324,7 +342,8 @@ export default function AdminUsersClient() {
                   <option value="admin">admin</option>
                 </select>
               </label>
-              <label>
+              <JobRoleField value={edit.jobRole} onChange={(jobRole) => setEdit({ ...edit, jobRole })} />
+              <label className="sm:col-span-2">
                 <span className="label-text text-xs font-medium">
                   Set / Reset Password (leave blank to keep current)
                 </span>
@@ -450,7 +469,8 @@ export default function AdminUsersClient() {
               <thead>
                 <tr>
                   <th>Person</th>
-                  <th>Access</th>
+                  <th>Access level</th>
+                  <th>Job role</th>
                   <th>Status</th>
                   <th>Devices</th>
                   <th>Actions</th>
@@ -469,6 +489,7 @@ export default function AdminUsersClient() {
                         <span className="badge badge-sm badge-error badge-outline">inactive</span>
                       )}
                     </td>
+                    <td className="capitalize">{user.jobRole}</td>
                     <td className="text-xs">
                       {user.passwordEnrolledAt ? (
                         <span className="text-success font-medium">Password set</span>

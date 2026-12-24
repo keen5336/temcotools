@@ -78,3 +78,22 @@ export function nextStage(data: DailyCycle, stages = dailyStages(data)) {
   }
   return null;
 }
+
+// Keep the administrative snapshot, operator names and closure notes off the floor view.
+export function warehouseProgress(data: DailyCycle) {
+  const stages = dailyStages(data);
+  const next = nextStage(data, stages);
+  const { day, done, total, percent, revision } = data;
+  return {
+    day, done, total, percent, revision,
+    closed: !!data.closure,
+    stages: stages.map(({ id, name, percent, phase }) => ({
+      id, name, percent,
+      href: id === "audit" ? phase.steps.at(-1)!.href
+        : id === "finals" && !data.finals ? "/tools/finals"
+        : phase.steps[0].href,
+    })),
+    next: next ? stageAction(data, next.phase) : null,
+  };
+}
+export type WarehouseProgress = ReturnType<typeof warehouseProgress>;

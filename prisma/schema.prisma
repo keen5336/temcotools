@@ -17,6 +17,7 @@ model User {
   legacyDisabledAt      DateTime?
   authVersion           Int                @default(1)
   role                  Role               @default(user)
+  jobRole               JobRole            @default(unassigned)
   isActive              Boolean            @default(true)
   createdAt             DateTime           @default(now())
   updatedAt             DateTime           @updatedAt
@@ -514,6 +515,12 @@ model RouteReconItem {
 
   @@unique([routeReconId, rowNumber])
   @@index([routeReconId, routeNumber])
+}
+
+enum JobRole {
+  unassigned
+  warehouse
+  office
 }
 
 enum Role {

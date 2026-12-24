@@ -71,6 +71,37 @@ test("PostgreSQL account migration, recovery, durable sessions and administrativ
       await admin.setLegacyLoginPolicy(adminSession, true);
       await assert.rejects(identity.signInLegacy({ username: staff.username, pin: "1234" }, context));
     });
+    await t.test("job roles change progress visibility without granting access or signing users out", async () => {
+      const { GET: today } = await import("../../app/api/daily-progress/route");
+      const { GET: adminCycle, POST: signOff } = await import("../../app/api/admin/daily-cycle/route");
+      const { withApplicationSession } = await import("../../lib/auth/application-context");
+      const read = (request: () => Promise<Response>) => withApplicationSession(() => actor(staffRow), request);
+      const expectedAuthVersion = staffRow.authVersion;
+      assert.equal((await actor(staffRow)).jobRole, "unassigned");
+      assert.equal((await read(today)).status, 403);
+      await assert.rejects(admin.updateManagedUser(staffSession, staff.id, { expectedAuthVersion, jobRole: "warehouse" }), /Administrator/);
+      await assert.rejects(admin.updateManagedUser(adminSession, staff.id, { expectedAuthVersion, jobRole: "manager" }), /valid fields/);
+      const changed = await admin.updateManagedUser(adminSession, staff.id, { expectedAuthVersion, jobRole: "warehouse" });
+      assert.equal(changed.authVersion, expectedAuthVersion);
+      assert.equal(changed.role, "user");
+      assert.equal((await actor(staffRow)).jobRole, "warehouse");
+      const response = await read(today);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      const progress = await response.json();
+      assert.equal(progress.stages.length, 5);
+      assert.ok(!("phases" in progress) && !("closure" in progress));
+      assert.equal((await read(adminCycle)).status, 403);
+      assert.equal((await read(() => signOff(new Request("https://example.test", { method: "POST" })))).status, 403);
+      await admin.updateManagedUser(adminSession, staff.id, { expectedAuthVersion, jobRole: "office" });
+      assert.equal((await read(today)).status, 403);
+      assert.equal((await resolveSession({ ...staffSession, jobRole: "warehouse" })).jobRole, "office");
+      const account = await admin.createManagedUser(adminSession, {
+        username: `auth-qa-${runId}-warehouse`, displayName: "Warehouse", jobRole: "warehouse",
+      });
+      assert.equal(account.role, "user");
+      assert.equal(account.jobRole, "warehouse");
+    });
     await t.test("expiry, revocation and current database identity override cookie claims", async () => {
       assert.equal((await resolveSession({ ...staffSession, role: "admin" })).role, "user");
       await prisma.authSession.update({ where: { id: staffRow.id }, data: { createdAt: new Date(Date.now() - 48 * 60 * 60_000) } });
