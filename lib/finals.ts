@@ -1,3 +1,4 @@
+import { checklistRelations, lockFinal, manifestChecks, readManifestChecks } from "./finals-checklist";
 import { savedDispatch } from "./dispatch-staging";
 import { createHash } from "node:crypto";
 import { finalsReadiness } from "./finals-readiness";
@@ -235,6 +236,7 @@ export async function listFinalsWorkspace(options: { includeArchived?: boolean }
       where: options.includeArchived ? {} : { archivedAt: null },
       orderBy: [{ dispatchDate: "desc" }, { createdAt: "desc" }],
       include: {
+        ...checklistRelations,
         createdByUser: { select: { displayName: true } },
         items: {
           select: {
@@ -275,7 +277,8 @@ export async function listFinalsWorkspace(options: { includeArchived?: boolean }
   }
 
   const reportEntries: FinalsReportListEntry[] = reports.map((r) => {
-    const mappedItems = r.items.map(mapItem);
+    const checks = manifestChecks({ ...r, items: r.items.filter(i => i.removedInAmendment === null) });
+    const mappedItems = [...r.items.map(mapItem), ...checks];
     const fullSummary = summarizeFinalsItems(mappedItems);
     const { lanes: _unused, ...summary } = fullSummary;
     void _unused;
@@ -289,10 +292,10 @@ export async function listFinalsWorkspace(options: { includeArchived?: boolean }
       hasNewerManifest: latestRev !== null && latestRev > r.manifestRevision,
       laneSource: r.laneSource,
       skippedServiceCount: r.skippedServiceCount,
-      skippedNoLpnCount: r.skippedNoLpnCount,
+      skippedNoLpnCount: checks.filter(i => !i.finalizedAt).length,
       amendmentCount: r.amendmentCount,
       amendedAt: r.amendedAt?.toISOString() ?? null,
-      completedAt: r.completedAt?.toISOString() ?? null,
+      completedAt: summary.completed ? r.completedAt?.toISOString() ?? null : null,
       archivedAt: r.archivedAt?.toISOString() ?? null,
       createdAt: r.createdAt.toISOString(),
       createdBy: r.createdByUser?.displayName ?? null,
@@ -320,6 +323,7 @@ export async function getFinalsReportDetail(id: string): Promise<FinalsReportDet
     where: { id },
     include: {
       createdByUser: { select: { displayName: true } },
+      manifestSnapshot: checklistRelations.manifestSnapshot,
       inventorySync: { select: { id: true, filename: true, uniqueLpns: true, createdAt: true } },
       items: {
         include: { finalizedByUser: { select: { displayName: true } } },
@@ -343,7 +347,11 @@ export async function getFinalsReportDetail(id: string): Promise<FinalsReportDet
     select: { revision: true },
   });
 
-  const mappedItems = sortItems(report.items.map(mapItem));
+  const decisions = await prisma.finalsScanLog.findMany({
+    ...checklistRelations.scans, where: { reportId: id, ...checklistRelations.scans.where },
+  });
+  const checks = manifestChecks({ ...report, scans: decisions, items: report.items.filter(i => i.removedInAmendment === null) });
+  const mappedItems = sortItems([...report.items.map(mapItem), ...checks]);
   const summary = summarizeFinalsItems(mappedItems);
   const latestRev = latestManifest?.revision ?? null;
 
@@ -365,10 +373,10 @@ export async function getFinalsReportDetail(id: string): Promise<FinalsReportDet
       : null,
     laneSource: report.laneSource,
     skippedServiceCount: report.skippedServiceCount,
-    skippedNoLpnCount: report.skippedNoLpnCount,
+    skippedNoLpnCount: checks.filter(i => !i.finalizedAt).length,
     amendmentCount: report.amendmentCount,
     amendedAt: report.amendedAt?.toISOString() ?? null,
-    completedAt: report.completedAt?.toISOString() ?? null,
+    completedAt: summary.completed ? report.completedAt?.toISOString() ?? null : null,
     archivedAt: report.archivedAt?.toISOString() ?? null,
     createdAt: report.createdAt.toISOString(),
     updatedAt: report.updatedAt.toISOString(),
@@ -379,7 +387,7 @@ export async function getFinalsReportDetail(id: string): Promise<FinalsReportDet
       id: s.id,
       itemId: s.itemId,
       lane: s.lane,
-      scannedValue: s.scannedValue,
+      scannedValue: s.method === "manifest" ? "Manifest review" : s.scannedValue,
       method: s.method,
       outcome: s.outcome,
       message: s.message,
@@ -463,7 +471,7 @@ export async function previewFinalsReport(rawDate: string) {
     inventory: sync ? { uniqueLpns: sync.uniqueLpns, createdAt: sync.createdAt.toISOString(), fresh: checks.status.inventoryReady } : null,
     counts: built ? {
       lpns: built.items.length, services: built.skippedServiceCount, missing: built.skippedNoLpnCount,
-      routes: new Set(built.items.map(item => item.routeCode)).size,
+      routes: new Set(manifest?.items.filter(i => !i.isServiceOrAccessory).map(item => item.routeCode)).size,
     } : null,
     unmatched: built?.unmatchedSamples ?? [],
   };
@@ -498,9 +506,9 @@ export async function createFinalsReport(options: {
   }
 
   if (!checks.status.ready) throw new FinalsError(checks.status.message, 409);
-  if (!built || built.items.length === 0) {
+  if (!built || (!built.items.length && !built.skippedNoLpnCount)) {
     throw new FinalsError(
-      `No LPN-matched items could be built for ${dispatchDate} (Manifest Rev #${latestManifest.revision}). Check that WMS Inventory is synced for these orders.`,
+      `No physical items found for ${dispatchDate} (Manifest Rev #${latestManifest.revision}). Check the manifest.`,
       400,
     );
   }
@@ -527,7 +535,7 @@ export async function createFinalsReport(options: {
       data: {
         dispatchDate,
         title,
-        generationSources: current.checks.snapshot,
+        generationSources: { ...current.checks.snapshot, laneByRoute: Object.fromEntries(laneByRoute) },
         manifestSnapshotId: latestManifest.id,
         manifestRevision: latestManifest.revision,
         inventorySyncId: latestSync.id,
@@ -535,7 +543,7 @@ export async function createFinalsReport(options: {
         skippedServiceCount: built.skippedServiceCount,
         skippedNoLpnCount: built.skippedNoLpnCount,
         createdByUserId: options.userId,
-        items: {
+        items: !built.items.length ? undefined : {
           createMany: {
             data: built.items.map((item) => ({
               lane: item.lane,
@@ -623,6 +631,11 @@ export async function amendFinalsReport(options: {
   const now = new Date();
 
   await prisma.$transaction(async (tx) => {
+    await lockFinal(tx, existing.id);
+    const locked = await tx.finalsReport.findUniqueOrThrow({ where: { id: existing.id } });
+    if (locked.archivedAt || locked.amendmentCount !== existing.amendmentCount) {
+      throw new FinalsError("Final changed. Refresh before amending.", 409);
+    }
     if (diff.toAdd.length > 0) {
       await tx.finalsItem.createMany({
         data: diff.toAdd.map((item) => ({
@@ -669,7 +682,7 @@ export async function amendFinalsReport(options: {
     const activeRemaining = await tx.finalsItem.count({
       where: { reportId: existing.id, removedInAmendment: null, finalizedAt: null },
     });
-    const completedAt = activeTotal > 0 && activeRemaining === 0 ? existing.completedAt ?? now : null;
+
 
     await tx.finalsAmendment.create({
       data: {
@@ -702,9 +715,15 @@ export async function amendFinalsReport(options: {
         skippedNoLpnCount: built.skippedNoLpnCount,
         amendmentCount: nextAmendmentNum,
         amendedAt: now,
-        completedAt,
+        generationSources: locked.generationSources ? {
+          ...locked.generationSources as Prisma.JsonObject, laneByRoute: Object.fromEntries(laneByRoute),
+        } : undefined,
       },
     });
+    const checks = await readManifestChecks(tx, existing.id);
+    const complete = activeTotal + checks.length > 0 && !activeRemaining && checks.every(i => i.finalizedAt);
+    await tx.finalsReport.update({ where: { id: existing.id },
+      data: { completedAt: complete ? locked.completedAt ?? now : null } });
   });
 
   const report = await getFinalsReportDetail(existing.id);
@@ -737,6 +756,7 @@ export async function scanFinalsReport(options: {
   const logMethod = options.source === "manual" ? "manual_entry" : finalizeMethod;
 
   return prisma.$transaction(async (tx) => {
+    await lockFinal(tx, options.id);
     const report = await tx.finalsReport.findUnique({
       where: { id: options.id },
       select: { id: true, archivedAt: true, completedAt: true },
@@ -785,7 +805,7 @@ export async function scanFinalsReport(options: {
       message = `WRONG LANE — ${match.item.lpn} belongs in ${match.item.lane} (${match.item.routeCode}), not ${currentLane}.`;
     } else {
       updatedItemId = null;
-      message = `Not in this Final (${scannedValue}).`;
+      message = `No matching label in this Final (${scannedValue}). Check unresolved manifest lines.`;
     }
 
     await tx.finalsScanLog.create({
@@ -805,7 +825,7 @@ export async function scanFinalsReport(options: {
       where: { reportId: options.id },
       include: { finalizedByUser: { select: { displayName: true } } },
     });
-    const mappedItems = sortItems(refreshedRows.map(mapItem));
+    const mappedItems = sortItems([...refreshedRows.map(mapItem), ...await readManifestChecks(tx, options.id)]);
     const summary = summarizeFinalsItems(mappedItems);
 
     let completedAt = report.completedAt;
@@ -841,6 +861,7 @@ export async function toggleFinalsItemManual(options: {
   userId: string;
 }) {
   return prisma.$transaction(async (tx) => {
+    await lockFinal(tx, options.id);
     const report = await tx.finalsReport.findUnique({
       where: { id: options.id },
       select: { id: true, archivedAt: true, completedAt: true },
@@ -895,7 +916,7 @@ export async function toggleFinalsItemManual(options: {
       where: { reportId: options.id },
       include: { finalizedByUser: { select: { displayName: true } } },
     });
-    const mappedItems = sortItems(refreshedRows.map(mapItem));
+    const mappedItems = sortItems([...refreshedRows.map(mapItem), ...await readManifestChecks(tx, options.id)]);
     const summary = summarizeFinalsItems(mappedItems);
 
     let completedAt = report.completedAt;

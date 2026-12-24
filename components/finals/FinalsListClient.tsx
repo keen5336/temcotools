@@ -43,12 +43,12 @@ export default function FinalsListClient({ initialWorkspace }: { initialWorkspac
       {active.map(report => <Link key={report.id} href={"/tools/finals/" + encodeURIComponent(report.id)}
         className="block rounded-xl border border-base-300 bg-base-100 p-4">
         <h2 className="font-bold break-words">{report.title}</h2>
-        <p className="text-sm">{report.dispatchDate} · {report.summary.remainingCount} LPNs left</p>
+        <p className="text-sm">{report.dispatchDate} · {report.summary.remainingCount} checks left</p>
         <progress className="progress progress-primary" value={report.summary.percentComplete} max={100}/>
         <div className="flex justify-between text-sm">{report.summary.completedLaneCount}/{report.summary.laneCount} lanes done
           <strong className="text-primary">Choose lane →</strong>
         </div>
-        {report.skippedNoLpnCount > 0 && <p className="mt-2 text-sm">{report.skippedNoLpnCount} without LPN · Review on Desktop</p>}
+        {report.skippedNoLpnCount > 0 && <p className="mt-2 text-sm">{report.skippedNoLpnCount} manifest lines to verify in lane</p>}
       </Link>)}
     </div>;
   }
@@ -131,7 +131,7 @@ export default function FinalsListClient({ initialWorkspace }: { initialWorkspac
                       <div className="text-right shrink-0">
                         <div className="text-2xl font-black leading-none">{report.summary.percentComplete}%</div>
                         <div className="text-[11px] text-base-content/60 mt-0.5">
-                          {report.summary.finalizedCount}/{report.summary.totalItems} LPNs
+                          {report.summary.finalizedCount}/{report.summary.totalItems} checks
                         </div>
                       </div>
                     </div>
@@ -169,7 +169,7 @@ export default function FinalsListClient({ initialWorkspace }: { initialWorkspac
                     </div>
                     <div className="flex flex-wrap gap-2 justify-between items-center text-sm">
                       <strong className="text-primary">Open Finals Board →</strong>
-                      {report.skippedNoLpnCount > 0 && <span className="badge badge-warning">{report.skippedNoLpnCount} without LPN</span>}
+                      {report.skippedNoLpnCount > 0 && <span className="badge badge-warning">{report.skippedNoLpnCount} manifest lines to verify</span>}
                     </div>
                   </Link>
                 );

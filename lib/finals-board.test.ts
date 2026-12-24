@@ -35,12 +35,12 @@ test("board shows latest status separately, flags unmatched lines and excludes s
     [inv, { ...inv, sku: "OTHER", lpn: "NEW" }]);
   assert.equal(routes.length, 2);
   const [route, empty] = routes;
-  assert.deepEqual([route.stops, route.total, route.manual, route.done, route.missing, route.state], [2, 1, 1, 1, 1, "Review"]);
+  assert.deepEqual([route.stops, route.total, route.manual, route.done, route.missing, route.state], [2, 2, 1, 1, 1, "Review"]);
   assert.equal(route.lines[0].item?.inventoryStatus, "Received");
   assert.equal(route.lines[0].status, "Staged");
   assert.equal(route.lines[0].manifestSku, line.sku);
   assert.deepEqual(route.lines[1].newMatches, [{ lpn: "NEW", status: "Staged" }]);
-  assert.deepEqual([empty.total, empty.percent, empty.state, empty.lines[0].newMatches.length], [0, 0, "Review", 0]);
+  assert.deepEqual([empty.total, empty.percent, empty.state, empty.lines[0].newMatches.length], [1, 0, "Review", 0]);
 });
 
 test("a changed order, SKU or LPN never overwrites the locked Final with another item's status", () => {
@@ -143,4 +143,19 @@ test("PostgreSQL Final preview, scan, inventory refresh, amendment and archive r
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
   }
+});
+
+test("one pallet for 50 STH units requires one quantity review in addition to the scan", async () => {
+  const { manifestChecks } = await import("./finals-checklist");
+  const { computePercent, summarizeFinalsItems } = await import("./finals-core");
+  const pallet = { ...item, vendor: "STH", lpn: "DTR123456" };
+  const manifest = [{ ...line, id: "bulk", qty: 50 }];
+  const checks = manifestChecks({ manifestSnapshot: { items: manifest }, items: [pallet], scans: [], generationSources: null });
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].manifestCheck?.pallet, true);
+  assert.equal(checks[0].manifestCheck?.matched, 1);
+  const [route] = finalsBoardRoutes(manifest, [pallet], [], checks);
+  assert.deepEqual([route.total, route.done, route.percent], [2, 1, 50]);
+  assert.equal(summarizeFinalsItems(checks).remainingCount, 1);
+  assert.equal(computePercent(299, 300), 99);
 });

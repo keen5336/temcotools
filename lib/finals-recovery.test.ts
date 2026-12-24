@@ -61,7 +61,7 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
   const { saveManifestSnapshot } = await import("./manifests");
   const { createFinalsReport, scanFinalsReport, updateFinalsReport, getFinalsReportDetail } = await import("./finals");
   const { getFinalsBoard } = await import("./finals-board-data");
-  const { reviewMissingLabels, approveMissingLabels } = await import("./finals-recovery");
+  const { reviewMissingLabels, approveMissingLabels, decideManifestCheck, reviewMissingOrder } = await import("./finals-recovery");
   const { queryWmsInventory, syncWmsInventoryFromWorkbook } = await import("./wms-inventory");
   const userId = "fixture-recovery", dispatchDate = "2026-12-21";
   const original = { Order: order, SKU: "BASE", LPN: "FIXTURE-BASE", Status: "Staged" };
@@ -110,7 +110,9 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     assert.equal(after.amendmentCount, 1);
     assert.equal(after.completedAt, null);
     assert.equal(after.summary.scannedCount, 1);
-    assert.equal(after.summary.remainingCount, 1);
+    assert.equal(after.summary.remainingCount, 3);
+    assert.equal(after.items.filter(i => i.manifestCheck).length, 2);
+    assert.equal(after.items.find(i => i.sku === sku && i.manifestCheck)?.manifestCheck?.matched, 1);
     const route = (await getFinalsBoard(id))!.routes[0];
     assert.equal(route.lines.find(l => l.manifestItemId === missing.manifestItemId)?.missingQty, 1);
     assert.equal(route.lines.find(l => l.item?.lpn === detail.LPN)?.reportPending, true);
@@ -131,7 +133,47 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     await book([original, { ...extra, Order: "DIFFERENT" }]);
     assert.equal((await queryWmsInventory({ search: detail.LPN })).items[0].supplement?.conflict, true);
     assert.equal((await getFinalsBoard(id))!.routes[0].lines.find(l => l.item?.lpn === detail.LPN)?.status, null);
+    const current = async () => (await getFinalsReportDetail(id))!;
+    const unresolved = (await current()).items.find(i => i.manifestCheck)!.manifestCheck!;
+    assert.equal((await current()).summary.completed, false);
+    assert.equal((await current()).summary.remainingCount, 1);
+    const decide = (version: string, choice: "found" | "excluded" | "missing" | "reopen", note = "Checked dock") =>
+      decideManifestCheck(id, userId, { action: "decide", manifestItemId: unresolved.manifestItemId, version, choice, note });
+    const version = async () => (await current()).items.find(i => i.manifestCheck)!.manifestCheck!.version;
+    await assert.rejects(decide(unresolved.version, "excluded", " "), /reason/);
+    assert.equal((await decide(unresolved.version, "missing")).complete, false);
+    await assert.rejects(decide(unresolved.version, "found"), /review/);
+    assert.equal((await decide(await version(), "found")).complete, true);
+    const done = await current();
+    assert.ok(done.completedAt);
+    assert.equal(done.summary.scannedCount, 3);
+    assert.equal(done.summary.manualUiCount, 1);
+    assert.equal(done.items.find(i => i.manifestCheck)?.finalizedBy, "Fixture");
+    assert.equal((await getFinalsBoard(id))!.routes[0].percent, 100);
+    assert.equal((await decide(await version(), "reopen")).complete, false);
+    assert.equal((await current()).completedAt, null);
+    assert.equal((await decide(await version(), "excluded")).complete, true);
     await updateFinalsReport({ id, archived: true });
+    await assert.rejects(decide(await version(), "reopen"), /review/);
+
+    // A manifest with no known LPNs still creates a usable lane checklist.
+    await saveManifestSnapshot({ manifestDate: dispatchDate, routes: [{ routeCode: "SH04", stops: [{
+      stopNumber: 1, stopType: "Delivery", customerOrderNumber: order, items: [{ sku: "1001234567", description: "FUF22QZRWW Freezer" }],
+    }] }] }, userId);
+    await completeFinalsSyncs(prisma, userId, dispatchDate);
+    const empty = (await createFinalsReport({ userId, dispatchDate })).report;
+    assert.equal(empty.summary.remainingCount, 1);
+    assert.equal(empty.items[0].lpn, "");
+    const [model] = await reviewMissingOrder(empty.id, empty.items[0].manifestCheck!.manifestItemId, userId,
+      (number, parts) => lookupOrderLabels(op => op.endsWith("_orders") ? reply({ Orders: [dispatch] }) :
+        reply([{ ...detail, SKU: "FUF22QZRWW", LPN: "FIXTURE-FREEZER" }, detail]), number, parts));
+    assert.deepEqual(model.candidates.map(c => c.lpn), ["FIXTURE-FREEZER"]);
+    await approveMissingLabels(empty.id, userId, { lane: model.lanes[0], reviewId: model.reviewId!, lpns: ["FIXTURE-FREEZER"] });
+    const recovered = (await getFinalsReportDetail(empty.id))!;
+    assert.equal(recovered.skippedNoLpnCount, 0);
+    assert.equal(recovered.summary.remainingCount, 1);
+    assert.equal(recovered.summary.scannedCount, 0);
+    assert.equal(recovered.items[0].lpn, "FIXTURE-FREEZER");
     await assert.rejects(lookup(), /active Final/);
   } finally {
     await prisma.finalsLpnReview.deleteMany({ where: { userId } });
@@ -140,7 +182,7 @@ test("recovery adds only reviewed labels to a locked Final and reconciles agains
     await prisma.finalsReport.deleteMany({ where: { createdByUserId: userId } });
     await prisma.routeManifestSnapshot.deleteMany({ where: { createdByUserId: userId } });
     await prisma.wmsInventorySync.deleteMany({ where: { syncedByUserId: userId } });
-    await prisma.wmsInventoryItem.deleteMany({ where: { lpn: { in: [original.LPN, detail.LPN, other] } } });
+    await prisma.wmsInventoryItem.deleteMany({ where: { lpn: { in: [original.LPN, detail.LPN, other, "FIXTURE-FREEZER"] } } });
     await prisma.user.deleteMany({ where: { id: userId } });
     await prisma.$disconnect();
   }

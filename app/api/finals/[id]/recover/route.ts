@@ -4,7 +4,7 @@ import { getSession } from "@/lib/auth";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { FinalsError } from "@/lib/finals";
-import { approveMissingLabels, recoveryRequest, reviewMissingOrder } from "@/lib/finals-recovery";
+import { decideManifestCheck, approveMissingLabels, recoveryRequest, reviewMissingOrder } from "@/lib/finals-recovery";
 import { lookupOrderLabels } from "@/lib/wms-order-inquiry";
 
 export const runtime = "nodejs";
@@ -19,6 +19,10 @@ export async function POST(req: NextRequest, context: { params: Promise<{ id: st
   if (!parsed.success) return fail("Choose a missing line and valid labels.", 400);
   const input = parsed.data;
   try {
+    if (input.action === "decide") {
+      const result = await decideManifestCheck(id, session.userId, input);
+      return NextResponse.json({ ok: true, result });
+    }
     if (input.action === "approve" || input.action === "approveBatch") {
       const result = await approveMissingLabels(id, session.userId, input.action === "approve" ? input : input.selections);
       return NextResponse.json({ ok: true, result });

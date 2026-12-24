@@ -1,3 +1,4 @@
+import { checklistRelations, manifestChecks } from "./finals-checklist";
 import { prisma } from "@/lib/db/warehouse";
 import { finalsBoardRoutes } from "./finals-board";
 
@@ -8,14 +9,10 @@ export async function getFinalsBoard(id: string) {
     where: { id },
     select: {
       id: true, dispatchDate: true, title: true, archivedAt: true, manifestRevision: true, amendmentCount: true,
-      manifestSnapshot: { select: { items: {
-        where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" },
-        select: { id: true, routeCode: true, driverName: true, stopNumber: true, customerOrderNumber: true, dwoNumber: true,
-          clientName: true, sku: true, description: true, qty: true, isServiceOrAccessory: true },
-      } } },
+      ...checklistRelations, generationSources: true,
       items: { where: { removedInAmendment: null }, orderBy: { lpn: "asc" }, select: {
         id: true, lane: true, routeCode: true, driverName: true, stopNumber: true, customerOrderNumber: true,
-        sku: true, description: true, lpn: true, inventoryStatus: true, finalizedAt: true, finalizedMethod: true, removedInAmendment: true,
+        sku: true, description: true, lpn: true, vendor: true, inventoryStatus: true, finalizedAt: true, finalizedMethod: true, removedInAmendment: true,
       } },
     },
   });
@@ -33,7 +30,7 @@ export async function getFinalsBoard(id: string) {
   const routes = finalsBoardRoutes(report.manifestSnapshot.items, report.items.map(item => ({
     ...item, finalizedAt: item.finalizedAt?.toISOString() ?? null,
     finalizedMethod: item.finalizedMethod === "manual_ui" ? "manual_ui" : item.finalizedMethod === "camera" ? "camera" : item.finalizedMethod === "scan" ? "scan" : null,
-  })), inventory);
+  })), inventory, manifestChecks(report));
   return {
     id: report.id, title: report.title, dispatchDate: report.dispatchDate, archived: !!report.archivedAt,
     revision: report.manifestRevision, latestRevision: latest?.revision ?? report.manifestRevision, amendments: report.amendmentCount,

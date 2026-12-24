@@ -48,7 +48,7 @@ export default function CreateFinal({ dates, today, tomorrow, initialDispatch }:
   }
 
   async function create() {
-    if (busy || !preview || !readiness?.ready || !counts?.lpns || step !== 2) return;
+    if (busy || !preview || !readiness?.ready || (!counts?.lpns && !counts?.missing) || step !== 2) return;
     setPending("Resolving staging lanes and saving the Final…");
     setError("");
     try {
@@ -144,11 +144,11 @@ export default function CreateFinal({ dates, today, tomorrow, initialDispatch }:
             </div>
           </section>
         ))}
-        {counts && !counts.lpns && <p className="tf-notice">No matching LPNs. Check the date and refresh inventory before creating a Final.</p>}
+        {counts && !counts.lpns && <p className="tf-notice">{counts.missing ? "No matching LPNs yet. Each physical line will need review." : "No physical lines on this manifest."}</p>}
       </>}
       <div className="tf-row sl-between">
         <button disabled={busy} onClick={check}>Check again</button>
-        <button className="tf-primary" disabled={busy || !readiness?.ready || !counts?.lpns} onClick={() => go(2)}>Review matches →</button>
+        <button className="tf-primary" disabled={busy || !readiness?.ready || (!counts?.lpns && !counts?.missing)} onClick={() => go(2)}>Review matches →</button>
       </div>
     </>}
     {step === 2 && preview && readiness?.ready && manifest && inventory && counts && <form className="tf-card" onSubmit={e => { e.preventDefault(); void create(); }}>
@@ -156,7 +156,7 @@ export default function CreateFinal({ dates, today, tomorrow, initialDispatch }:
       <p><strong>{counts.lpns} {counts.lpns === 1 ? "LPN" : "LPNs"} across {counts.routes} {counts.routes === 1 ? "route" : "routes"}</strong> matched by order and SKU or model number. Service and accessory lines skipped · {counts.services}</p>
       <p className="tf-notice tf-good">✓ All four sources checked · Manifest, WMS, Appliance DMP and STH/MARS</p>
       {counts.missing > 0 && <>
-        <div className="tf-notice">Lines missing LPNs · {counts.missing}. Use Look up in WMS on the Finals Board to recover labels. Only matched LPNs count toward progress.</div>
+        <div className="tf-notice">Lines needing review · {counts.missing}. Use Look up in WMS on the Finals Board to recover labels. Each unresolved line counts as one check until verified or excluded with a reason.</div>
         <details>
           <summary className="cursor-pointer">Review unmatched items ({preview.unmatched.length} of {counts.missing})</summary>
           <div className="sl-scroll"><table className="sl-table">

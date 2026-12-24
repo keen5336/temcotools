@@ -105,7 +105,7 @@ export const ACTIONS: readonly AppAction[] = [
   route("crew.codes.create", "Create a schedule code.", "write", "POST", "/api/crew-schedule/codes", createCodeSchema),
   route("crew.codes.update", "Edit a schedule code.", "write", "PATCH", "/api/crew-schedule/codes/[code]", updateCodeSchema),
   route("crew.import", "Import a schedule workbook. Use form.dryRun=true to preview and form.archiveInactive=false to keep inactive rows.", "write", "POST", "/api/crew-schedule/import", undefined, true),
-  route("finals.recover", "Look up missing labels on a connected WMS relay or approve a reviewed selection. Approval saves inventory and updates the Final.", "write", "POST", "/api/finals/[id]/recover", recoveryRequest),
+  route("finals.recover", "Look up missing labels in WMS, approve reviewed labels for inventory and the Final, or record a manifest check decision. Missing stays open.", "write", "POST", "/api/finals/[id]/recover", recoveryRequest),
   route("finals.list", "List Finals reports with total/lane completion percentages and available manifest dates.", "read", "GET", "/api/finals"),
   route("finals.create", "Create a new Finals report locking in the latest manifest for dispatchDate merged with WMS Inventory LPNs and lane assignments.", "write", "POST", "/api/finals", finalsCreateSchema),
   route("finals.get", "Read one Finals report with overall/per-lane percentages, all items, timestamps, scan vs manual UI indicators, and amendments.", "read", "GET", "/api/finals/[id]"),

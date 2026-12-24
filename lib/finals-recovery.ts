@@ -1,15 +1,47 @@
+import { checklistFields, lockFinal, manifestChecks } from "./finals-checklist";
 import { lanePools, routeGroup, sortOpenLanes, stagingConfig } from "./staging-lanes-core";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/db/warehouse";
 import { FinalsError } from "./finals";
-import { matchFinalsLines, UNASSIGNED_LANE } from "./finals-core";
+import { UNASSIGNED_LANE } from "./finals-core";
 import { labelSchema, type InquiryCandidate } from "./wms-order-inquiry";
 
 const id = z.string().trim().min(1).max(120);
 const selection = z.object({ reviewId: id, lane: id, lpns: z.array(labelSchema).min(1).max(500) }).strict();
 type Selection = z.infer<typeof selection>;
+const decision = z.object({
+  action: z.literal("decide"), manifestItemId: id, version: id,
+  choice: z.enum(["found", "excluded", "missing", "reopen"]), note: z.string().trim().max(300),
+}).strict();
+
+export async function decideManifestCheck(reportId: string, userId: string, input: z.infer<typeof decision>) {
+  if (input.choice !== "reopen" && !input.note.trim()) throw new FinalsError("Enter a verification note or reason.");
+  return prisma.$transaction(async tx => {
+    await lockFinal(tx, reportId);
+    const report = await tx.finalsReport.findUnique({
+      where: { id: reportId }, select: { ...checklistFields, archivedAt: true,
+        items: { ...checklistFields.items, select: { ...checklistFields.items.select, finalizedAt: true } } },
+    });
+    if (!report || report.archivedAt) throw stale();
+    const checks = manifestChecks(report);
+    const row = checks.find(i => i.manifestCheck?.manifestItemId === input.manifestItemId);
+    const check = row?.manifestCheck;
+    if (!row || !check || check.version !== input.version || (row.finalizedAt && input.choice !== "reopen")) throw stale();
+    const event = await tx.finalsScanLog.create({ data: {
+      reportId, lane: row.lane, method: "manifest", scannedValue: check.evidence, userId, outcome: input.choice,
+      message: [row.customerOrderNumber, row.sku, "Qty " + check.qty, input.note].filter(Boolean).join(" · "),
+      createdAt: new Date(Math.max(Date.now(), check.at ? Date.parse(check.at) + 1 : 0)),
+    } });
+    const complete = (input.choice === "found" || input.choice === "excluded") &&
+      checks.every(i => i === row || i.finalizedAt) && report.items.every(i => i.finalizedAt);
+    await tx.finalsReport.update({ where: { id: reportId }, data: { completedAt: complete ? event.createdAt : null } });
+    return { complete };
+  });
+}
+
 export const recoveryRequest = z.discriminatedUnion("action", [
+  decision,
   z.object({ action: z.literal("lookup"), manifestItemId: id, connectionId: id }).strict(),
   z.object({ action: z.literal("lookupOrder"), manifestItemId: id, connectionId: id, amendments: z.number().int().nonnegative() }).strict(),
   selection.extend({ action: z.literal("approve") }),
@@ -24,26 +56,30 @@ async function recoveryContext(db: Prisma.TransactionClient, reportId: string) {
     where: { id: reportId },
     select: {
       archivedAt: true, amendmentCount: true, manifestRevision: true,
-      manifestSnapshot: { select: { items: {
-        where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" },
-        select: { id: true, routeCode: true, stopNumber: true, driverName: true, customerOrderNumber: true,
-          sku: true, description: true, qty: true, clientName: true, dwoNumber: true, isServiceOrAccessory: true },
-      } } },
-      items: { where: { removedInAmendment: null }, orderBy: { lpn: "asc" },
-        select: { lane: true, routeCode: true, stopNumber: true, lpn: true, customerOrderNumber: true, sku: true } },
+      ...checklistFields,
     },
   });
   if (!report || report.archivedAt) throw new FinalsError("Open an active Final to recover labels.", 409);
   const manifest = report.manifestSnapshot.items;
-  const links = matchFinalsLines(manifest, report.items.map(i => ({ ...i, orderNumber: i.customerOrderNumber })),
-    (m, i) => key(i.routeCode) === key(m.routeCode) && i.stopNumber === m.stopNumber);
-  const missing = manifest.flatMap((line, i) => {
-    const remaining = line.qty - links[i].length;
-    return remaining > 0 ? [{ line, remaining }] : [];
+  const checks = manifestChecks(report);
+  const open = checks.filter(i => !i.finalizedAt);
+  const missing = open.map(i => {
+    const check = i.manifestCheck!;
+    const line = manifest.find(m => m.id === check.manifestItemId)!;
+    const skus = [key(line.sku)];
+    // Appliance manifests often put a numeric SKU in the SKU column and
+    // the WMS model at the start of the description. Never take a sibling SKU.
+    const model = key(line.description).split(/\s+/)[0];
+    if (/^\d+$/.test(skus[0]) && /^[A-Z0-9-]{4,}$/.test(model) && /[A-Z]/.test(model) && /[0-9]/.test(model)
+        && !manifest.some(m => key(m.customerOrderNumber) === key(line.customerOrderNumber) && key(m.sku) === model)) {
+      skus.push(model);
+    }
+    return { line, remaining: check.qty - check.matched, skus };
   });
-  const occupied = new Set(report.items.map(i => i.lane));
+  const occupied = new Set<string>();
   const routes = new Map<string, string[]>();
-  for (const item of report.items) {
+  for (const item of [...report.items, ...checks]) {
+    if (item.lane !== UNASSIGNED_LANE) occupied.add(item.lane);
     const route = key(item.routeCode);
     const lanes = routes.get(route) ?? [];
     if (item.lane !== UNASSIGNED_LANE && !lanes.includes(item.lane)) lanes.push(item.lane);
@@ -54,7 +90,7 @@ async function recoveryContext(db: Prisma.TransactionClient, reportId: string) {
     : [[], null] as const;
   const config = stagingConfig(saved);
   const pools = lanePools(sortOpenLanes(rules, config), config.doorZones);
-  const gaps = new Map(missing.map(({ line, remaining }) => {
+  const gaps = new Map(missing.map(({ line, remaining, skus }) => {
     const route = key(line.routeCode);
     const lanes = routes.get(route) ?? [];
     if (!lanes.length) {
@@ -64,7 +100,7 @@ async function recoveryContext(db: Prisma.TransactionClient, reportId: string) {
       lanes.push(...choices.filter(r => !occupied.has(r.lane)).map(r => r.lane));
       if (!lanes.length) lanes.push(UNASSIGNED_LANE);
     }
-    return [line.id, { line, remaining, lanes, route }];
+    return [line.id, { line, remaining, lanes, route, skus }];
   }));
   return { report, gaps, occupied, used: new Set(report.items.map(i => key(i.lpn))) };
 }
@@ -86,13 +122,13 @@ export async function reviewMissingOrder(reportId: string, manifestItemId: strin
   if (!order || !key(anchor.line.sku)) throw new FinalsError("Select a physical line with an order and SKU in this Final.");
   const targets = amendments === undefined ? [anchor] : [...gaps.values()].filter(g =>
     key(g.line.customerOrderNumber) === order && key(g.line.sku));
-  const labels = await lookup(order, [...new Set(targets.map(g => key(g.line.sku)))]);
+  const labels = await lookup(order, [...new Set(targets.flatMap(g => g.skus))]);
   const stored = await prisma.wmsInventoryItem.findMany({
     where: { lpn: { in: labels.map(c => c.lpn) } }, select: { lpn: true, orderNumber: true, sku: true },
   });
   const inventory = new Map(stored.map(row => [row.lpn, row]));
-  const results = targets.map(({ line, remaining, lanes, route }) => {
-    const matching = labels.filter(c => c.orderNumber === order && c.sku === key(line.sku));
+  const results = targets.map(({ line, remaining, lanes, route, skus }) => {
+    const matching = labels.filter(c => c.orderNumber === order && skus.includes(c.sku));
     const candidates = matching.filter(c => {
       const row = inventory.get(c.lpn);
       return !used.has(c.lpn) && (!row || compatible(row, c));
@@ -122,6 +158,7 @@ export async function approveMissingLabels(reportId: string, userId: string, inp
   const selections = Array.isArray(input) ? input : [input];
   if (!selections.length) throw new FinalsError("Select at least one label.");
   return prisma.$transaction(async tx => {
+    await lockFinal(tx, reportId);
     const { report, gaps, used, occupied } = await recoveryContext(tx, reportId);
     const reviews = await tx.finalsLpnReview.findMany({
       where: { id: { in: selections.map(s => s.reviewId) }, reportId, userId,
@@ -156,7 +193,7 @@ export async function approveMissingLabels(reportId: string, userId: string, inp
       const candidates = review.candidates as InquiryCandidate[];
       for (const lpn of lpns) {
         const candidate = candidates.find(c => c.lpn === lpn);
-        if (!candidate || candidate.orderNumber !== key(line.customerOrderNumber) || candidate.sku !== key(line.sku) || used.has(lpn)) throw stale();
+        if (!candidate || candidate.orderNumber !== key(line.customerOrderNumber) || !gap.skus.includes(candidate.sku) || used.has(lpn)) throw stale();
         used.add(lpn);
         const existing = inventory.get(lpn);
         if (existing && !compatible(existing, candidate)) throw stale();

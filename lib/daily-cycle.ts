@@ -1,3 +1,4 @@
+import { checklistFields, manifestChecks } from "./finals-checklist";
 import { warehouseDayRange } from "./warehouse-days";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db/warehouse";
@@ -69,9 +70,9 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boole
     where: { dispatchDate: dispatch, archivedAt: history ? undefined : null, createdAt: warehouseDayRange(day) },
     orderBy: [{ archivedAt: { sort: "desc", nulls: "first" } }, { createdAt: "desc" }, { id: "desc" }],
     select: {
-      id: true, archivedAt: true, createdAt: true, generationSources: true, createdByUser: { select: { displayName: true } },
+      ...checklistFields, id: true, archivedAt: true, createdAt: true, createdByUser: { select: { displayName: true } },
       items: { where: { removedInAmendment: null }, select: {
-        finalizedAt: true, finalizedByUser: { select: { displayName: true } },
+        ...checklistFields.items.select, finalizedAt: true, finalizedByUser: { select: { displayName: true } },
       } },
     },
   });
@@ -102,8 +103,11 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boole
   source("WMS inventory", "inventory", status?.inventoryReady, "/tools/inventory", "Update inventory");
   source("Appliance DMP", "dmp", status?.dmpReady, "/tools/dmp?dispatch=" + dispatch, "Morning sync needed");
   source("STH / MARS", "sth", status?.sthReady, "/tools/dmp/sth?dispatch=" + dispatch, "Morning sync needed");
-  const total = report?.items.length ?? 0;
-  const finished = report?.items.filter((i) => i.finalizedAt) ?? [];
+  const rows = report ? [...report.items, ...manifestChecks(report).map(i => ({
+    finalizedAt: i.finalizedAt ? new Date(i.finalizedAt) : null, finalizedByUser: { displayName: i.finalizedBy },
+  }))] : [];
+  const total = rows.length;
+  const finished = rows.filter(i => i.finalizedAt);
   const operators = [...new Set(finished.map((i) => i.finalizedByUser?.displayName).filter(Boolean))];
   const complete = total > 0 && finished.length === total;
   const steps: Step[] = [
@@ -113,7 +117,7 @@ async function finalsPhase(tx: Tx, day: string, dispatch: string, history: boole
         : status?.ready ? "Ready to generate" : "Check sources",
     },
     {
-      name: "Finalize all LPNs", done: complete, href,
+      name: "Complete all Finals checks", done: complete, href,
       at: complete ? finished.map((i) => i.finalizedAt!.toISOString()).sort().at(-1)! : null,
       detail: report ? [finished.length + " of " + total, ...operators].join(" · ") : "Waiting for Final",
     },

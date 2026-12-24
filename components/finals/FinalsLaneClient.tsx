@@ -1,4 +1,6 @@
 "use client";
+
+import { ManifestCheck } from "./ManifestCheck";
 import type { ScanTarget } from "@/lib/scan-match";
 
 import { useExperience } from "@/components/ExperienceProvider";
@@ -187,7 +189,7 @@ export default function FinalsLaneClient({
               ? "Already Finalized"
               : lastScan.result.outcome === "wrong_lane"
                 ? "Wrong Lane!"
-                : "Not in Final",
+                : "No matching label",
         detail: lastScan.result.message,
         value: lastScan.scannedValue,
       }
@@ -317,7 +319,7 @@ export default function FinalsLaneClient({
       {/* Focus-Free ScannerCapture (Same Tool as Pick Waves) */}
       {mobile && <ScannerCapture
         targets={targets} action="Check" key={lane}
-        autoActivate={!!laneSummary && !laneSummary.completed}
+        autoActivate={remainingItems.some(i => !i.manifestCheck)}
         title={lane}
         description={`Scan LPN barcodes staged in ${lane}. Items belonging to another lane will trigger a Wrong Lane warning.`}
         onScan={handleScan}
@@ -375,7 +377,7 @@ export default function FinalsLaneClient({
                 </div>
               ) : (
                 <div className="rounded-xl border-2 border-sky-400 bg-sky-950/50 p-4 text-center">
-                  <div className="text-2xl sm:text-3xl font-black text-sky-200">Not in this Final</div>
+                  <div className="text-2xl sm:text-3xl font-black text-sky-200">No matching label</div>
                   <div className="text-xs text-sky-300 mt-1 font-mono">{lastScan.scannedValue}</div>
                 </div>
               )
@@ -387,8 +389,10 @@ export default function FinalsLaneClient({
                 <span>
                   {remainingItems.length === 0
                     ? `All ${totalCount} items in ${lane} finalized!`
-                    : `Still Unscanned in ${lane} (${remainingItems.length})`}
+                    : `Checks left in ${lane} (${remainingItems.length})`}
                 </span>
+                {remainingItems.some(i => i.manifestCheck) && <button className="btn btn-sm" type="button"
+                  onClick={() => window.location.reload()}>Refresh labels</button>}
                 <span>{percent}%</span>
               </div>
               {remainingItems.length === 0 ? (
@@ -397,7 +401,9 @@ export default function FinalsLaneClient({
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {remainingItems.map((it) => (
+                  {remainingItems.map((it) => it.manifestCheck ? (
+                    <ManifestCheck key={it.id} id={initialReport.id} item={it} archived={!!archivedAt} disabled={busy}/>
+                  ) : (
                     <div
                       key={it.id}
                       className="rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 flex items-center justify-between gap-2 text-xs"
@@ -468,7 +474,9 @@ export default function FinalsLaneClient({
             </div>
           ) : (
             <div className="divide-y divide-base-200 border border-base-200 rounded-xl overflow-hidden">
-              {visibleItems.map((item) => (
+              {visibleItems.map((item) => item.manifestCheck ? (
+                <ManifestCheck key={item.id} id={initialReport.id} item={item} archived={!!archivedAt} disabled={busy}/>
+              ) : (
                 <button
                   key={item.id}
                   type="button"

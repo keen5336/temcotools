@@ -21,7 +21,7 @@ export function dailyStages(data: DailyCycle) {
     } else if (id === "finals" && data.finals?.total) {
       done = data.finals.finalized;
       total = data.finals.total;
-      unit = "LPNs finalized";
+      unit = "checks complete";
     } else if (id === "parts" && data.parts?.total) {
       done = data.parts.complete;
       total = data.parts.total;

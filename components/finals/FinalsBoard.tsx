@@ -1,5 +1,7 @@
 "use client";
 
+import { ManifestCheck } from "./ManifestCheck";
+
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -29,12 +31,12 @@ function RouteList({ route, href, board, stock, saved, gapsOnly }: {
   route: Route; href: string; board: FinalsBoardData; stock: ReturnType<typeof useFinalsInventory>; saved: (message: string) => void; gapsOnly: boolean;
 }) {
   const [remaining, setRemaining] = useState(false);
-  const lines = route.lines.filter(line => gapsOnly ? !line.item : !remaining || !line.item?.finalizedAt);
+  const lines = route.lines.filter(line => gapsOnly ? !line.item && !line.check?.finalizedAt : !remaining || !(line.item ?? line.check)?.finalizedAt);
   return <section className="fb-detail" aria-label={route.route + " items"}>
     <div className="tf-row sl-between">
       <div>
         <h3>{route.route} · {route.done - route.manual} scanned · {route.manual} manual</h3>
-        <p className="tf-muted">{route.remaining} {route.remaining === 1 ? "LPN" : "LPNs"} remaining{route.missing > 0 && " · " + route.missing + (route.missing === 1 ? " line missing labels" : " lines missing labels")}</p>
+        <p className="tf-muted">{route.remaining} {route.remaining === 1 ? "check" : "checks"} remaining{route.missing > 0 && " · " + route.missing + (route.missing === 1 ? " line to verify" : " lines to verify")}</p>
       </div>
       <div className="tf-row">
         {!gapsOnly && <label className="tf-row"><input type="checkbox" checked={remaining} onChange={e => setRemaining(e.target.checked)}/>Remaining only</label>}
@@ -60,15 +62,15 @@ function RouteList({ route, href, board, stock, saved, gapsOnly }: {
                 <div className="tf-muted">{description}</div>
               </td>
               <td>{item ? <><strong>{item.lpn}</strong><div className="tf-muted">{item.lane}</div></> : <>
-                <div className="fb-warning">{line.missingQty} missing</div>
-                {!board.archived && line.manifestItemId && <RecoverLabels id={board.id} line={line} connectionId={stock.connection?.id}
+                <div>Qty {line.check?.manifestCheck?.qty} · {line.check?.manifestCheck?.matched} LPNs</div>
+                {!board.archived && !line.check?.finalizedAt && line.manifestItemId && <RecoverLabels id={board.id} line={line} connectionId={stock.connection?.id}
                   disabled={stock.syncing} saved={saved}/>}
               </>}</td>
               <td>{item?.inventoryStatus || "—"}</td>
               <td>{newMatches.length ? newMatches.map(m => <div key={m.lpn}>New · {m.lpn} · {m.status}</div>) : status || (item ? "No matching record" : "—")}
                 {line.reportPending && <div className="fb-warning">Order Inquiry · Awaiting report</div>}
               </td>
-              <td>{!item ? "Needs LPN" : !item.finalizedAt ? "Remaining" : <>
+              <td>{line.check ? <ManifestCheck key={line.check.manifestCheck?.version} item={line.check} id={board.id} compact archived={board.archived} disabled={stock.syncing} saved={saved}/> : !item ? "Needs LPN" : !item.finalizedAt ? "Remaining" : <>
                 <strong>{item.finalizedMethod === "manual_ui" ? "Manual (UI)" : item.finalizedMethod === "camera" ? "Camera OCR" : "Scanned"}</strong>
                 <div className="tf-muted">{centralTime(item.finalizedAt)}</div>
               </>}</td>
@@ -175,7 +177,7 @@ export default function FinalsBoard({ initial }: { initial: FinalsBoardData }) {
       Manifest revision {board.latestRevision} is available. <Link className="tf-text-link" href={href}>Review amendments in the full report →</Link>
     </div>}
     <section className="fb-summary" aria-label="Finals progress">
-      <div className="fb-overall"><div className="tf-row sl-between"><b>{percent}%</b><span>{done} / {total} LPNs finalized</span></div>
+      <div className="fb-overall"><div className="tf-row sl-between"><b>{percent}%</b><span>{done} / {total} checks complete</span></div>
         <ProgressBar percent={percent}/>
       </div>
       <div><b>{total - done}</b>Remaining</div>
@@ -184,7 +186,7 @@ export default function FinalsBoard({ initial }: { initial: FinalsBoardData }) {
       <div><b>{counts[3]} / {routes.length}</b>Routes complete</div>
     </section>
     {missing > 0 && <div className="tf-notice tf-row sl-between">
-      <span><strong>{missing} manifest {missing === 1 ? "line needs" : "lines need"} LPNs.</strong> Scan totals include matched labels only.</span>
+      <span><strong>{missing} manifest {missing === 1 ? "line needs" : "lines need"} review.</strong> Recover labels or verify each line in lane.</span>
       <div className="tf-row">
         <button className="tf-small" onClick={() => { setFilter("Missing LPNs"); setSearch(""); }}>Show missing lines</button>
         {!board.archived && <BulkRecoverLabels board={board} connectionId={stock.connection?.id}
@@ -199,7 +201,7 @@ export default function FinalsBoard({ initial }: { initial: FinalsBoardData }) {
         <input type="search" value={search} aria-label="Search routes and items" onChange={e => setSearch(e.target.value)} placeholder="Route, driver, lane, order, SKU or LPN"/>
       </div>
       <div className="fb-columns fb-head" aria-hidden="true">
-        <span>Route / driver</span><span>Lane</span><span>Stops</span><span>WMS inventory</span><span>Finalized / LPNs</span><span>Remaining</span><span>Route status</span>
+        <span>Route / driver</span><span>Lane</span><span>Stops</span><span>WMS inventory</span><span>Done / checks</span><span>Remaining</span><span>Route status</span>
       </div>
       {visible.map(route => {
         const open = expanded === route.route;
@@ -210,7 +212,7 @@ export default function FinalsBoard({ initial }: { initial: FinalsBoardData }) {
             <span><span className="fb-mobile">Stops </span>{route.stops}</span>
             <span className="fb-statuses">
               {route.statuses.map(([status, count]) => <span key={status}>{count} {status}</span>)}
-              {!!route.missing && <span className="fb-warning">{route.missing} {route.missing === 1 ? "line" : "lines"} missing labels</span>}
+              {!!route.missing && <span className="fb-warning">{route.missing} {route.missing === 1 ? "line" : "lines"} to verify</span>}
               {!!route.unknown && <span className="fb-warning">{route.unknown} unverified</span>}
               {route.lanes.includes(UNASSIGNED_LANE) && <span className="fb-warning">Check lane</span>}
             </span>

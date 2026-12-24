@@ -192,6 +192,7 @@ export default function ScannerCapture({
   useEffect(() => {
     if (!active || mode !== "scanner" || settings || paused || !enabled) return;
     function keydown(event: KeyboardEvent) {
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) { clear(); return; }
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       if (!["Enter", "Escape", "Backspace"].includes(event.key) && event.key.length !== 1) return;
       event.preventDefault(); event.stopPropagation();

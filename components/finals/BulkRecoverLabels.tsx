@@ -46,7 +46,7 @@ export function BulkRecoverLabels({ board, connectionId, disabled, saved }: {
     const orders = new Map<string, string>();
     const skipped: string[] = [];
     for (const route of board.routes) for (const line of route.lines) {
-      if (line.item) continue;
+      if (line.item || line.check?.finalizedAt) continue;
       const order = line.order.trim().toUpperCase();
       if (!order || !line.manifestSku.trim() || !line.manifestItemId) {
         skipped.push(route.route + " · Stop " + line.stop + " · Missing order number or SKU");

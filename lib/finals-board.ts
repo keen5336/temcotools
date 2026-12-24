@@ -6,6 +6,7 @@ type BoardItem = Pick<FinalsItemLike, "id" | "lane" | "routeCode" | "stopNumber"
 
 export type BoardLine = {
   manifestItemId: string | null;
+  check?: FinalsItemLike;
   missingQty: number;
   reportPending: boolean;
   stop: number;
@@ -23,8 +24,8 @@ function key(value: string) {
 
 type BoardSource = FinalsManifestSourceItem & { id?: string };
 
-export function finalsBoardRoutes(manifest: BoardSource[], items: BoardItem[], inventory: InventoryStatus[]) {
-  const active = items.filter(item => item.removedInAmendment === null);
+export function finalsBoardRoutes(manifest: BoardSource[], items: BoardItem[], inventory: InventoryStatus[], checks: FinalsItemLike[] = []) {
+  const active = items.filter(item => item.removedInAmendment === null && item.lpn).sort((a,b) => a.lpn.localeCompare(b.lpn));
   const byLpn = new Map(inventory.map(row => [key(row.lpn), row]));
   // Reconstruct coverage only against the locked Final. A later sync can
   // change a displayed status, but can never substitute a different LPN.
@@ -46,6 +47,7 @@ export function finalsBoardRoutes(manifest: BoardSource[], items: BoardItem[], i
     const latest = item && byLpn.get(key(item.lpn));
     const same = item && latest && key(latest.orderNumber) === key(item.customerOrderNumber) && key(latest.sku) === key(item.sku);
     group.lines.push({
+      check: item ? undefined : checks.find(c => c.manifestCheck?.manifestItemId === source.id),
       manifestItemId: item ? null : source.id ?? null, missingQty, reportPending: !!(same && latest?.reportPending),
       order: source.customerOrderNumber, stop: source.stopNumber, manifestSku: source.sku,
       newMatches: candidates.map(({ lpn, status }) => ({ lpn, status })),
@@ -65,11 +67,11 @@ export function finalsBoardRoutes(manifest: BoardSource[], items: BoardItem[], i
 
   return [...routes].map(([route, { driver, lines }]) => {
     lines.sort((a, b) => a.stop - b.stop || a.order.localeCompare(b.order) || a.manifestSku.localeCompare(b.manifestSku));
-    const lpns = lines.flatMap(line => line.item ? [line.item] : []);
-    const lanes = [...new Set(lpns.map(item => item.lane))].sort(compareLanes);
-    const done = lpns.filter(item => item.finalizedAt).length;
-    const manual = lpns.filter(item => item.finalizedAt && item.finalizedMethod === "manual_ui").length;
-    const missing = lines.length - lpns.length;
+    const rows = lines.flatMap(line => line.item ? [line.item] : line.check ? [line.check] : []);
+    const lanes = [...new Set(rows.map(item => item.lane))].sort(compareLanes);
+    const done = rows.filter(item => item.finalizedAt).length;
+    const manual = rows.filter(item => item.finalizedAt && item.finalizedMethod === "manual_ui").length;
+    const missing = lines.filter(line => !line.item && !line.check?.finalizedAt).length;
     const unknown = lines.filter(line => line.item && !line.status).length;
     const needsReview = missing > 0 || unknown > 0 || lanes.includes(UNASSIGNED_LANE);
     const statuses = new Map<string, number>();
@@ -77,10 +79,10 @@ export function finalsBoardRoutes(manifest: BoardSource[], items: BoardItem[], i
       if (line.status) statuses.set(line.status, (statuses.get(line.status) ?? 0) + 1);
     }
     return {
-      route, driver, lanes, lines, stops: new Set(lines.map(line => line.stop)).size, total: lpns.length,
-      done, manual, missing, unknown, statuses: [...statuses.entries()], remaining: lpns.length - done,
-      percent: computePercent(done, lpns.length),
-      state: needsReview ? "Review" : done === lpns.length ? "Complete" : done ? "In progress" : "Not started",
+      route, driver, lanes, lines, stops: new Set(lines.map(line => line.stop)).size, total: lines.length,
+      done, manual, missing, unknown, statuses: [...statuses.entries()], remaining: lines.length - done,
+      percent: computePercent(done, lines.length),
+      state: needsReview ? "Review" : done === lines.length ? "Complete" : done ? "In progress" : "Not started",
     };
   }).sort((a, b) => a.route.localeCompare(b.route, "en", { numeric: true }));
 }

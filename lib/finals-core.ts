@@ -86,6 +86,11 @@ export type BuiltFinalsResult = {
 export type FinalsMethod = "scan" | "manual_ui" | "camera";
 
 export type FinalsItemLike = {
+  manifestCheck?: {
+    manifestItemId: string; matched: number; qty: number; pallet: boolean;
+    state: "open" | "found" | "missing" | "excluded"; by: string | null; at: string | null;
+    version: string; evidence: string;
+  };
   id: string;
   lane: string;
   routeCode: string;
@@ -183,7 +188,8 @@ export function matchFinalsLines<
   const links = lines.map((): T[] => []);
   for (const pass of ["exact", "model", "description"]) {
     lines.forEach((line, index) => {
-      if (line.isServiceOrAccessory || links[index].length) return;
+      if (line.isServiceOrAccessory || links[index].length >= Math.max(1, line.qty || 1)) return;
+      if (pass === "description" && links[index].length) return;
       const order = line.customerOrderNumber.trim().toUpperCase();
       const description = line.description.trim().toUpperCase();
       const matches = (byOrder.get(order) ?? []).filter(row => {
@@ -281,7 +287,7 @@ export function buildFinalsItemsFromManifest(options: {
 export function computePercent(finalized: number, total: number): number {
   if (total <= 0) return 0;
   if (finalized >= total) return 100;
-  return Math.round((finalized / total) * 100);
+  return Math.min(99, Math.round((finalized / total) * 100));
 }
 
 export function summarizeFinalsItems(items: readonly FinalsItemLike[]): FinalsOverallSummary {
@@ -403,7 +409,7 @@ export function matchFinalsScan<
   const needle = options.scannedValue.trim().toUpperCase();
   if (!needle) return { outcome: "not_in_final", item: null };
 
-  const active = options.items.filter((i) => i.removedInAmendment === null);
+  const active = options.items.filter((i) => i.removedInAmendment === null && i.lpn.trim());
   const currentLaneUp = options.currentLane?.trim().toUpperCase() || null;
 
   // Match priority: exact LPN -> tracking number -> customer order number
@@ -519,7 +525,7 @@ export function finalsItemsToCsv(items: readonly FinalsItemLike[]): string {
     "Finalized At",
     "Finalized By",
     "Manual Note",
-    "Amendment",
+    "Amendment", "Manifest Qty", "Matched LPNs", "Last review", "Reviewer",
   ];
   const rows = [header.join(",")];
   for (const item of items) {
@@ -551,12 +557,12 @@ export function finalsItemsToCsv(items: readonly FinalsItemLike[]): string {
         item.clientName,
         item.sku,
         item.description,
-        status,
+        item.manifestCheck ? "Manifest · " + item.manifestCheck.state : status,
         method,
         item.finalizedAt ?? "",
         item.finalizedBy ?? "",
         item.manualNote ?? "",
-        amend,
+        amend, item.manifestCheck?.qty ?? '', item.manifestCheck?.matched ?? '', item.manifestCheck?.at ?? '', item.manifestCheck?.by ?? '',
       ]
         .map(csvCell)
         .join(","),

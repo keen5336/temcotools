@@ -16,7 +16,7 @@ export default async function FinalsLanePage({
   const report = await getFinalsReportDetail(id);
   if (!report) notFound();
 
-  const targets = await withScanAliases(report.items.filter(i => i.removedInAmendment === null).map(item => ({
+  const targets = await withScanAliases(report.items.filter(i => !i.manifestCheck && i.removedInAmendment === null).map(item => ({
     id: item.id, kind: "LPN", value: item.lpn, order: item.customerOrderNumber, tracking: item.trackingNumber,
     sku: item.sku, location: item.lane, detail: item.description,
   })), report.manifestSnapshotId);

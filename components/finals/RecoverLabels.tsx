@@ -5,7 +5,7 @@ import type { BoardLine } from "@/lib/finals-board";
 import type { RecoveryReview } from "@/lib/finals-recovery";
 
 export function RecoverLabels({ id, line, connectionId, disabled, saved }: {
-  id: string; line: BoardLine; connectionId?: string; disabled: boolean; saved: (message: string) => void;
+  id: string; line: Pick<BoardLine, "manifestItemId" | "order" | "manifestSku" | "description" | "stop">; connectionId?: string; disabled: boolean; saved: (message: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState<RecoveryReview | null>(null);
@@ -52,9 +52,9 @@ export function RecoverLabels({ id, line, connectionId, disabled, saved }: {
 
   if (!line.order || !line.manifestSku) return <>Order and SKU required</>;
   return <>
-    <button className="tf-small" disabled={busy || disabled || !connectionId} onClick={() => void submit("lookup")}>Look up in WMS</button>
-    <dialog ref={dialog} className="fb-recover" aria-label="Review missing LPNs" onCancel={e => { if (busy) e.preventDefault(); }}>
-      <div className="fb-review">
+    <button className="tf-small btn btn-sm btn-outline" disabled={busy || disabled || !connectionId} onClick={() => void submit("lookup")}>Look up in WMS</button>
+    <dialog ref={dialog} className="fb-recover m-auto max-h-[90dvh] w-[min(94vw,34rem)] rounded-xl bg-base-100 text-base-content backdrop:bg-black/60" aria-label="Review missing LPNs" onCancel={e => { if (busy) e.preventDefault(); }}>
+      <div className="fb-review p-4 space-y-3">
         <div>
           <div className="tf-muted">WMS Order Inquiry · Stop {line.stop}</div>
           <h2>Order {line.order}</h2>
@@ -66,8 +66,8 @@ export function RecoverLabels({ id, line, connectionId, disabled, saved }: {
           No matching LPNs to add for this order and SKU. Check WMS or try again after the ASN arrives. Nothing was added.
         </p> : <>
           <p>Choose up to {review.remaining} {review.remaining === 1 ? "label" : "labels"} for this line.</p>
-          <div className="fb-choices">
-            {review.candidates.map(c => <label key={c.lpn}>
+          <div className="fb-choices grid gap-3">
+            {review.candidates.map(c => <label className="flex items-center gap-2" key={c.lpn}>
               <input type="checkbox" checked={selected.includes(c.lpn)} disabled={busy || (!selected.includes(c.lpn) && selected.length >= review.remaining)}
                 onChange={e => setSelected(e.target.checked ? [...selected, c.lpn] : selected.filter(v => v !== c.lpn))}/>
               <span><strong>{c.lpn}</strong> · {c.status}
@@ -84,9 +84,9 @@ export function RecoverLabels({ id, line, connectionId, disabled, saved }: {
           <p className="tf-muted">This adds the selected LPNs to this Final as an amendment. Inventory tracks new labels separately until they appear in the LPN report. You still need to scan them in lane.</p>
         </>)}
         {!!review?.excluded && <p className="tf-muted">{review.excluded} already on this Final or in conflict with saved inventory.</p>}
-        <div className="tf-row sl-between">
-          <button disabled={busy} onClick={() => dialog.current?.close()}>Close</button>
-          {review?.reviewId && <button className="tf-primary" disabled={busy || !selected.length || !lane}
+        <div className="tf-row sl-between flex gap-2 flex-wrap">
+          <button className="btn btn-sm" disabled={busy} onClick={() => dialog.current?.close()}>Close</button>
+          {review?.reviewId && <button className="tf-primary btn btn-primary btn-sm" disabled={busy || !selected.length || !lane}
             onClick={() => void submit("approve")}>Save to Inventory &amp; Final</button>}
         </div>
       </div>

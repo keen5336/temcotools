@@ -1,5 +1,7 @@
 "use client";
 
+import { ManifestCheck } from "./ManifestCheck";
+
 import { useExperience } from "@/components/ExperienceProvider";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -205,8 +207,8 @@ export default function FinalsReportClient({
     <Link className="link link-primary text-sm" href="/tools/finals">← All Finals</Link>
     {!report.archivedAt && <Link className="btn btn-sm btn-outline ml-3" href={"/tools/parts?id=" + encodeURIComponent(report.id)}>Parts</Link>}
     <h1 className="text-xl font-bold break-words">{report.title}</h1>
-    <p>{report.archivedAt ? "Archived" : "Choose a lane"} · {report.summary.remainingCount} LPNs left</p>
-    {report.summary.lanes.length === 0 && <p>No lanes with LPNs in this Final.</p>}
+    <p>{report.archivedAt ? "Archived" : "Choose a lane"} · {report.summary.remainingCount} checks left</p>
+    {report.summary.lanes.length === 0 && <p>No lanes in this Final.</p>}
     {report.summary.lanes.map(lane =>
       <Link key={lane.lane} href={"/tools/finals/" + encodeURIComponent(report.id) + "/lanes/" + encodeURIComponent(lane.lane)}
         className="flex justify-between items-center gap-3 rounded-xl border border-base-300 bg-base-100 p-3">
@@ -334,7 +336,7 @@ export default function FinalsReportClient({
               </span>
               <div>
                 <div className="text-sm font-semibold">
-                  {report.summary.finalizedCount} of {report.summary.totalItems} LPNs Finalized
+                  {report.summary.finalizedCount} of {report.summary.totalItems} checks complete
                 </div>
                 <div className="text-xs text-base-content/65">
                   {report.summary.completedLaneCount} of {report.summary.laneCount} lanes complete ·{" "}
@@ -368,7 +370,7 @@ export default function FinalsReportClient({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-base-content/65">
             <span>
               Skipped {report.skippedServiceCount} service/accessory lines
-              {report.skippedNoLpnCount > 0 ? ` · ${report.skippedNoLpnCount} manifest lines without an LPN` : ""}
+              {report.skippedNoLpnCount > 0 ? ` · ${report.skippedNoLpnCount} manifest lines to verify` : ""}
               {report.summary.removedCount > 0 ? ` · ${report.summary.removedCount} removed by amendment` : ""}
             </span>
             {report.inventorySync && (
@@ -528,6 +530,9 @@ export default function FinalsReportClient({
               </thead>
               <tbody>
                 {filteredItems.map((item) => {
+                  if (item.manifestCheck) return <tr key={item.id}>
+                    <td>{item.lane}</td><td colSpan={9}><ManifestCheck id={report.id} item={item} archived={!!report.archivedAt}/></td>
+                  </tr>;
                   const isRemoved = item.removedInAmendment !== null;
                   return (
                     <tr
