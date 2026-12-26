@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DOMParser } from "@xmldom/xmldom";
-import { plannerPage, assertPlannerDate, plannerForm } from "./planner-dashboard.mjs";
-import { plannerSchedule, plannerXml, readPlannerManifest } from "./planner-manifest.mjs";
+import { plannerPage, assertPlannerDate, plannerForm, plannerSpecificDate, selectPlannerView } from "./planner-dashboard.mjs";
+import { plannerSchedule, dispatchSchedule, scheduleForDate, plannerXml, readPlannerManifest } from "./planner-manifest.mjs";
 
 const date = "2026-12-28";
 const attrs = 'ScheduleKey="' + plannerSchedule + '" ResourceKey="3PLShakopee_08" RouteID="10" NumberOfStops="3"';
@@ -78,4 +78,71 @@ test("reject Dispatch, partial pages, changed dates, missing fields and mismatch
     [board, "<Result/>"],
   ]) await assert.rejects(read(b, d));
   assert.throws(() => parse("<!DOCTYPE html><html/>"));
+});
+
+const range = day => day + "T00:00:00|" + day + "T23:59:59";
+const current = { STKN: "fixture", MenuID: "Home.Dashboard", CompanyName: "test",
+  CurrentScheduleKey: dispatchSchedule, GolbalDTFilterRange: range("2026-12-26") };
+const switched = '<Result><Cookie CurrentScheduleKey="' + plannerSchedule + '" ScheduleType="2" GolbalDTFilterRange="' + range(date) + '"/></Result>';
+function viewHtml(menu, fields) {
+  return "<script>var cookies = " + JSON.stringify({ ...current, MenuID: menu, Page: menu,
+    CurrentScheduleKey: plannerSchedule, TargetScheduleKey: plannerSchedule, ...fields }) + ";</script>";
+}
+
+test("Central dates route to the correct board and only accept corresponding details", async () => {
+  assert.equal(scheduleForDate("2026-12-26", "2026-12-26"), dispatchSchedule);
+  assert.equal(scheduleForDate(date, "2026-12-26"), plannerSchedule);
+  assert.throws(() => scheduleForDate("2026-12-25", "2026-12-26"));
+  assert.throws(() => scheduleForDate("2026-02-30", "2026-02-21"));
+  const dispatch = (kind) => parse((kind === "board" ? board : details).replaceAll(plannerSchedule, dispatchSchedule));
+  assert.equal((await readPlannerManifest(date, dispatch, () => {}, dispatchSchedule)).routes.length, 1);
+  await assert.rejects(readPlannerManifest(date, dispatch, () => {}, plannerSchedule), /wrong schedule/);
+  await assert.rejects(readPlannerManifest(date, kind => kind === "board" ? dispatch(kind) : parse(details), () => {}, dispatchSchedule));
+});
+
+test("SwitchSchedule remembers the Planning day and needs no filter save when it matches", async () => {
+  let count = 0;
+  const post = async form => {
+    count++;
+    assert.equal(form.get("ServerCommandTask"), "SwitchSchedule");
+    assert.equal(form.get("SelectedScheduleKey"), plannerSchedule);
+    return switched;
+  };
+  const view = await selectPlannerView(current, date, plannerSchedule, post, () => {}, DOMParser);
+  assert.equal(view.CurrentScheduleKey, plannerSchedule);
+  assert.equal(view.GolbalDTFilterRange, range(date));
+  assert.deepEqual(await selectPlannerView({ ...current, ...view }, date, plannerSchedule, post, () => {}, DOMParser), {});
+  assert.equal(count, 1);
+  await assert.rejects(selectPlannerView(current, date, plannerSchedule, async () => "<Result/>", () => {}, DOMParser));
+});
+
+test("another Planning date uses the session filter and verifies the refreshed dashboard", async () => {
+  const filter = "DataFilters.Filtering.Filtering";
+  const target = "2026-12-30";
+  const dashboard = day => viewHtml("Home.Dashboard", { GolbalDTFilterRange: range(day) });
+  const run = async (final, requests) => {
+    const responses = [switched, viewHtml(filter, { FilterID: "" }), viewHtml(filter, { FilterID: "42", LastCommand: "Save" }), final];
+    return selectPlannerView(current, target, plannerSchedule, async form => {
+      requests.push(Object.fromEntries(form));
+      return responses.shift();
+    }, () => {}, DOMParser);
+  };
+  const calls = [];
+  const result = await run(dashboard(target), calls);
+  assert.equal(result.GolbalDTFilterRange, range(target));
+  assert.equal(calls[1].Page, filter);
+  assert.equal(calls[2].Command, "Save");
+  assert.equal(calls[2].SpecificDate, "12/30/2026");
+  assert.equal(calls[2]["SpecificDate UTC"], "2026-12-30T06:00:00");
+  assert.equal(calls[3].FilterID, "42");
+  assert.equal(calls[3].Page, "Home.Dashboard");
+  assert.equal(calls.filter(c => c.Command === "Save").length, 1);
+  await assert.rejects(run(dashboard(date), []));
+  await assert.rejects(run("<html>Login</html>", []));
+  await assert.rejects(run(dashboard(target).replaceAll(plannerSchedule, dispatchSchedule), []));
+});
+
+test("Central midnight on clock change days uses the offset before the change", () => {
+  assert.equal(plannerSpecificDate("2026-03-08")["SpecificDate UTC"], "2026-03-08T06:00:00");
+  assert.equal(plannerSpecificDate("2026-11-01")["SpecificDate UTC"], "2026-11-01T05:00:00");
 });

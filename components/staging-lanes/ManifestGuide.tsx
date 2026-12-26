@@ -7,23 +7,22 @@ export default function ManifestGuide({ date }: { date: string }) {
       <div className="sl-guide">
         <article>
           <div className="sl-example" aria-hidden="true">
-            <b>Data Filters / Filtering</b>
-            <div>Schedule <strong>MDO3PLShakopee_Planning</strong></div>
-            <div>Type <strong>Specific Date</strong></div>
-            <div>Date <mark>{selected}</mark></div>
+            <b>Route Planner dashboard</b>
+            <div>★ &nbsp; Connect Temco</div>
+            <div className="sl-menu">Actions ↗</div>
           </div>
-          <h3>1. Check the schedule</h3>
-          <p>Sign in to Route Planner and open <strong>Data Filters</strong>. Select the Shakopee planning schedule and <strong>Specific Date</strong>. Choose {selected}, then save.</p>
+          <h3>1. Open the dashboard</h3>
+          <p>Sign in to Route Planner and click <strong>Connect Temco</strong> in your bookmarks bar. Open <strong>Actions</strong>.</p>
         </article>
         <article>
           <div className="sl-example" aria-hidden="true">
-            <b>★ &nbsp; Connect Temco</b>
-            <div>Actions ↗ &nbsp; · &nbsp; Sync manifest</div>
+            <b>Sync manifest</b>
+            <div>Today · Dispatch &nbsp; / &nbsp; Future · Planning</div>
             <div>Dispatch date &nbsp; {selected}</div>
             <div className="sl-menu">Preview manifest</div>
           </div>
           <h3>2. Preview the dashboard</h3>
-          <p>On the dashboard, click <strong>Connect Temco</strong> in your bookmarks bar. Open <strong>Actions</strong>, check the date and choose <strong>Preview manifest</strong>. The preview includes trucks still waiting for drivers.</p>
+          <p>Choose {selected} and click <strong>Preview manifest</strong>. Route Planner switches to Dispatch for today or Planning for a future date and stays on that view.</p>
         </article>
         <article>
           <div className="sl-example" aria-hidden="true">
@@ -38,7 +37,7 @@ export default function ManifestGuide({ date }: { date: string }) {
       </div>
       <details>
         <summary>Use the printed report instead</summary>
-        <p>In Routes, select all drivers for the day. Right-click and choose <strong>Print Route Manifest</strong>. On the report, click <strong>Connect Temco</strong>, check the preview and choose <strong>Load Manifest to Temco</strong>.</p>
+        <p>Check the schedule and date in Data Filters. In Routes, select all drivers for the day. Right-click and choose <strong>Print Route Manifest</strong>. On the report, click <strong>Connect Temco</strong>, check the preview and choose <strong>Load Manifest to Temco</strong>.</p>
       </details>
     </section>
   );

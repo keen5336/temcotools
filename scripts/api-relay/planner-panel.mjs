@@ -47,7 +47,8 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
   controls.replaceChildren(confirm, backup);
   dates.replaceChildren(date, todayButton, tomorrowButton);
   dates.hidden = page.kind !== "dashboard";
-  date.value = page.date || tomorrow;
+  date.min = today;
+  date.value = page.schedule === plannerSchedule && page.date > today ? page.date : tomorrow;
   const status = value => { note.textContent = value; };
   let preview, busy = false, saved = false;
   const progress = index => {
@@ -59,15 +60,17 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
       return li;
     }));
   };
-  const ready = () => page.kind === "dashboard" && page.schedule === plannerSchedule && date.value && date.value === page.date;
   function update() {
-    const wrongFilter = !print && !ready();
-    const openFilters = page.kind === "dashboard" && wrongFilter && typeof page.frame.fR === "function";
+    const valid = page.kind === "dashboard" && date.validity.valid;
+    const current = valid && plannerPage();
+    const schedule = valid && scheduleForDate(date.value, today);
+    const target = schedule === dispatchSchedule ? "Dispatch" : "Planning";
+    const change = valid && (current.date !== date.value || current.schedule !== schedule);
     progress(saved ? 3 : preview ? 1 : 0);
     date.disabled = todayButton.disabled = tomorrowButton.disabled = backup.disabled = busy;
-    confirm.disabled = busy || saved || (print ? !preview : wrongFilter && !openFilters);
+    confirm.disabled = busy || saved || (print ? !preview : !valid);
     confirm.textContent = busy ? (preview ? "Saving…" : "Reading routes…") : saved ? "Saved ✓" :
-      print ? "Load Manifest to Temco" : preview ? "Save manifest to Temco" : openFilters ? "Open Data Filters" : wrongFilter ? "Waiting for Planning" : "Preview manifest";
+      print ? "Load Manifest to Temco" : preview ? "Save manifest to Temco" : "Preview manifest";
     backup.hidden = print || !preview;
     backup.textContent = "Refresh preview";
     results.hidden = !output.childElementCount;
@@ -75,11 +78,12 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
       saved ? "Manifest synced" : preview ? "Review all routes for " + date.value : "Which dispatch date are you preparing for?";
     help.textContent = print ? "This imports only the routes in this report. Check the date and selected drivers before saving." :
       page.kind === "unknown" ? "Run Connect Temco on the signed-in dashboard or on a Print Route Manifest report." :
-      wrongFilter ? "In Data Filters, choose " + plannerSchedule + " and Specific Date " + (date.value || "for one day") +
-        ". Save, then run Connect Temco again. Your dashboard currently shows " + page.schedule + " · " + (page.date || "multiple dates") + "." :
+      !valid ? "Choose today for Dispatch or a future date for Planning." :
       saved ? "Return to TemcoTools to continue." :
       preview ? "Check the route count and driver assignments. Saving updates Manifest Manager for this date." :
-      "Shakopee Planning · Includes every truck with deliveries, even without a driver. No row selection or printing needed.";
+      change ? "Preview switches your Route Planner session to Shakopee " + target + " for " + date.value +
+        ". The dashboard will stay on this date. Your routes won’t be edited." :
+      "Shakopee " + target + " · Includes every truck with deliveries, even without a driver. No row selection or printing needed.";
   }
   function show(payload) {
     const stops = payload.routes.flatMap(r => r.stops);
@@ -113,20 +117,17 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
   backup.onclick = () => { reset(date.value); confirm.click(); };
   confirm.onclick = async () => {
     if (busy || saved) return;
-    if (!print && !ready()) {
-      page.frame.fR("DataFilters.Filtering.Filtering", 3, "RP");
-      return;
-    }
+    if (!print && !date.reportValidity()) return;
     busy = true;
     update();
     try {
       if (!preview) {
-        show(await previewPlanning(page, date.value, status, controller.signal));
+        show(await previewPlanning(page, date.value, scheduleForDate(date.value, today), status, controller.signal));
         status("Preview ready. Nothing saved yet.");
       } else {
         const current = plannerPage();
         if (current.doc !== page.doc || current.kind !== page.kind) throw new Error("The page changed. Run Connect Temco again.");
-        if (!print) assertPlannerDate(current, preview.manifestDate);
+        if (!print) assertPlannerDate(current, preview.manifestDate, scheduleForDate(preview.manifestDate, today));
         status("Waiting for TemcoTools. Keep both windows open.");
         progress(print ? 1 : 2);
         const { snapshot, unchanged, diffSummary } = await savePlannerManifest(config, preview, controller.signal);

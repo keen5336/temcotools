@@ -1,5 +1,5 @@
 import { plannerBoardColumns, plannerDetailColumns } from "./planner-columns.mjs";
-import { plannerSchedule, readPlannerManifest, plannerXml } from "./planner-manifest.mjs";
+import { plannerSchedule, dispatchSchedule, readPlannerManifest, plannerXml } from "./planner-manifest.mjs";
 
 // Both screens are served from /RP/. Inspect the signed-in document and
 // same-origin frames only. Never use the opener (it may be a different date).
@@ -31,7 +31,9 @@ export function plannerForm(c, kind, value) {
   if (!c.STKN || !c.CompanyName || c.MenuID !== "Home.Dashboard") {
     throw new Error("Refresh Route Planner and open Connect Temco on the dashboard again.");
   }
-  const fields = kind === "board" ? {
+  const fields = kind === "schedule" ? {
+    ServerCommandTask: "SwitchSchedule", SelectedScheduleKey: value,
+  } : kind === "board" ? {
     ServerCommandTask: "GetHomePageData", CommandNames: "PageRoutes",
     routesTree_SortBy: "FWRoute.ProjectedEndDate", routesTree_SortOrder: 1,
     routesTree_PageNumber: value, routesTree_SelCol: plannerBoardColumns, routesTree_PageSize: 30, routesTree_FilterType: 5,
@@ -47,29 +49,151 @@ export function plannerForm(c, kind, value) {
   });
 }
 
-export function assertPlannerDate(page, date) {
-  if (page.kind !== "dashboard" || page.schedule !== plannerSchedule || !date || page.date !== date) {
-    throw new Error("In Route Planner, set Data Filters to Shakopee Planning and Specific Date " + date +
-      ". Save, then run Connect Temco again.");
+export function assertPlannerDate(page, date, schedule = plannerSchedule) {
+  if (page.kind !== "dashboard" || page.schedule !== schedule || !date || page.date !== date) {
+    throw new Error("The Route Planner schedule or date changed. Refresh and preview again.");
   }
 }
 
-export async function previewPlanning(page, date, progress, signal) {
-  const verify = () => {
-    const current = plannerPage();
-    assertPlannerDate(current, date);
-    if (current.doc !== page.doc) throw new Error("Dashboard changed. Open Connect Temco again.");
+const filterPage = "DataFilters.Filtering.Filtering";
+const dateSelectionError = "Route Planner did not confirm the requested date. Refresh the dashboard and check Data Filters.";
+
+// These are the same form posts made by Specific Date. Reuse the signed-in
+// session's form state on /RP/ only. Never render or execute the returned HTML.
+function plannerFormState(html, menu, schedule) {
+  const match = html.match(/\bvar cookies\s*=\s*(\{[^\r\n]*?\})\s*;\s*<\/script>/i);
+  let state;
+  try { state = match && JSON.parse(match[1]); } catch { /* invalid or expired session */ }
+  if (!state?.STKN || state.MenuID !== menu || state.Page !== menu || state.CurrentScheduleKey !== schedule ||
+      (menu === filterPage && state.TargetScheduleKey !== schedule)) throw new Error(dateSelectionError);
+  return state;
+}
+
+export function plannerSpecificDate(date) {
+  const [year, month, day] = date.split("-");
+  // At 00:00 Central use the offset before any 02:00 DST transition.
+  const centralHour = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago", hour: "2-digit", hourCycle: "h23",
+  }).format(new Date(date + "T06:00:00Z"));
+  return {
+    DateFilterSelect: "7", SpecificDate: [month, day, year].join("/"),
+    "SpecificDate en-us": date + "T00:00:00",
+    "SpecificDate UTC": date + (centralHour === "01" ? "T05:00:00" : "T06:00:00"),
   };
-  const payload = await readPlannerManifest(date, async (kind, value) => {
-    verify();
-    const body = plannerForm(page.frame.cookies, kind, value);
+}
+
+function plannerStateForm(state, fields) {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...state, ...fields })) {
+    if (typeof value === "string") form.set(key, value);
+  }
+  return form;
+}
+
+async function setPlannerDate(state, schedule, date, post) {
+  const form = plannerFormState(await post(plannerStateForm(state, {
+    Page: filterPage, MenuID: "Home.Dashboard", Command: "", CommandLabel: "",
+    RequestingPageID: "Home.Dashboard", WindowName: "windowPopup",
+    RequestingWindowName: "windowMain", TargetWindow: "windowPopup",
+    UIF_RefContextFields: "PageID=Home.Dashboard;ContextFields=1;",
+  })), filterPage, schedule);
+  const specific = plannerSpecificDate(date);
+  const saved = plannerFormState(await post(plannerStateForm(form, {
+    Command: "Save", CommandLabel: "Save", RequestingWindowName: "windowPopup",
+    TargetWindow: "windowPopup", UIF_ignore: "", ...specific,
+  })), filterPage, schedule);
+  if (!saved.FilterID || saved.LastCommand !== "Save") throw new Error(dateSelectionError);
+  // Finish the normal filter round trip without navigating away from the relay.
+  return plannerFormState(await post(plannerStateForm(saved, {
+    Page: "Home.Dashboard", WindowName: "windowMain", TargetWindow: "windowMain",
+    SpecificDate: specific.SpecificDate, DateFilterSelect: specific.DateFilterSelect,
+  })), "Home.Dashboard", schedule);
+}
+
+export async function selectPlannerView(c, date, schedule, post, progress, Parser = DOMParser) {
+  if (![plannerSchedule, dispatchSchedule].includes(schedule)) throw new Error(dateSelectionError);
+  const state = { ...c };
+  const view = {};
+  if (state.CurrentScheduleKey !== schedule) {
+    progress("Switching Route Planner to " + (schedule === dispatchSchedule ? "Dispatch" : "Planning") + "…");
+    const xml = plannerXml(await post(plannerForm(c, "schedule", schedule)), Parser);
+    const cookie = xml.getElementsByTagName("Cookie")[0];
+    if (cookie?.getAttribute("CurrentScheduleKey") !== schedule || !cookie.getAttribute("GolbalDTFilterRange")) {
+      throw new Error(dateSelectionError);
+    }
+    // Mirror the small set of dashboard fields returned by SwitchSchedule.
+    for (const key of ["CurrentScheduleKey", "ScheduleType", "GolbalDTFilterRange", "UseTerritoryAssignment",
+      "UseLinkOrders", "DisableOptAll", "MinTemperature", "MaxTemperature", "UseDefLocForSimpleOrder",
+      "UseLoadOptimizationCheck", "EnablePublishToWGLN", "EnablePublishToLocal", "EnablePublishMessage",
+      "EnablePublishDirections"]) {
+      if (cookie.hasAttribute(key)) view[key] = cookie.getAttribute(key);
+    }
+    if (view.ScheduleType) view.CurrentScheduleType = view.ScheduleType;
+    Object.assign(state, view);
+  }
+  const range = date + "T00:00:00|" + date + "T23:59:59";
+  if (state.GolbalDTFilterRange !== range) {
+    progress("Selecting " + date + " in Route Planner…");
+    const selected = await setPlannerDate(state, schedule, date, post);
+    if (selected.GolbalDTFilterRange !== range) throw new Error(dateSelectionError);
+    view.GolbalDTFilterRange = range;
+  }
+  return view;
+}
+
+function showPlannerView(frame, view) {
+  if (!Object.keys(view).length) return;
+  const page = frame.page;
+  for (const [key, value] of Object.entries(view)) {
+    if (page?.setCookie) page.setCookie(key, value);
+    else frame.cookies[key] = value;
+  }
+  // Refresh the dashboard behind Actions using its native switch handlers.
+  if (view.CurrentScheduleKey) page?.switchScheduleWidget?.jSelectField?.val(view.CurrentScheduleKey);
+  page.FILTER_CHANGED = true;
+  page.reset();
+  if (view.CurrentScheduleKey) page.switchScheduleHandle?.();
+  if (page.getWholePageTitle) page.setupMainWidnowPageTitle?.(page.getWholePageTitle(), true);
+  page.switchScheduleWidget?.setSubHeadingText?.();
+  page.quickFindWidget?.hide?.();
+  page.closeBottomWindowAndRestoreQC?.();
+}
+
+export async function previewPlanning(page, date, schedule, progress, signal) {
+  const verify = (expected, day) => {
+    const current = plannerPage();
+    if (current.doc !== page.doc || current.schedule !== expected || current.date !== day) {
+      throw new Error("Dashboard changed. Open Connect Temco again.");
+    }
+  };
+  const post = async body => {
     const response = await page.frame.fetch(new URL("/RP/", location.origin), {
-      method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" }, credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store",
+      method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store",
       signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
     });
     if (!response.ok) throw new Error("Route Planner returned HTTP " + response.status + ". Check your session and retry.");
-    return plannerXml(await response.text());
-  }, progress);
-  verify();
+    return response.text();
+  };
+  const current = plannerPage();
+  if (current.kind !== "dashboard" || current.doc !== page.doc) throw new Error("Open Connect Temco on the dashboard again.");
+  if (current.schedule !== schedule || current.date !== date) {
+    if (typeof page.frame.page?.reset !== "function") throw new Error("Wait for the dashboard to load and preview again.");
+    try {
+      const view = await selectPlannerView(page.frame.cookies, date, schedule, body => {
+        verify(current.schedule, current.date);
+        return post(body);
+      }, progress);
+      verify(current.schedule, current.date);
+      showPlannerView(page.frame, view);
+    } catch (error) {
+      throw new Error(error.message + " Refresh Route Planner before using the board. The session view may have changed.");
+    }
+  }
+  const payload = await readPlannerManifest(date, async (kind, value) => {
+    verify(schedule, date);
+    return plannerXml(await post(plannerForm(page.frame.cookies, kind, value)));
+  }, progress, schedule);
+  verify(schedule, date);
   return payload;
 }

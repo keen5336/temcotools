@@ -181,8 +181,8 @@ export default function ManifestManagerClient({
         <div className="card-body space-y-3">
           <h2 className="card-title text-lg">No Route Manifests Loaded Yet</h2>
           <p className="text-base-content/70">
-            Choose a single date in Shakopee Planning. On the Route Planner dashboard, click{" "}
-            <strong>Connect Temco</strong>, open <strong>Actions</strong> and choose <strong>Preview manifest</strong>.
+            On the Route Planner dashboard, click{" "}
+            <strong>Connect Temco</strong>, open <strong>Actions</strong>, select a date and choose <strong>Preview manifest</strong>.
             Review the routes and save to Temco. You can also use Connect Temco on a printed Route Manifest.
           </p>
         </div>

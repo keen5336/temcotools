@@ -1,6 +1,13 @@
-// The dashboard uses the same /RP/ path as the printable report. Only use
-// Shakopee Planning, never the live Dispatch board, for a new manifest.
 export const plannerSchedule = "MDO3PLShakopee_Planning";
+export const dispatchSchedule = "MDO3PLShakopee_Dispatch";
+
+export function scheduleForDate(date, today) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date || date < today) {
+    throw new Error("Choose today or a future dispatch date.");
+  }
+  return date === today ? dispatchSchedule : plannerSchedule;
+}
 
 export function plannerXml(text, Parser = DOMParser) {
   if (!text || /<!DOCTYPE|<!ENTITY/i.test(text)) throw new Error("Sign in to Route Planner and refresh the dashboard.");
@@ -19,7 +26,7 @@ function plannerCount(el, field) {
   if (!/^\d+$/.test(value)) throw new Error("Route Planner omitted " + field + ". Try the printed manifest.");
   return Number(value);
 }
-export function plannerBoard(doc, page) {
+export function plannerBoard(doc, page, schedule = plannerSchedule) {
   const output = plannerNodes(doc, "Output").find(el => el.getAttribute("Type") === "listRoutes");
   if (!output || plannerCount(output, "PageNum") !== page) throw new Error("The dashboard did not return the requested page.");
   const pages = plannerCount(output, "TotalPageNum");
@@ -27,8 +34,8 @@ export function plannerBoard(doc, page) {
   if (pages > 50 || !pages || !total) throw new Error("Check the Planning date and filters. No usable route list was returned.");
   const rows = plannerNodes(output, "FWRoute").map(r => {
     const id = r.getAttribute("RouteID");
-    if (r.getAttribute("ScheduleKey") !== plannerSchedule || !/^\d+$/.test(id)) {
-      throw new Error("Expected Shakopee Planning. Check your schedule in Data Filters.");
+    if (r.getAttribute("ScheduleKey") !== schedule || !/^\d+$/.test(id)) {
+      throw new Error("Route Planner returned the wrong schedule. Refresh the dashboard and preview again.");
     }
     const count = r.getAttribute("NumberOfStops") ? plannerCount(r, "NumberOfStops") : 0;
     if (!count && plannerCount(r, "NumberOfCustomers") > 0) throw new Error("Missing stops for route " + id + ".");
@@ -38,7 +45,7 @@ export function plannerBoard(doc, page) {
   return { pages, total, rows };
 }
 
-export function plannerRoutes(doc, expected, date) {
+export function plannerRoutes(doc, expected, date, schedule = plannerSchedule) {
   const routes = plannerNodes(doc, "DocRouteDetail");
   const pending = new Map(expected.map(r => [r.id, r]));
   if (!expected.length || routes.length !== expected.length) throw new Error("Missing routes in Route Planner. Refresh and preview again.");
@@ -48,8 +55,8 @@ export function plannerRoutes(doc, expected, date) {
     pending.delete(id);
     const start = r.getAttribute("ProjectedStartDate") || "";
     if (!board || !board.resource || r.getAttribute("ResourceKey") !== board.resource ||
-        (r.getAttribute("DriverName") || "") !== board.driver || r.getAttribute("ScheduleKey") !== plannerSchedule ||
-        !start.startsWith(date + "T")) throw new Error("Route, date or driver changed. Check Planning and preview again.");
+        (r.getAttribute("DriverName") || "") !== board.driver || r.getAttribute("ScheduleKey") !== schedule ||
+        !start.startsWith(date + "T")) throw new Error("Route, date or driver changed. Check the dashboard and preview again.");
     const summaries = plannerNodes(r, "TripSummary");
     const raw = plannerNodes(r, "FWStop").filter(s => !["0", "1"].includes(s.getAttribute("Type")));
     if (raw.length !== board.count || plannerCount(r, "NumberOfStops") !== raw.length || !summaries.length ||
@@ -100,24 +107,24 @@ export function plannerRoutes(doc, expected, date) {
   });
 }
 
-export async function readPlannerManifest(date, request, progress) {
+export async function readPlannerManifest(date, request, progress, schedule = plannerSchedule) {
   const board = [];
   let pages, total;
   for (let page = 1; page <= (pages || 1); page++) {
-    progress("Reading Planning routes · page " + page);
-    const result = plannerBoard(await request("board", page), page);
+    progress("Reading " + (schedule === dispatchSchedule ? "Dispatch" : "Planning") + " routes · page " + page);
+    const result = plannerBoard(await request("board", page), page, schedule);
     if (page > 1 && (pages !== result.pages || total !== result.total)) throw new Error("Route list changed. Preview again.");
     ({ pages, total } = result);
     board.push(...result.rows);
   }
   if (board.length !== total || new Set(board.map(r => r.id)).size !== total) throw new Error("Incomplete or duplicate route list. Refresh the dashboard.");
   const active = board.filter(r => r.count > 0);
-  if (!active.length) throw new Error("No active delivery routes for this date. Check Data Filters in Planning.");
+  if (!active.length) throw new Error("No active delivery routes for this date. Check the schedule in Route Planner.");
   const routes = [];
   for (let i = 0; i < active.length; i += 30) {
     const batch = active.slice(i, i + 30);
     progress("Reading stops and items · " + (i + batch.length) + " of " + active.length + " routes");
-    routes.push(...plannerRoutes(await request("details", batch.map(r => r.id)), batch, date));
+    routes.push(...plannerRoutes(await request("details", batch.map(r => r.id)), batch, date, schedule));
   }
   return { manifestDate: date, sourceLabel: "Route Planner dashboard", routes };
 }
