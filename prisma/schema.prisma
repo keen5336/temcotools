@@ -1210,3 +1210,46 @@ model RelayRecording {
 
   @@index([ownerId, createdAt])
 }
+
+// Archive imports never participate in live manifest freshness or revisions.
+model RouteArchiveRun {
+  id         String   @id @default(cuid())
+  fromDay    String
+  toDay      String
+  mode       String
+  total      Int
+  saved      Int      @default(0)
+  pending    String[] @default([])
+  changed    Int      @default(0)
+  userId     String
+  startedAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  finishedAt DateTime?
+
+  @@index([startedAt])
+}
+
+model RouteArchive {
+  routeId   String
+  revision  Int
+  day       String
+  driverId  String?
+  current   Boolean   @default(true)
+  summary   Json
+  metrics   Json?
+  runId     String
+  checkedRunId String
+  savedAt   DateTime  @default(now())
+  checkedAt DateTime  @default(now())
+
+  @@id([routeId, revision])
+  @@index([current, day])
+  @@index([driverId, current])
+}
+
+model RouteArchiveDriver {
+  driverId String   @id
+  rowId    String
+  userId   String
+  updatedAt DateTime @updatedAt
+}

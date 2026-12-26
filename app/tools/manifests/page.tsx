@@ -1,3 +1,4 @@
+import Link from "next/link";
 import NavBar from "@/components/NavBar";
 import ManifestManagerClient from "@/components/manifests/ManifestManagerClient";
 import { requireAuth } from "@/lib/auth";
@@ -35,7 +36,11 @@ export default async function ManifestsPage({
     <div className="min-h-screen bg-base-200">
       <NavBar session={session} />
       <main className="max-w-[1500px] mx-auto px-4 py-8">
-        <h1 className="text-2xl font-semibold mb-1">Manifest Manager</h1>
+        <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
+          <h1 className="text-2xl font-semibold">Manifest Manager</h1>
+          {(session.role === "admin" || session.role === "manager") &&
+            <Link className="btn btn-outline btn-sm" href="/tools/manifests/history">Route History ↗</Link>}
+        </div>
         <p className="text-base-content/70 mb-6">
           Track Route Planner manifests by day, inspect revision history, and diff added, removed, or moved items.
         </p>

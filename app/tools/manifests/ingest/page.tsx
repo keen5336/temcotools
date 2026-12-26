@@ -1,3 +1,4 @@
+import ArchiveIngest from "@/components/manifests/ArchiveIngest";
 import { getSession } from "@/lib/auth";
 import { manifestSites } from "@/lib/api-relay/manifest-sites";
 import { resolveRelayDefinition } from "@/lib/api-relay/model";
@@ -24,6 +25,10 @@ export default async function ManifestIngestPage({
     approvedSite = null;
   }
 
+  if (query.archive === "1" && approvedSite?.relayId === "routeplanner") {
+    return <ArchiveIngest origin={origin} nonce={nonce}
+      allowed={!!session.userId && !!session.isActive && (session.role === "admin" || session.role === "manager")} />;
+  }
   return (
     <ManifestIngestClient
       origin={origin}

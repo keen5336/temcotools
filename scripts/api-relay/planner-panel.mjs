@@ -49,9 +49,37 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
   dates.hidden = page.kind !== "dashboard";
   date.min = today;
   date.value = page.schedule === plannerSchedule && page.date > today ? page.date : tomorrow;
-  const summary = page.kind === "dashboard" && mountDispatchSummary({
-    page, nav, item, heading, make, button, signal: controller.signal, resetManifest: () => reset(date.value),
-  });
+  const tabs = new Map([[item, heading.parentElement]]);
+  function selectTab(target) {
+    if (item.disabled || target.disabled || target.hasAttribute("aria-current")) return;
+    if (item.hasAttribute("aria-current")) reset(date.value);
+    for (const [control, section] of tabs) {
+      section.hidden = control !== target;
+      if (section.hidden) control.removeAttribute("aria-current");
+      else {
+        control.setAttribute("aria-current", "page");
+        section.parentElement.scrollTop = 0;
+      }
+    }
+  }
+  function addTab(label, section, open) {
+    const launch = button(label, () => {
+      if (item.disabled || launch.disabled) return;
+      selectTab(launch);
+      open?.();
+    });
+    section.hidden = true;
+    tabs.set(launch, section);
+    heading.parentElement.parentElement.append(section);
+    nav.insertBefore(launch, nav.lastElementChild);
+    return launch;
+  }
+  if (page.kind === "dashboard") {
+    item.onclick = () => selectTab(item);
+    const options = { page, item, make, button, signal: controller.signal, addTab };
+    mountDispatchSummary(options);
+    mountArchiveSync({ ...options, config, today });
+  }
   const status = value => { note.textContent = value; };
   let preview, busy = false, saved = false;
   const progress = index => {
@@ -64,7 +92,7 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
     }));
   };
   function update() {
-    if (summary) summary.disabled = busy;
+    for (const tab of tabs.keys()) if (tab !== item) tab.disabled = busy;
     const valid = page.kind === "dashboard" && date.validity.valid;
     const current = valid && plannerPage();
     const schedule = valid && scheduleForDate(date.value, today);

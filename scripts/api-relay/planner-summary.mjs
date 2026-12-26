@@ -10,7 +10,7 @@ function dispatchClock(value) {
   return Number.isFinite(time) && new Date(time).toISOString().startsWith(stamp) ? time : null;
 }
 
-function dispatchStop(stop) {
+export function dispatchStop(stop) {
   const field = key => (stop.getAttribute(key) || "").trim();
   const status = field("FinalServiceStatus") || field("Status");
   const arrived = dispatchClock(field("ArrivedDate"));
@@ -29,7 +29,7 @@ function dispatchStop(stop) {
 }
 
 // Retain only counts per driver. No order, address or stop detail is needed.
-function dispatchCounts(rows) {
+export function dispatchCounts(rows) {
   const counts = { total: 0, missed: 0, late: 0, short: 0, exception: 0, open: 0, timed: 0, windowed: 0 };
   for (const row of rows) {
     for (const key of Object.keys(counts)) counts[key] += Number(row[key]);
@@ -37,18 +37,19 @@ function dispatchCounts(rows) {
   return counts;
 }
 
+export function customerVisits(route, raw) {
+  const depots = new Set(["5288", route.getAttribute("InitialLocationKey"), route.getAttribute("FinalLocationKey")].filter(Boolean));
+  return raw.filter(stop => {
+    const type = stop.getAttribute("Type");
+    const location = stop.getAttribute("LocationKey")?.trim();
+    // 66 is the STH origin leg. 67 is the customer visit.
+    return !depots.has(location) && (type === "3" || type === "67" || (type === "2" && !!location));
+  });
+}
+
 function dispatchRoutes(doc, expected, date, schedule) {
   return plannerRouteGroups(doc, expected, date, schedule).map(({ id, board, route, raw }) => {
-    const depots = new Set(["5288", route.getAttribute("InitialLocationKey"), route.getAttribute("FinalLocationKey")].filter(Boolean));
-    const stops = [];
-    for (const stop of raw) {
-      const type = stop.getAttribute("Type");
-      const location = stop.getAttribute("LocationKey")?.trim();
-      if (depots.has(location)) continue;
-      // 66 is the STH origin leg. 67 is the corresponding customer visit.
-      // Allow a simple pickup only at an identified non-depot location.
-      if (type === "3" || type === "67" || (type === "2" && location)) stops.push(dispatchStop(stop));
-    }
+    const stops = customerVisits(route, raw).map(dispatchStop);
     const truck = board.resource.match(/3PLShakopee_(\d+)/i)?.[1];
     return { id, truck: truck ? "Truck " + truck : board.resource, driver: board.driver || "Driver unassigned",
       counts: dispatchCounts(stops) };
@@ -103,14 +104,12 @@ function renderDispatchSummary(output, report, make) {
 }
 
 // Separate controls keep Dispatch results out of the manifest save path.
-export function mountDispatchSummary({ page, nav, item, heading, make, button, signal, resetManifest }) {
-  const manifest = heading.parentElement;
+export function mountDispatchSummary({ page, item, make, button, signal, addTab }) {
   const section = make("section", "tf-inner tf-day");
-  section.hidden = true;
-  manifest.after(section);
-  const launch = button("Day Summary", () => switchTab(true));
-  nav.insertBefore(launch, item.nextSibling);
-  item.onclick = () => switchTab(false);
+  const launch = addTab("Day Summary", section, () => {
+    date.max = centralDate();
+    if (!date.value) date.value = date.max;
+  });
   const card = make("section", "tf-card");
   const row = make("div", "tf-row");
   const date = make("input");
@@ -130,19 +129,6 @@ export function mountDispatchSummary({ page, nav, item, heading, make, button, s
   card.append(make("h2", "", "Dispatch date"), row,
     make("p", "tf-muted", "Uses Specific Date on Shakopee Dispatch and leaves the dashboard on that date. Customer stops only. Warehouse pickups are excluded."), status);
   section.append(make("h1", "", "Day Summary"), card, output);
-  function switchTab(day) {
-    if (day === !section.hidden || run.disabled || item.disabled || launch.disabled) return;
-    if (day) {
-      resetManifest();
-      date.max = centralDate();
-      if (!date.value) date.value = date.max;
-    }
-    manifest.hidden = day;
-    section.hidden = !day;
-    (day ? launch : item).setAttribute("aria-current", "page");
-    (day ? item : launch).removeAttribute("aria-current");
-    section.parentElement.scrollTop = 0;
-  }
   function reset() {
     output.hidden = true;
     output.replaceChildren();

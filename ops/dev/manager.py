@@ -25,7 +25,7 @@ PRIVATE = ROOT / "operator.sock"
 LOCK = threading.Lock()
 HIDDEN = ("RelayRecording", "AuthSession", "AuthRateLimit", "AuthAudit", "AccountCode", "FinalsLpnReview",
           "McpArtifact", "McpAuthorization", "McpClient", "McpGrant", "McpOperation", "McpToken")
-BUSINESS = """CrewScheduleCode CrewScheduleEntry CrewScheduleRow DriverPaperworkRevision
+BUSINESS = """RouteArchiveRun RouteArchive RouteArchiveDriver CrewScheduleCode CrewScheduleEntry CrewScheduleRow DriverPaperworkRevision
 FinalsAmendment FinalsItem FinalsLpnReview FinalsReport FinalsScanLog InventoryAuditImport
 InventoryAuditItem InventoryAuditScan MarsAuditReport MarsAuditScan MarsAuditSession MarsEvent
 MarsImportBatch MarsUnit PickWave PickWaveItem PickWaveRouteMapping PickWaveScan

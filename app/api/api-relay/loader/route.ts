@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
     const planner = definition.id === "routeplanner";
-    const plannerFiles = planner ? ["planner-columns", "planner-manifest", "planner-dashboard", "planner-summary", "planner-panel"] : [];
+    const plannerFiles = planner ? ["planner-columns", "planner-manifest", "planner-dashboard", "planner-summary", "planner-archive", "planner-archive-panel", "planner-panel"] : [];
     if (planner && process.env.TEMCO_DEV_MODE === "copy") plannerFiles.push("planner-print");
     const plannerScript = plannerFiles.map(name =>
       readFileSync(join(process.cwd(), "scripts/api-relay", name + ".mjs"), "utf8")

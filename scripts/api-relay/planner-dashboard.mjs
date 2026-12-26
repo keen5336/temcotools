@@ -1,6 +1,8 @@
 import { plannerBoardColumns, plannerDetailColumns } from "./planner-columns.mjs";
 import { plannerSchedule, dispatchSchedule, readPlannerManifest, plannerXml } from "./planner-manifest.mjs";
 
+export const archiveSchedule = "MDO3PLShakopee_Archive";
+
 // Both screens are served from /RP/. Inspect the signed-in document and
 // same-origin frames only. Never use the opener (it may be a different date).
 export function plannerPage(root = window) {
@@ -33,6 +35,9 @@ export function plannerForm(c, kind, value) {
   }
   const fields = kind === "schedule" ? {
     ServerCommandTask: "SwitchSchedule", SelectedScheduleKey: value,
+  } : kind === "archiveNext" ? {
+    ServerCommandTask: "PageRoutes", routesTree_SortBy: "FWRoute.ProjectedEndDate", routesTree_SortOrder: 1,
+    routesTree_PageNumber: value, routesTree_SelCol: plannerBoardColumns, routesTree_PageSize: 30,
   } : kind === "board" ? {
     ServerCommandTask: "GetHomePageData", CommandNames: "PageRoutes",
     routesTree_SortBy: "FWRoute.ProjectedEndDate", routesTree_SortOrder: 1,
@@ -90,14 +95,25 @@ function plannerStateForm(state, fields) {
   return form;
 }
 
-async function setPlannerDate(state, schedule, date, post) {
+export function plannerDateRange(fromDay, toDay) {
+  const result = { DateFilterSelect: "5" };
+  for (const [field, day] of [["FromDate", fromDay], ["ToDate", toDay]]) {
+    const specific = plannerSpecificDate(day);
+    const [year, month, d] = day.split("-");
+    result[field] = [+month, +d, year].join("/");
+    for (const suffix of [" en-us", " UTC"]) result[field + suffix] = specific["SpecificDate" + suffix];
+  }
+  return result;
+}
+
+async function setPlannerDate(state, schedule, date, post, end) {
   const form = plannerFormState(await post(plannerStateForm(state, {
     Page: filterPage, MenuID: "Home.Dashboard", Command: "", CommandLabel: "",
     RequestingPageID: "Home.Dashboard", WindowName: "windowPopup",
     RequestingWindowName: "windowMain", TargetWindow: "windowPopup",
     UIF_RefContextFields: "PageID=Home.Dashboard;ContextFields=1;",
   })), filterPage, schedule);
-  const specific = plannerSpecificDate(date);
+  const specific = end ? plannerDateRange(date, end) : plannerSpecificDate(date);
   const saved = plannerFormState(await post(plannerStateForm(form, {
     Command: "Save", CommandLabel: "Save", RequestingWindowName: "windowPopup",
     TargetWindow: "windowPopup", UIF_ignore: "", ...specific,
@@ -106,16 +122,17 @@ async function setPlannerDate(state, schedule, date, post) {
   // Finish the normal filter round trip without navigating away from the relay.
   return plannerFormState(await post(plannerStateForm(saved, {
     Page: "Home.Dashboard", WindowName: "windowMain", TargetWindow: "windowMain",
-    SpecificDate: specific.SpecificDate, DateFilterSelect: specific.DateFilterSelect,
+    ...(end ? { FromDate: specific.FromDate, ToDate: specific.ToDate } : { SpecificDate: specific.SpecificDate }),
+    DateFilterSelect: specific.DateFilterSelect,
   })), "Home.Dashboard", schedule);
 }
 
-export async function selectPlannerView(c, date, schedule, post, progress, Parser = DOMParser, forceSpecificDate = false) {
-  if (![plannerSchedule, dispatchSchedule].includes(schedule)) throw new Error(dateSelectionError);
+export async function selectPlannerView(c, date, schedule, post, progress, Parser = DOMParser, forceSpecificDate = false, end = "") {
+  if (end ? schedule !== archiveSchedule : ![plannerSchedule, dispatchSchedule].includes(schedule)) throw new Error(dateSelectionError);
   const state = { ...c };
   const view = {};
   if (state.CurrentScheduleKey !== schedule) {
-    progress("Switching Route Planner to " + (schedule === dispatchSchedule ? "Dispatch" : "Planning") + "…");
+    progress("Switching Route Planner to " + (schedule === archiveSchedule ? "Archive" : schedule === dispatchSchedule ? "Dispatch" : "Planning") + "…");
     const xml = plannerXml(await post(plannerForm(c, "schedule", schedule)), Parser);
     const cookie = xml.getElementsByTagName("Cookie")[0];
     if (cookie?.getAttribute("CurrentScheduleKey") !== schedule || !cookie.getAttribute("GolbalDTFilterRange")) {
@@ -131,12 +148,12 @@ export async function selectPlannerView(c, date, schedule, post, progress, Parse
     if (view.ScheduleType) view.CurrentScheduleType = view.ScheduleType;
     Object.assign(state, view);
   }
-  const range = date + "T00:00:00|" + date + "T23:59:59";
+  const range = date + "T00:00:00|" + (end || date) + "T23:59:59";
   // The rolling "Today" filter can have a different cutoff even when its
   // displayed range matches. Day Summary always requests Specific Date.
   if (forceSpecificDate || state.GolbalDTFilterRange !== range) {
     progress("Selecting " + date + " in Route Planner…");
-    const selected = await setPlannerDate(state, schedule, date, post);
+    const selected = await setPlannerDate(state, schedule, date, post, end);
     if (selected.GolbalDTFilterRange !== range) throw new Error(dateSelectionError);
     view.GolbalDTFilterRange = range;
   }
@@ -161,7 +178,11 @@ function showPlannerView(frame, view) {
   page.closeBottomWindowAndRestoreQC?.();
 }
 
-export async function runPlannerRead(page, date, schedule, progress, signal, read = readPlannerManifest, forceSpecificDate = false) {
+export async function runPlannerRead(page, date, schedule, progress, signal, read = readPlannerManifest, forceSpecificDate = false, end = "") {
+  const expectedDay = end && date !== end ? "" : date;
+  const checkRange = () => {
+    if (end && page.frame.cookies.GolbalDTFilterRange !== date + "T00:00:00|" + end + "T23:59:59") throw new Error("Archive range changed. Restart the sync.");
+  };
   const verify = (expected, day) => {
     const current = plannerPage();
     if (current.doc !== page.doc || current.schedule !== expected || current.date !== day) {
@@ -185,7 +206,7 @@ export async function runPlannerRead(page, date, schedule, progress, signal, rea
       const view = await selectPlannerView(page.frame.cookies, date, schedule, body => {
         verify(current.schedule, current.date);
         return post(body);
-      }, progress, DOMParser, forceSpecificDate);
+      }, progress, DOMParser, forceSpecificDate, end);
       verify(current.schedule, current.date);
       showPlannerView(page.frame, view);
     } catch (error) {
@@ -193,9 +214,11 @@ export async function runPlannerRead(page, date, schedule, progress, signal, rea
     }
   }
   const payload = await read(date, async (kind, value) => {
-    verify(schedule, date);
+    verify(schedule, expectedDay);
+    checkRange();
     return plannerXml(await post(plannerForm(page.frame.cookies, kind, value)));
   }, progress, schedule);
-  verify(schedule, date);
+  verify(schedule, expectedDay);
+  checkRange();
   return payload;
 }

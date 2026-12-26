@@ -115,3 +115,7 @@ dialog.temco-flow::backdrop { background: #09182fc2; }
   .temco-flow .tf-day-list :is(th,td) {padding:7px;font-size:13px}
   .temco-flow .tf-day-list th:first-child {position:sticky;left:0;min-width:115px;background:var(--surface)}
 }
+.temco-flow .tf-day label {display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600}
+.temco-flow .tf-day input[type=radio] {margin:0;padding:0;width:17px;height:17px;accent-color:var(--brand)}
+.temco-flow .tf-day label:has(input[type=radio]) {padding:12px;border-radius:9px;border:1px solid var(--line)}
+.temco-flow .tf-day label:has(input:checked) {background:var(--tint);border-color:var(--brand)}
