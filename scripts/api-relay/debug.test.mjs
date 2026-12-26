@@ -57,3 +57,24 @@ test("debug leaves fetch promises, errors, downloads and later wrappers intact",
     assert.equal(window.fetch, later);
   } finally { stop(); }
 });
+
+test("WMS check-in parameters survive recording and storage without exposing the driver", () => {
+  const data = { pocd_Uid: "658004", loadingDockUid: "0", warehouseUid: "162", pocd_DriverName: "Private Driver", checkOut: "false" };
+  const summary = debugShape(debugShape(data));
+  assert.deepEqual({ ...summary }, { ...data, pocd_DriverName: "[masked]" });
+  const response = debugShape(debugShape({ Data: [{ Pocd_Uid: 42, Pocde_Uid: 43, Status: "Delivery Prep",
+    Driver: "Private Driver", RouteNumber: "SH01", LoadLocation: "STG-10-B" }],
+    dispatchDate: "2026/12/26", deliveryDate: "2026-12-28T00:00:00", hideCheckOuted: "1" }));
+  assert.equal(response.Data[0].Pocd_Uid, 42);
+  assert.equal(response.Data[0].Status, "Delivery Prep");
+  assert.equal(response.Data[0].RouteNumber, "SH01");
+  assert.equal(response.Data[0].LoadLocation, "STG-10-B");
+  assert.equal(response.dispatchDate, "2026/12/26");
+  assert.equal(response.deliveryDate, "2026-12-28T00:00:00");
+  assert.equal(response.hideCheckOuted, "1");
+  assert.doesNotMatch(JSON.stringify(response), /Private/);
+  const invalid = debugShape({ orderNumber: "12345678", arbitraryUid: 345, userUid: 567,
+    pocd_Uid: "private", status: "private", DriverName: { public: "private" },
+    checkOut: "private", dispatchDate: "2026/12/26 private", session: "secret" });
+  assert.doesNotMatch(JSON.stringify(invalid), /12345678|345|567|private|secret/);
+});

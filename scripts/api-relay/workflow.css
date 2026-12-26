@@ -84,3 +84,10 @@ dialog.temco-flow::backdrop { background: #09182fc2; }
   .temco-flow .tf-steps {display:grid;grid-template-columns:1fr 1fr}
   .temco-flow .tf-step {font-size:12px;padding:4px 0 8px}
 }
+.temco-flow .tf-driver-actions {margin:12px 0}
+.temco-flow .tf-driver {display:flex;align-items:center;gap:12px;padding:11px 4px;border-top:1px solid var(--line)}
+.temco-flow label.tf-driver, .temco-flow .tf-skipped summary {cursor:pointer}
+.temco-flow label.tf-driver:has(:checked) {background:var(--tint)}
+.temco-flow .tf-driver input[type=checkbox] {accent-color:var(--brand);width:19px;height:19px;flex:none;margin:0;padding:0}
+.temco-flow .tf-driver .tf-muted {margin-left:auto}
+.temco-flow .tf-skipped summary {padding:12px 0;color:var(--sub);font-weight:600}
