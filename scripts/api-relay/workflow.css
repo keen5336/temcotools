@@ -94,3 +94,24 @@ dialog.temco-flow::backdrop { background: #09182fc2; }
 .temco-flow .tf-driver input[type=checkbox] {accent-color:var(--brand);width:19px;height:19px;flex:none;margin:0;padding:0}
 .temco-flow .tf-driver .tf-muted {margin-left:auto}
 .temco-flow .tf-skipped summary {padding:12px 0;color:var(--sub);font-weight:600}
+
+/* Route Planner · Dispatch */
+.temco-flow .tf-day [role=status]:empty {display:none}
+.temco-flow .tf-day-results {font-variant-numeric:tabular-nums}
+.temco-flow .tf-day-results .tf-row > h2 {margin-right:auto}
+.temco-flow .tf-day-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.temco-flow .tf-day-metrics div {display:grid;gap:4px;padding:14px 16px;background:var(--paper);border-radius:10px;color:var(--sub);font-weight:600}
+.temco-flow .tf-day-metrics strong {font-size:29px;line-height:1.25;color:var(--ink)}
+.temco-flow .tf-day-table {overflow:auto}
+.temco-flow .tf-day-list {width:100%;border-collapse:collapse;font-size:14px}
+.temco-flow .tf-day-list :is(th,td) {text-align:center;padding:10px;border-bottom:1px solid var(--line)}
+.temco-flow .tf-day-list th:first-child {text-align:left;min-width:160px;max-width:380px;overflow-wrap:anywhere}
+.temco-flow .tf-day-list thead {color:var(--sub);background:var(--paper)}
+.temco-flow .tf-day-list .tf-muted {font-size:13px;font-weight:400}
+.temco-flow .tf-day-flag {display:inline-block;min-width:30px;font-weight:700;color:var(--warn-ink);background:var(--warn-bg);padding:3px 6px;border-radius:6px}
+@media(max-width:720px) {
+  .temco-flow .tf-day-metrics {grid-template-columns:1fr 1fr}
+  .temco-flow .tf-day-metrics div {font-size:14px;padding:10px}
+  .temco-flow .tf-day-list :is(th,td) {padding:7px;font-size:13px}
+  .temco-flow .tf-day-list th:first-child {position:sticky;left:0;min-width:115px;background:var(--surface)}
+}

@@ -31,7 +31,7 @@ export function plannerBoard(doc, page, schedule = plannerSchedule) {
   if (!output || plannerCount(output, "PageNum") !== page) throw new Error("The dashboard did not return the requested page.");
   const pages = plannerCount(output, "TotalPageNum");
   const total = plannerCount(output, "TotalRecordsNum");
-  if (pages > 50 || !pages || !total) throw new Error("Check the Planning date and filters. No usable route list was returned.");
+  if (pages > 50 || !pages || !total) throw new Error("Check the selected date and filters. No usable route list was returned.");
   const rows = plannerNodes(output, "FWRoute").map(r => {
     const id = r.getAttribute("RouteID");
     if (r.getAttribute("ScheduleKey") !== schedule || !/^\d+$/.test(id)) {
@@ -45,7 +45,7 @@ export function plannerBoard(doc, page, schedule = plannerSchedule) {
   return { pages, total, rows };
 }
 
-export function plannerRoutes(doc, expected, date, schedule = plannerSchedule) {
+export function plannerRouteGroups(doc, expected, date, schedule) {
   const routes = plannerNodes(doc, "DocRouteDetail");
   const pending = new Map(expected.map(r => [r.id, r]));
   if (!expected.length || routes.length !== expected.length) throw new Error("Missing routes in Route Planner. Refresh and preview again.");
@@ -63,10 +63,16 @@ export function plannerRoutes(doc, expected, date, schedule = plannerSchedule) {
         summaries.reduce((n, t) => n + plannerCount(t, "NumberOfStops"), 0) !== raw.length) {
       throw new Error("Incomplete stop list on route " + id + ". Preview again.");
     }
-    // STH pickup and dropoff carry the same lines. Count only the delivery.
     if (new Set(raw.map(s => plannerCount(s, "StopNumber"))).size !== raw.length) {
       throw new Error("Duplicate stop numbers on route " + id + ". Preview again.");
     }
+    return { route: r, id, board, start, raw, summaries };
+  });
+}
+
+export function plannerRoutes(doc, expected, date, schedule = plannerSchedule) {
+  return plannerRouteGroups(doc, expected, date, schedule).map(({ route: r, id, board, start, raw, summaries }) => {
+    // STH pickup and dropoff carry the same lines. Count only the delivery.
     const drops = raw.filter(s => ["3", "67"].includes(s.getAttribute("Type")));
     const pickups = raw.filter(s => s.getAttribute("Type") === "66");
     if (!drops.length || drops.length + pickups.length !== raw.length ||
@@ -107,7 +113,7 @@ export function plannerRoutes(doc, expected, date, schedule = plannerSchedule) {
   });
 }
 
-export async function readPlannerManifest(date, request, progress, schedule = plannerSchedule) {
+export async function readPlannerRoutes(date, request, progress, schedule, parseBatch) {
   const board = [];
   let pages, total;
   for (let page = 1; page <= (pages || 1); page++) {
@@ -123,8 +129,13 @@ export async function readPlannerManifest(date, request, progress, schedule = pl
   const routes = [];
   for (let i = 0; i < active.length; i += 30) {
     const batch = active.slice(i, i + 30);
-    progress("Reading stops and items · " + (i + batch.length) + " of " + active.length + " routes");
-    routes.push(...plannerRoutes(await request("details", batch.map(r => r.id)), batch, date, schedule));
+    progress("Reading stops · " + (i + batch.length) + " of " + active.length + " routes");
+    routes.push(...parseBatch(await request("details", batch.map(r => r.id)), batch, date, schedule));
   }
+  return routes;
+}
+
+export async function readPlannerManifest(date, request, progress, schedule = plannerSchedule) {
+  const routes = await readPlannerRoutes(date, request, progress, schedule, plannerRoutes);
   return { manifestDate: date, sourceLabel: "Route Planner dashboard", routes };
 }

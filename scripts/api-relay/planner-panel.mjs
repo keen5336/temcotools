@@ -49,6 +49,9 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
   dates.hidden = page.kind !== "dashboard";
   date.min = today;
   date.value = page.schedule === plannerSchedule && page.date > today ? page.date : tomorrow;
+  const summary = page.kind === "dashboard" && mountDispatchSummary({
+    page, nav, item, heading, make, button, signal: controller.signal, resetManifest: () => reset(date.value),
+  });
   const status = value => { note.textContent = value; };
   let preview, busy = false, saved = false;
   const progress = index => {
@@ -61,6 +64,7 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
     }));
   };
   function update() {
+    if (summary) summary.disabled = busy;
     const valid = page.kind === "dashboard" && date.validity.valid;
     const current = valid && plannerPage();
     const schedule = valid && scheduleForDate(date.value, today);
@@ -122,7 +126,7 @@ export function mountPlannerPanel({ config, dialog, nav, heading, steps, questio
     update();
     try {
       if (!preview) {
-        show(await previewPlanning(page, date.value, scheduleForDate(date.value, today), status, controller.signal));
+        show(await runPlannerRead(page, date.value, scheduleForDate(date.value, today), status, controller.signal));
         status("Preview ready. Nothing saved yet.");
       } else {
         const current = plannerPage();

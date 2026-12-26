@@ -110,7 +110,7 @@ async function setPlannerDate(state, schedule, date, post) {
   })), "Home.Dashboard", schedule);
 }
 
-export async function selectPlannerView(c, date, schedule, post, progress, Parser = DOMParser) {
+export async function selectPlannerView(c, date, schedule, post, progress, Parser = DOMParser, forceSpecificDate = false) {
   if (![plannerSchedule, dispatchSchedule].includes(schedule)) throw new Error(dateSelectionError);
   const state = { ...c };
   const view = {};
@@ -132,7 +132,9 @@ export async function selectPlannerView(c, date, schedule, post, progress, Parse
     Object.assign(state, view);
   }
   const range = date + "T00:00:00|" + date + "T23:59:59";
-  if (state.GolbalDTFilterRange !== range) {
+  // The rolling "Today" filter can have a different cutoff even when its
+  // displayed range matches. Day Summary always requests Specific Date.
+  if (forceSpecificDate || state.GolbalDTFilterRange !== range) {
     progress("Selecting " + date + " in Route Planner…");
     const selected = await setPlannerDate(state, schedule, date, post);
     if (selected.GolbalDTFilterRange !== range) throw new Error(dateSelectionError);
@@ -159,7 +161,7 @@ function showPlannerView(frame, view) {
   page.closeBottomWindowAndRestoreQC?.();
 }
 
-export async function previewPlanning(page, date, schedule, progress, signal) {
+export async function runPlannerRead(page, date, schedule, progress, signal, read = readPlannerManifest, forceSpecificDate = false) {
   const verify = (expected, day) => {
     const current = plannerPage();
     if (current.doc !== page.doc || current.schedule !== expected || current.date !== day) {
@@ -177,20 +179,20 @@ export async function previewPlanning(page, date, schedule, progress, signal) {
   };
   const current = plannerPage();
   if (current.kind !== "dashboard" || current.doc !== page.doc) throw new Error("Open Connect Temco on the dashboard again.");
-  if (current.schedule !== schedule || current.date !== date) {
+  if (forceSpecificDate || current.schedule !== schedule || current.date !== date) {
     if (typeof page.frame.page?.reset !== "function") throw new Error("Wait for the dashboard to load and preview again.");
     try {
       const view = await selectPlannerView(page.frame.cookies, date, schedule, body => {
         verify(current.schedule, current.date);
         return post(body);
-      }, progress);
+      }, progress, DOMParser, forceSpecificDate);
       verify(current.schedule, current.date);
       showPlannerView(page.frame, view);
     } catch (error) {
       throw new Error(error.message + " Refresh Route Planner before using the board. The session view may have changed.");
     }
   }
-  const payload = await readPlannerManifest(date, async (kind, value) => {
+  const payload = await read(date, async (kind, value) => {
     verify(schedule, date);
     return plannerXml(await post(plannerForm(page.frame.cookies, kind, value)));
   }, progress, schedule);
