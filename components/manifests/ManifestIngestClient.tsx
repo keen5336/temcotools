@@ -48,7 +48,7 @@ export default function ManifestIngestClient({
     if (!window.opener) {
       const noOpenerTimer = window.setTimeout(() => {
         setPhase("error");
-        setError("Open this window using Load Manifest on the Route Planner manifest tab.");
+        setError("Open Connect Temco from the Route Planner dashboard or printed manifest and save from there.");
       }, 0);
       return () => window.clearTimeout(noOpenerTimer);
     }
@@ -92,7 +92,7 @@ export default function ManifestIngestClient({
     const timer = window.setTimeout(() => {
       if (!handledRef.current) {
         setPhase("error");
-        setError("Timed out waiting for manifest data from Route Planner. Close this window and click Load Manifest again.");
+        setError("Timed out waiting for manifest data from Route Planner. Close this window and retry from Route Planner.");
       }
     }, 15000);
 
@@ -108,7 +108,7 @@ export default function ManifestIngestClient({
 
       {!approvedSite ? (
         <div className="alert alert-error">
-          <span>This origin is not an approved API relay site. Launch Load Manifest from Route Planner.</span>
+          <span>This origin is not an approved API relay site. Open Connect Temco in Route Planner.</span>
         </div>
       ) : !displayName ? (
         <div className="space-y-4">

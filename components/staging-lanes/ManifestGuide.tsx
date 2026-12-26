@@ -17,25 +17,29 @@ export default function ManifestGuide({ date }: { date: string }) {
         </article>
         <article>
           <div className="sl-example" aria-hidden="true">
-            <b>Routes · All drivers selected</b>
-            <div className="sl-selected">✓ &nbsp; Driver · SH01</div>
-            <div className="sl-selected">✓ &nbsp; Driver · SH02</div>
-            <div className="sl-menu">Print Route Manifest</div>
+            <b>★ &nbsp; Connect Temco</b>
+            <div>Actions ↗ &nbsp; · &nbsp; Sync manifest</div>
+            <div>Dispatch date &nbsp; {selected}</div>
+            <div className="sl-menu">Preview manifest</div>
           </div>
-          <h3>2. Open the report</h3>
-          <p>In <strong>Routes</strong>, select all drivers for the day. Right-click the selection and choose <strong>Print Route Manifest</strong>. Leave the report open.</p>
+          <h3>2. Preview the dashboard</h3>
+          <p>On the dashboard, click <strong>Connect Temco</strong> in your bookmarks bar. Open <strong>Actions</strong>, check the date and choose <strong>Preview manifest</strong>. The preview includes trucks still waiting for drivers.</p>
         </article>
         <article>
           <div className="sl-example" aria-hidden="true">
-            <b>★ &nbsp; Connect Temco</b>
-            <div>Route Manifest &nbsp; · &nbsp; {selected}</div>
-            <div className="sl-menu">Load Manifest to Temco</div>
+            <b>Review routes &nbsp; · &nbsp; {selected}</b>
+            <div className="sl-selected">Truck 01 &nbsp; · &nbsp; SH01</div>
+            <div className="sl-menu">Save manifest to Temco</div>
             <div>✓ &nbsp; Saved</div>
           </div>
           <h3>3. Send it to Temco</h3>
-          <p>On the report, click <strong>Connect Temco</strong> in your bookmarks bar. Choose <strong>Load Manifest to Temco</strong>. Once saved or confirmed unchanged, return here and check again.</p>
+          <p>Check the route count and drivers. Choose <strong>Save manifest to Temco</strong>. Once saved or confirmed unchanged, return here and check again.</p>
         </article>
       </div>
+      <details>
+        <summary>Use the printed report instead</summary>
+        <p>In Routes, select all drivers for the day. Right-click and choose <strong>Print Route Manifest</strong>. On the report, click <strong>Connect Temco</strong>, check the preview and choose <strong>Load Manifest to Temco</strong>.</p>
+      </details>
     </section>
   );
 }

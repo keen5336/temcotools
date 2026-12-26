@@ -6,19 +6,18 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const dmp = sth || config.relayId === "dmp";
   const planner = config.relayId === "routeplanner";
   const drawer = ui.actions.firstElementChild;
-  const toggle = dmp ? document.createElement("button") : ui.controls.lastElementChild;
-  if (!dmp && (!drawer || !toggle?.textContent.startsWith("Actions"))) return;
+  const standalone = dmp || (planner && !drawer);
+  const toggle = standalone ? document.createElement("button") : ui.controls.lastElementChild;
+  if (!standalone && (!drawer || !toggle?.textContent.startsWith("Actions"))) return;
   const buttons = drawer ? [...drawer.querySelectorAll("button")] : [];
   const find = label => buttons.find(button => button.textContent === label);
-  const load = find("Load Manifest to Temco");
   const checkout = find("Check Out Ready Drivers");
   const blockers = find("Scan Blockers");
   const sync = find("Sync");
   const boardDate = drawer?.querySelector("input");
-  const output = dmp ? document.createElement("div") : drawer.lastElementChild;
-  if (!output || !dmp && (planner ? !load || buttons.length !== 1 :
+  const output = dmp || planner ? document.createElement("div") : drawer.lastElementChild;
+  if (!output || !dmp && !planner && (
     !checkout || !blockers || !sync || !boardDate || !find("Set Staging Lanes") || buttons.length !== 4)) return;
-  const autoOpen = planner && drawer.style.display !== "none";
   const make = (tag, cls = "", text = "") => {
     const el = document.createElement(tag);
     el.className = cls;
@@ -78,7 +77,6 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const tomorrowButton = button(saturday ? "Monday" : "Tomorrow", () => setDate(tomorrow));
   const boardButton = button("Use WMS board date", board);
   dates.append(date, todayButton, tomorrowButton, boardButton);
-  dates.hidden = planner;
   const controls = make("div", "tf-row");
   const note = make("p", "tf-muted");
   note.setAttribute("role", "status");
@@ -99,7 +97,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   dialog.append(shell);
   const style = make("style", "", css);
   ui.panel.append(style, dialog);
-  if (dmp) {
+  if (standalone) {
     toggle.type = "button";
     toggle.style.marginLeft = "auto";
     ui.controls.append(toggle);
@@ -107,6 +105,11 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   ui.box.style.width = "300px";
   toggle.textContent = "Actions ↗";
   toggle.onclick = () => { if (!dialog.open) dialog.showModal(); };
+
+  if (planner) return mountPlannerPanel({
+    config, dialog, nav, heading, steps, question, help, dates, date, todayButton, tomorrowButton,
+    confirm, backup, note, results, output, make, button, controls, today, tomorrow,
+  });
 
   let active, popup, nonce, watch, syncStage = 1;
   let checkInBusy = false, checkInStage = 0;
@@ -122,7 +125,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       },
     }) : null;
   dialog.oncancel = event => { if (close.hidden) event.preventDefault(); };
-  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : planner ? { manifest: "Route Manifest" } : {
+  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     ...(scanDrivers ? { checkin: "Check In Drivers" } : {}),
     blockers: "Scan Blockers", checkout: "Check Out Ready Drivers",
@@ -143,7 +146,6 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     checkin: ["Dispatch date", "Check eligibility", "Confirm drivers", "Result"],
     checkout: ["Dispatch date", "Scan board", "Confirm drivers", "Result"],
     blockers: ["Dispatch date", "Scan board", "Inspect blockers", "Recheck"],
-    manifest: ["Route manifest", "Load to Temco", "Result"],
   };
   function progress(index) {
     steps.replaceChildren(...titles[active].map((label, i) => {
@@ -157,7 +159,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const usesTemco = id => dmp || ["staging", "inventory", "wave"].includes(id);
   function select(id) {
     if (active === id || checkInBusy) return;
-    const keepBoardDate = active && !planner && !usesTemco(active) && !usesTemco(id);
+    const keepBoardDate = active && !usesTemco(active) && !usesTemco(id);
     checkInStage = 0;
     syncStage = 1;
     active = id;
@@ -165,11 +167,10 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       if (key === id) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
     }
-    heading.textContent = planner ? "Load Manifest to Temco" : entries[id];
+    heading.textContent = entries[id];
     const staging = id === "staging";
-    dates.hidden = planner || id === "inventory" || id === "order" || id === "mars";
+    dates.hidden = id === "inventory" || id === "order" || id === "mars";
     question.textContent = id === "mars" ? "Refresh all Shakopee returns" : id === "order" ? "Find a Shakopee order across dates" : dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
-      planner ? "Check the date and selected drivers" :
       staging ? "What date are you setting lanes for?" :
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
@@ -184,23 +185,20 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       checkin: "Check in drivers who have arrived, then scan for blockers. Clearing blockers and checking out are separate actions.",
       checkout: "Scan for drivers who are loading and have no blockers. Review the ready routes before confirming check-out.",
       blockers: "Scan the board, choose a blocked route and review its items. Confirm each removal or unschedule separately, then scan again.",
-      manifest: "Use the printed Route Manifest for all selected drivers. Load it once, then check the saved date, revision and route count below.",
     }[id];
     note.textContent = "";
     todayButton.hidden = tomorrowButton.hidden = !usesTemco(id);
     boardButton.hidden = usesTemco(id);
-    if (!planner) {
-      output.replaceChildren();
-      if (staging || id === "morning") date.value = tomorrow;
-      else if (usesTemco(id)) date.value = today;
-      else if (!keepBoardDate) board();
-    }
+    output.replaceChildren();
+    if (staging || id === "morning") date.value = tomorrow;
+    else if (usesTemco(id)) date.value = today;
+    else if (!keepBoardDate) board();
     update();
     body.scrollTop = 0;
   }
   function update() {
     const text = output.textContent;
-    const busy = dmp ? Boolean(popup && !popup.closed) : planner ? load.disabled : checkout.disabled || checkInBusy;
+    const busy = dmp ? Boolean(popup && !popup.closed) : checkout.disabled || checkInBusy;
     nextBoard.hidden = !scanDrivers || !["checkin", "blockers"].includes(active);
     toCheckIn.hidden = !scanDrivers || active !== "blockers";
     toCheckIn.disabled = nextBoard.disabled = busy;
@@ -230,10 +228,6 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       confirm.disabled = pairing;
       const done = /^(Verified |Inventory updated|Pick wave created)/.test(text);
       progress(done ? titles[active].length : inventory && connected ? 1 : 0);
-    } else if (planner) {
-      const saved = Boolean(output.querySelector("a"));
-      confirm.textContent = busy ? "Loading…" : "Load Manifest to Temco";
-      progress(saved ? 3 : autoOpen ? 1 : 0);
     } else if (active === "checkin") {
       confirm.textContent = busy ? "Working…" : text ? "Scan again" : "Scan for drivers";
       progress(checkInStage);
@@ -249,7 +243,6 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
   }
   function run(spreadsheet = false) {
-    if (planner) return load.click();
     if (dmp && popup && !popup.closed) return popup.focus();
     if (!spreadsheet && active !== "inventory" && !date.reportValidity()) return;
     if (active === "checkin") return scanDrivers();
@@ -320,14 +313,13 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       window.focus();
     }
   }
-  if (!planner) window.addEventListener("message", onSwitch);
-  select(dmp ? "morning" : planner ? "manifest" : "staging");
+  window.addEventListener("message", onSwitch);
+  select(dmp ? "morning" : "staging");
   const observer = new MutationObserver(update);
   observer.observe(output, { childList:true, subtree:true, characterData:true });
-  if (!dmp) observer.observe(planner ? load : checkout, { attributes:true, attributeFilter:["disabled"] });
+  if (!dmp) observer.observe(checkout, { attributes:true, attributeFilter:["disabled"] });
   observer.observe(ui.status, { childList:true });
   observer.observe(ui.controls.firstElementChild, { attributes:true, attributeFilter:["disabled"] });
-  if (autoOpen) dialog.showModal();
   return () => {
     clearInterval(watch);
     observer.disconnect();

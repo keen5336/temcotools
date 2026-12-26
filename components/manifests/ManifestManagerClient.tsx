@@ -181,9 +181,9 @@ export default function ManifestManagerClient({
         <div className="card-body space-y-3">
           <h2 className="card-title text-lg">No Route Manifests Loaded Yet</h2>
           <p className="text-base-content/70">
-            Open a <strong>Home Depot Route Manifest</strong> in Route Planner, click your{" "}
-            <strong>Connect Temco</strong> bookmarklet, and press <strong>Load Manifest</strong> inside the floating
-            widget. Each load is filed automatically under the manifest’s date with full revision history and diffs.
+            Choose a single date in Shakopee Planning. On the Route Planner dashboard, click{" "}
+            <strong>Connect Temco</strong>, open <strong>Actions</strong> and choose <strong>Preview manifest</strong>.
+            Review the routes and save to Temco. You can also use Connect Temco on a printed Route Manifest.
           </p>
         </div>
       </div>

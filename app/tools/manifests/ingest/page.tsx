@@ -1,5 +1,5 @@
 import { getSession } from "@/lib/auth";
-import { listRelayDefinitions } from "@/lib/api-relay/definitions";
+import { manifestSites } from "@/lib/api-relay/manifest-sites";
 import { resolveRelayDefinition } from "@/lib/api-relay/model";
 import ManifestIngestClient from "@/components/manifests/ManifestIngestClient";
 
@@ -16,7 +16,7 @@ export default async function ManifestIngestPage({
 
   let approvedSite: { relayId: string; name: string } | null = null;
   try {
-    const definition = resolveRelayDefinition(await listRelayDefinitions(), origin, pathname);
+    const definition = resolveRelayDefinition(await manifestSites(), origin, pathname);
     if (/^[a-f0-9-]{36}$/i.test(nonce)) {
       approvedSite = { relayId: definition.id, name: definition.name };
     }

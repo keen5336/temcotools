@@ -1,0 +1,159 @@
+// Only the reviewed manifest crosses origins. The signed-in Temco window
+// performs the normal authenticated ingest and owns the revision decision.
+function savePlannerManifest(config, payload, signal) {
+  const nonce = crypto.randomUUID();
+  const url = new URL("/tools/manifests/ingest", config.temcoOrigin);
+  url.search = new URLSearchParams({ origin: location.origin, pathname: location.pathname, nonce });
+  const popup = window.open(url.href, "_blank", "popup,width=540,height=600");
+  if (!popup) throw new Error("Allow popups for Route Planner, then try saving again.");
+  return new Promise((resolve, reject) => {
+    let sent = false;
+    const started = Date.now();
+    const finish = (error, result) => {
+      clearInterval(timer);
+      window.removeEventListener("message", receive);
+      signal.removeEventListener("abort", cancel);
+      if (error) reject(new Error(error));
+      else resolve(result);
+    };
+    const cancel = () => finish(sent ? "Save unconfirmed. Check Manifest Manager before retrying." :
+      "No manifest sent. Check your Temco sign-in and try again.");
+    function receive(event) {
+      const data = event.data;
+      if (event.source !== popup || event.origin !== config.temcoOrigin || data?.nonce !== nonce) return;
+      if (!sent && data.type === "temco-manifest-ingest-ready") {
+        sent = true;
+        popup.postMessage({ type: "temco-manifest-ingest-payload", nonce, payload }, config.temcoOrigin);
+      } else if (sent && data.type === "temco-manifest-ingest-result") {
+        if (data.ok && data.result?.snapshot) finish(null, data.result);
+        else finish(data.error || "Check Manifest Manager to confirm the result.");
+      }
+    }
+    const timer = setInterval(() => { if (popup.closed || Date.now() - started > 60000) cancel(); }, 500);
+    window.addEventListener("message", receive);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+export function mountPlannerPanel({ config, dialog, nav, heading, steps, question, help, dates, date, todayButton,
+  tomorrowButton, confirm, backup, note, results, output, make, button, controls, today, tomorrow }) {
+  const page = plannerPage();
+  const print = page.kind === "print";
+  const controller = new AbortController();
+  const item = button(print ? "Printed manifest" : "Sync manifest", () => confirm.focus());
+  item.setAttribute("aria-current", "page");
+  nav.append(item, make("div", "tf-foot", "Shakopee, MN · Central time"));
+  heading.textContent = print ? "Load printed manifest" : "Sync route manifest";
+  controls.replaceChildren(confirm, backup);
+  dates.replaceChildren(date, todayButton, tomorrowButton);
+  dates.hidden = page.kind !== "dashboard";
+  date.value = page.date || tomorrow;
+  const status = value => { note.textContent = value; };
+  let preview, busy = false, saved = false;
+  const progress = index => {
+    steps.replaceChildren(...(print ? ["Printed report", "Save to Temco"] : ["Dispatch date", "Review routes", "Save to Temco"]).map((label, i) => {
+      const li = make("li", "tf-step");
+      li.dataset.state = i < index ? "done" : i === index ? "current" : "next";
+      if (i === index) li.setAttribute("aria-current", "step");
+      li.append(make("b", "", i < index ? "✓" : String(i + 1)), label);
+      return li;
+    }));
+  };
+  const ready = () => page.kind === "dashboard" && page.schedule === plannerSchedule && date.value && date.value === page.date;
+  function update() {
+    const wrongFilter = !print && !ready();
+    const openFilters = page.kind === "dashboard" && wrongFilter && typeof page.frame.fR === "function";
+    progress(saved ? 3 : preview ? 1 : 0);
+    date.disabled = todayButton.disabled = tomorrowButton.disabled = backup.disabled = busy;
+    confirm.disabled = busy || saved || (print ? !preview : wrongFilter && !openFilters);
+    confirm.textContent = busy ? (preview ? "Saving…" : "Reading routes…") : saved ? "Saved ✓" :
+      print ? "Load Manifest to Temco" : preview ? "Save manifest to Temco" : openFilters ? "Open Data Filters" : wrongFilter ? "Waiting for Planning" : "Preview manifest";
+    backup.hidden = print || !preview;
+    backup.textContent = "Refresh preview";
+    results.hidden = !output.childElementCount;
+    question.textContent = print ? "Check the printed report" : page.kind === "unknown" ? "Open the Route Planner dashboard" :
+      saved ? "Manifest synced" : preview ? "Review all routes for " + date.value : "Which dispatch date are you preparing for?";
+    help.textContent = print ? "This imports only the routes in this report. Check the date and selected drivers before saving." :
+      page.kind === "unknown" ? "Run Connect Temco on the signed-in dashboard or on a Print Route Manifest report." :
+      wrongFilter ? "In Data Filters, choose " + plannerSchedule + " and Specific Date " + (date.value || "for one day") +
+        ". Save, then run Connect Temco again. Your dashboard currently shows " + page.schedule + " · " + (page.date || "multiple dates") + "." :
+      saved ? "Return to TemcoTools to continue." :
+      preview ? "Check the route count and driver assignments. Saving updates Manifest Manager for this date." :
+      "Shakopee Planning · Includes every truck with deliveries, even without a driver. No row selection or printing needed.";
+  }
+  function show(payload) {
+    const stops = payload.routes.flatMap(r => r.stops);
+    const lines = stops.reduce((n, stop) => n + stop.items.length, 0);
+    output.replaceChildren(make("h2", "", payload.manifestDate + " · " + payload.routes.length + " routes · " +
+      stops.length + " stops · " + lines + " item lines"));
+    const missing = stops.filter(s => !s.msnNumber).length;
+    if (missing) output.append(make("p", "tf-muted", missing + " stops without an MSN. These stops are included."));
+    for (const route of payload.routes) {
+      const truck = route.resourceKey?.match(/3PLShakopee_(\d+)/i)?.[1];
+      const row = make("div", "tf-row tf-planner-route");
+      row.append(make("strong", "", truck ? "Truck " + truck : route.resourceKey || route.routeId),
+        make("span", "", route.driverName || "Driver unassigned"),
+        make("span", "tf-muted", route.stops.length + " stops · " +
+          route.stops.reduce((n, stop) => n + stop.items.length, 0) + " lines"));
+      output.append(row);
+    }
+    preview = payload;
+  }
+  function reset(value) {
+    date.value = value;
+    preview = null;
+    saved = false;
+    status("");
+    output.replaceChildren();
+    update();
+  }
+  date.oninput = () => reset(date.value);
+  todayButton.onclick = () => reset(today);
+  tomorrowButton.onclick = () => reset(tomorrow);
+  backup.onclick = () => { reset(date.value); confirm.click(); };
+  confirm.onclick = async () => {
+    if (busy || saved) return;
+    if (!print && !ready()) {
+      page.frame.fR("DataFilters.Filtering.Filtering", 3, "RP");
+      return;
+    }
+    busy = true;
+    update();
+    try {
+      if (!preview) {
+        show(await previewPlanning(page, date.value, status, controller.signal));
+        status("Preview ready. Nothing saved yet.");
+      } else {
+        const current = plannerPage();
+        if (current.doc !== page.doc || current.kind !== page.kind) throw new Error("The page changed. Run Connect Temco again.");
+        if (!print) assertPlannerDate(current, preview.manifestDate);
+        status("Waiting for TemcoTools. Keep both windows open.");
+        progress(print ? 1 : 2);
+        const { snapshot, unchanged, diffSummary } = await savePlannerManifest(config, preview, controller.signal);
+        saved = true;
+        status((unchanged ? "Confirmed unchanged" : "Saved") + " · " + snapshot.manifestDate + " · Rev #" + snapshot.revision +
+          " · " + snapshot.routeCount + " routes · " + snapshot.stopCount + " stops · " +
+          snapshot.physicalCount + " physical · " + snapshot.serviceCount + " service" +
+          (unchanged || !diffSummary ? "" : " · " + diffSummary.added + " added, " + diffSummary.removed + " removed, " +
+            diffSummary.moved + " moved, " + diffSummary.changed + " changed"));
+        const link = make("a", "", "Open Manifest Manager ↗");
+        link.href = new URL("/tools/manifests?date=" + encodeURIComponent(snapshot.manifestDate), config.temcoOrigin).href;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        output.prepend(link);
+      }
+    } catch (e) {
+      status((e.message || "Unable to load the manifest.") + (!preview ? " You can also use Print Route Manifest and run Connect Temco on the report." : ""));
+    } finally { busy = false; update(); }
+  };
+  if (print) {
+    try {
+      const report = scrapeRouteManifest(page.doc);
+      if (!report.manifestDate || !report.routes.length) throw new Error();
+      show(report);
+    } catch { status("Could not read this report. Wait for it to finish loading and run Connect Temco again."); }
+  }
+  update();
+  if (print) dialog.showModal();
+  return () => { controller.abort(); dialog.close(); };
+}

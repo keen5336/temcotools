@@ -2,7 +2,7 @@ import { adaptPlannerDistance } from "@/lib/api-relay/manifest-distance";
 import { NextRequest } from "next/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { listRelayDefinitions } from "@/lib/api-relay/definitions";
+import { manifestSites } from "@/lib/api-relay/manifest-sites";
 import { relayAppOrigin } from "@/lib/api-relay/http";
 import { resolveRelayDefinition } from "@/lib/api-relay/model";
 import { MAX_CONCURRENT, MAX_RESPONSE_BYTES } from "@/scripts/api-relay/protocol.mjs";
@@ -13,7 +13,7 @@ const headers = { "Content-Type": "application/javascript; charset=utf-8", "Cach
 
 export async function GET(request: NextRequest) {
   try {
-    const definitions = await listRelayDefinitions();
+    const definitions = await manifestSites();
     const origin = request.nextUrl.searchParams.get("origin");
     const pathname = request.nextUrl.searchParams.get("pathname");
     const legacy = origin === null && pathname === null;
@@ -29,8 +29,14 @@ export async function GET(request: NextRequest) {
     const debugPaths = Object.values(definition.operations).map(op => op.path.split("?")[0]);
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
-    const workflow = (["dmp-sth", "dmp"].includes(definition.id) && process.env.TEMCO_DEV_MODE !== "live") ||
-      (process.env.TEMCO_DEV_MODE !== "copy" && ["wms", "routeplanner"].includes(definition.id))
+    const planner = definition.id === "routeplanner";
+    const plannerFiles = planner ? ["planner-columns", "planner-manifest", "planner-dashboard", "planner-panel"] : [];
+    if (planner && process.env.TEMCO_DEV_MODE === "copy") plannerFiles.push("planner-print");
+    const plannerScript = plannerFiles.map(name =>
+      readFileSync(join(process.cwd(), "scripts/api-relay", name + ".mjs"), "utf8")
+        .replace(/^export /gm, "").replace(/^import .* from ".+";$/gm, "")).join("\n");
+    const workflow = planner || (["dmp-sth", "dmp"].includes(definition.id) && process.env.TEMCO_DEV_MODE !== "live") ||
+      (process.env.TEMCO_DEV_MODE !== "copy" && definition.id === "wms")
       ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
         "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
       : "";
@@ -41,7 +47,7 @@ export async function GET(request: NextRequest) {
     // actions. Adapt only that binding, leaving the host page untouched.
     const program = definition.id === "wms"
       ? definition.program.replace(/^const nativeFetch = window\.fetch\.bind\(window\);/m, "const nativeFetch = createWmsFetch(window.fetch.bind(window));")
-      : definition.id === "routeplanner" ? adaptPlannerDistance(definition.program) : definition.program;
+      : planner ? adaptPlannerDistance(plannerScript + "\n" + definition.program) : definition.program;
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;
