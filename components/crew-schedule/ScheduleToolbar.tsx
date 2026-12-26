@@ -45,7 +45,7 @@ function Menu({ label, name, children, active = false }: {
         </svg>
       </button>
       {open && <div id={"crew-" + name}
-        className={`absolute z-[60] top-full mt-1.5 rounded-xl bg-base-100 border border-base-300 p-2 shadow-xl overflow-y-auto max-h-[min(65dvh,26rem)] ${name === "manage" ? "right-0 w-56" : "right-0 w-80 max-w-[calc(100vw-1.5rem)] max-md:fixed max-md:inset-x-3 max-md:top-auto max-md:w-auto"}`}>
+        className={`absolute z-[60] top-full mt-1.5 rounded-xl bg-base-100 border border-base-300 p-2 shadow-xl overflow-y-auto max-h-[min(65dvh,26rem)] ${name === "manage" ? "right-0 w-56" : "right-0 w-80 max-w-[calc(100vw-1.5rem)] @max-[46rem]/crew:fixed @max-[46rem]/crew:inset-x-3 @max-[46rem]/crew:top-auto @max-[46rem]/crew:w-auto"}`}>
         {children(close)}
       </div>}
     </div>
@@ -105,16 +105,16 @@ export default function ScheduleToolbar({ view, onView, search, onSearch, archiv
   ];
   return (
     <header className="crew-controls">
-      <h1 className="crew-title text-lg md:text-xl font-bold tracking-tight">Crew Schedule</h1>
+      <h1 className="crew-title text-lg @[46rem]/crew:text-xl font-bold tracking-tight">Crew Schedule</h1>
       <input type="search" className="crew-search input input-sm bg-base-100 w-full min-w-0 text-sm shadow-none"
         aria-label="Find an employee" placeholder="Find crew" value={search} onChange={e => onSearch(e.target.value)}/>
-      <button type="button" className="crew-add btn btn-sm btn-primary hidden md:inline-flex shadow-none" onClick={addEmployee}>
+      <button type="button" className="crew-add btn btn-sm btn-primary hidden @[46rem]/crew:inline-flex shadow-none" onClick={addEmployee}>
         <span aria-hidden="true">+</span> Add employee
       </button>
       <div className="crew-manage">
         <Menu name="manage" label="Manage">{close => <>
           {actions.map(action => <button key={action.label} type="button"
-            className={`btn btn-ghost btn-sm justify-start w-full font-medium ${action.mobile ? "md:hidden" : ""}`}
+            className={`btn btn-ghost btn-sm justify-start w-full font-medium ${action.mobile ? "@[46rem]/crew:hidden" : ""}`}
             onClick={() => { close(); action.run(); }}>{action.label}</button>)}
           <details className="border-t border-base-300 mt-1 px-3 py-2 text-xs">
             <summary className="cursor-pointer font-semibold">How to use the schedule</summary>
@@ -143,7 +143,7 @@ export default function ScheduleToolbar({ view, onView, search, onSearch, archiv
       </div>}
       <div className="crew-codes flex items-center gap-1">
         <Menu name="codes" active={!!tool} label={tool ? (tool.mode === "paint" ? "Painting " : "Show ") + tool.code :
-          <span>Codes<span className="hidden md:inline"> &amp; paint</span></span>}>
+          <span>Codes<span className="hidden @[46rem]/crew:inline"> &amp; paint</span></span>}>
           {close => <CodePicker codes={codes} tool={tool} choose={value => { onTool(value); close(); }}/>}
         </Menu>
         {tool && <button className="btn btn-sm btn-ghost px-1" type="button" aria-label={tool.mode === "paint" ? "Stop painting" : "Clear highlight"} onClick={() => onTool(null)}>✕</button>}
@@ -152,7 +152,7 @@ export default function ScheduleToolbar({ view, onView, search, onSearch, archiv
         {(["grid","week"] as const).map(mode =>
           <button key={mode} aria-pressed={view === mode} type="button" onClick={() => { if (mode !== view) onView(mode); }}
             className="btn btn-xs h-7 btn-ghost text-xs font-medium text-base-content/70 aria-pressed:bg-base-100 aria-pressed:text-base-content aria-pressed:shadow-sm">
-            {mode === "grid" ? "Timeline" : "Week"}{mode === "week" && <span className="hidden md:inline -ml-1">cards</span>}
+            {mode === "grid" ? "Timeline" : "Week"}{mode === "week" && <span className="hidden @[46rem]/crew:inline -ml-1">cards</span>}
           </button>)}
       </div>
     </header>

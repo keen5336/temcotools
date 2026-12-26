@@ -81,6 +81,7 @@ export default function CrewScheduleClient({
   const [todayDate, setTodayDate] = useState(initialBoard.todayDate);
 
   // Responsive & Individual Employee History state
+  const scheduleRef = useRef<HTMLDivElement>(null);
   const [isMobileScreen, setIsMobileScreen] = useState(false);
   const [viewModePref, setViewModePref] = useState<"auto" | "grid" | "week">("auto");
   const [mobileWeekKey, setMobileWeekKey] = useState<string>(() =>
@@ -91,12 +92,14 @@ export default function CrewScheduleClient({
   const effectiveViewMode: "grid" | "week" =
     viewModePref === "auto" ? (isMobileScreen ? "week" : "grid") : viewModePref;
 
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 767px)");
-    const sync = () => setIsMobileScreen(mq.matches);
+  useLayoutEffect(() => {
+    const el = scheduleRef.current;
+    if (!el) return;
+    const sync = () => setIsMobileScreen(el.clientWidth < 736);
     sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
+    const resize = new ResizeObserver(sync);
+    resize.observe(el);
+    return () => resize.disconnect();
   }, []);
 
   // Sync selected employee ID with ?employee= URL query param for clean deep links
@@ -867,7 +870,7 @@ export default function CrewScheduleClient({
   }, [tool]);
 
   return (
-    <div className="flex flex-col gap-2.5 flex-1 min-h-0">
+    <div ref={scheduleRef} className="flex flex-col gap-2.5 flex-1 min-h-0">
       <ScheduleToolbar
         view={effectiveViewMode}
         onView={view => {

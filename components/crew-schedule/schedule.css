@@ -1,3 +1,4 @@
+.crew-page > main { container: crew / inline-size; }
 .crew-controls {
   display: grid;
   grid-template-columns: 1fr auto auto auto auto;
@@ -20,11 +21,12 @@
   /* Size the timeline from the remaining page height, including the dev banner.
      Week cards use natural document scrolling. */
   body:has(.crew-grid) { display: flex; flex-direction: column; height: 100dvh; }
+  [data-experience]:has(> .crew-page .crew-grid) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .crew-page:has(.crew-grid) { flex: 1; min-height: 0; }
   .crew-page > nav { min-height: 3rem; flex-shrink: 0; }
   .crew-grid { flex: 1 1 0; }
 }
-@media (max-width: 47.999rem) {
+@container crew (width < 46rem) {
   .crew-controls {
     grid-template-columns: minmax(0,1fr) auto auto;
     grid-template-areas:
@@ -40,6 +42,8 @@
   }
   .crew-switch button { min-width: 0; }
   .crew-search { max-width: none; }
+}
+@media (max-width: 47.999rem) {
   .crew-grid { height: max(20rem, calc(100dvh - 13rem)); flex: none; }
 }
 @media (max-width: 23rem) {
