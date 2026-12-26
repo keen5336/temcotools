@@ -524,3 +524,38 @@ test("Copy STH permits only the signed-in site, Shakopee schedule, order and det
     assert.equal((await result).ok, true);
   }
 });
+
+test("debug approval belongs to the paired administrator and never dispatches requests", async t => {
+  const checks = [];
+  let allowed = true;
+  const f = await fixture(t, { authorize: async binding => {
+    if (!binding.debug) return true;
+    checks.push(binding);
+    return allowed;
+  } });
+  const ordinary = await f.paired();
+  ordinary.send({ type: "debug-start", debugAdmin: true });
+  assert.equal((await ordinary.next("debug-result")).ok, false);
+  assert.equal(checks.length, 0);
+  const pair = await f.control("pair", alice, { origin, identity, subjectPath: "user.id", debugAdmin: true });
+  const tab = await f.connect(pair.token);
+  await tab.next("paired");
+  tab.send({ type: "identity", subject: "test" });
+  assert.equal((await tab.next("ready")).debugAdmin, true);
+  const save = { type: "debug-save", title: "Example", owner: bob, events: [{}] };
+  tab.send(save);
+  assert.equal((await tab.next("debug-result")).ok, false);
+  tab.send({ type: "debug-start" });
+  assert.equal((await tab.next("debug-result")).ok, true);
+  allowed = false;
+  tab.send(save);
+  assert.equal((await tab.next("debug-result")).ok, false);
+  allowed = true;
+  tab.send(save);
+  assert.equal((await tab.next("debug-result")).ok, true);
+  assert.equal(checks[1].debug.id, checks[2].debug.id);
+  assert.deepEqual(checks[2].owner, alice);
+  tab.send(save);
+  assert.equal((await tab.next("debug-result")).ok, false);
+  assert.equal(tab.messages.length, 0);
+});

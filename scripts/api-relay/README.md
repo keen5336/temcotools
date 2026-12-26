@@ -193,3 +193,32 @@ routes again and skips changed lines. A WMS rejection of line removal triggers
 one attempt to unschedule that stop, which can remove unblocked items as well.
 Entries with only a stop ID are identified before approval. An unconfirmed reply
 stops the batch. Check the affected stop in WMS before starting a new review.
+
+## Relay Debugger
+
+Run Connect Temco again after upgrading, then pair with an active Temco admin
+account. Select Debug, Start recording, perform the task on the connected site
+and press Stop. Expand a call to inspect it. Uncheck unrelated requests, give
+the session a non-sensitive task name and save the selection. Exclude repeats
+compares masked samples, so review the selection before saving. The recorder
+never replays an operation. Performing the task itself has its usual effects.
+
+Only the current tab's Fetch and XHR calls within supported same-origin API
+paths are eligible. Identity and sign-in endpoints are excluded. Navigations,
+iframes, workers, WebSockets, requests made via previously retained network
+functions and some native downloads can be absent. File bodies, headers and
+raw text are never saved. JSON is sampled with item, depth and field limits.
+Treat paths and field names as untrusted and review them before saving.
+Numbers and strings are masked except for selected operational fields.
+A pending entry was still in flight when capture ended.
+
+Capture lasts up to five minutes and holds up to 100 calls. Stop restores
+the original browser functions. Review expires after ten minutes, and tab
+freeze, disconnect or navigation discards unsaved work. Server validation
+checks the current session, admin role and relay revision at Start and Save.
+The broker issues a single recording ID per start. Never retry an uncertain
+save without checking the list first. Recordings live on the instance database,
+are owner-scoped, expire after 30 days and are purged on listing. Open Relay
+Debugger from the account menu to filter or delete them. MCP actions are
+relays.debug.list, relays.debug.get and relays.debug.delete (params.id for
+detail and delete). MCP cannot start a recording.

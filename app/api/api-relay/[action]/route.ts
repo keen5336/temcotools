@@ -29,7 +29,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const challenge = typeof body.challenge === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.challenge) ? body.challenge : undefined;
       const definition = resolveRelayDefinition(await listRelayDefinitions(), origin, pathname);
       if (body.relayId === undefined ? definition.id !== "dmp" : body.relayId !== definition.id || body.relayRevision !== definition.revision) throw new RelayError("The relay rule changed. Run Connect Temco again.", 409);
-      return relayReply(await apiRelayControl("pair", owner, { origin, pathname, relayId: definition.id, relayRevision: definition.revision, identity: { path: definition.identityPath, method: "GET", timeoutMs: 10000 }, subjectPath: definition.subjectPath, ...(challenge ? { challenge } : {}) }));
+      return relayReply(await apiRelayControl("pair", owner, { debugAdmin: user.role === "admin", origin, pathname, relayId: definition.id, relayRevision: definition.revision, identity: { path: definition.identityPath, method: "GET", timeoutMs: 10000 }, subjectPath: definition.subjectPath, ...(challenge ? { challenge } : {}) }));
     }
     if (typeof body.connectionId !== "string" || body.connectionId.length > 100) throw new RelayError("Select an API relay connection.");
     if (action === "disconnect") return relayReply(await apiRelayControl("disconnect", owner, { connectionId: body.connectionId }));

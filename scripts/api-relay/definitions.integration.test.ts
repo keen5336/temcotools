@@ -47,3 +47,26 @@ test("managed relays enforce live admin roles, immutable history, concurrency, b
     assert.equal((history[0].snapshot as { enabled: boolean }).enabled, true);
   } finally { await prisma.$disconnect(); }
 });
+
+test("debug storage validates the event scope, masks values again and isolates owners", { skip: !database }, async () => {
+  const url = new URL(database!);
+  assert.equal(url.host, "127.0.0.1:55475"); assert.equal(url.pathname, "/relay_qa");
+  process.env.DATABASE_URL = database;
+  const { prisma } = await import("../../lib/db");
+  const { saveRecording, listRecordings, getRecording } = await import("../../lib/api-relay/debug");
+  const { builtinDmpDefinition } = await import("../../lib/api-relay/definitions");
+  const def = builtinDmpDefinition(), id = randomUUID(), owner = randomUUID();
+  const event = { method: "GET", path: "/api/dashboard/v1/driversDeliveries", status: 200, issue: "", ms: 13, at: Date.now(),
+    source: "fetch", format: "json", query: { OrderNumber: "private123" }, response: { email: "private", count: 3 } };
+  const data = { title: "Test", id, events: [event] };
+  try {
+    await assert.rejects(saveRecording(owner, "https://test.local", def, { ...data, events: [{...event, path: "/identity/me"}] }));
+    await saveRecording(owner, "https://test.local", def, data);
+    assert.equal((await listRecordings(owner)).length, 1);
+    await assert.rejects(getRecording("other", id));
+    assert.doesNotMatch(JSON.stringify((await getRecording(owner, id)).events), /private/);
+    await prisma.relayRecording.update({ where: { id }, data: { createdAt: new Date(0) } });
+    await assert.rejects(getRecording(owner, id));
+    assert.equal((await listRecordings(owner)).length, 0);
+  } finally { await prisma.$disconnect(); }
+});

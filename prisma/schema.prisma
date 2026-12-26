@@ -1196,3 +1196,17 @@ model DispatchStaging {
 
   @@id([dispatchDate, revision])
 }
+
+model RelayRecording {
+  id        String   @id
+  ownerId   String
+  relayId   String
+  revision  Int
+  origin    String
+  title     String
+  count     Int
+  events    Json
+  createdAt DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+}

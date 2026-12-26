@@ -67,9 +67,10 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
   const wss = new WebSocketServer({ noServer: true, maxPayload: Math.max(MAX_RESPONSE_BYTES * 6, Math.ceil((MAX_BINARY_RESPONSE_BYTES * 4) / 3)) + 262144, perMessageDeflate: false });
   const leaseKey = ({ userId, sessionId }) => JSON.stringify([userId, sessionId]);
   const live = (owner) => (leases.get(leaseKey(owner)) || 0) > Date.now();
-  const authorized = async (binding) => {
+  const authorized = async (binding, debug) => {
+    if (debug && (!binding.debugAdmin || !authorize)) return false;
     if (typeof authorize !== "function") return !managedOrigins;
-    try { return await authorize({ owner: binding.owner, relayId: binding.relayId, relayRevision: binding.relayRevision, origin: binding.origin, pathname: binding.pathname, ...(binding.requester ? { requester: binding.requester } : {}) }) === true; }
+    try { return await authorize({ ...(debug ? { debug } : {}), owner: binding.owner, relayId: binding.relayId, relayRevision: binding.relayRevision, origin: binding.origin, pathname: binding.pathname, ...(binding.requester ? { requester: binding.requester } : {}) }) === true; }
     catch { return null; }
   };
   const json = (res, status, body) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(body)); };
@@ -232,7 +233,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if ([...tokens.values()].filter((t) => t.owner.userId === owner.userId).length >= 8 || [...connections.values()].filter((c) => c.owner.userId === owner.userId).length >= 8 || tokens.size >= 1024) throw fault("Too many API pairings. Disconnect an existing tab first.", 429);
         const token = randomBytes(32).toString("base64url");
         const hash = digest(token);
-        tokens.set(hash, { owner, origin: data.origin, pathname: data.pathname || "/", relayId: data.relayId, relayRevision: data.relayRevision, identity, subjectPath: data.subjectPath, ...(challenge ? { challenge } : {}), expires: Date.now() + pairMs });
+        tokens.set(hash, { debugAdmin: data.debugAdmin === true, owner, origin: data.origin, pathname: data.pathname || "/", relayId: data.relayId, relayRevision: data.relayRevision, identity, subjectPath: data.subjectPath, ...(challenge ? { challenge } : {}), expires: Date.now() + pairMs });
         if (challenge) {
           const pending = pendingChallenges.get(challenge);
           if (pending?.promote && pending.origin === data.origin && pending.expires > Date.now()) {
@@ -298,7 +299,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if (!await authorized(t)) throw fault("Relay configuration changed or authorization is unavailable.");
         if (ws.readyState !== WebSocket.OPEN || !live(t.owner)) return;
         clearTimeout(timer);
-        c = { id: randomUUID(), ws, owner: t.owner, origin: t.origin, pathname: t.pathname, relayId: t.relayId, relayRevision: t.relayRevision, identity: t.identity, subjectPath: t.subjectPath, ready: false, pending: new Map(), lastSeen: Date.now(), connectedAt: new Date().toISOString(), expires: Date.now() + 8 * 60 * 60 * 1000 };
+        c = { id: randomUUID(), ws, debugAdmin: t.debugAdmin, owner: t.owner, origin: t.origin, pathname: t.pathname, relayId: t.relayId, relayRevision: t.relayRevision, identity: t.identity, subjectPath: t.subjectPath, ready: false, pending: new Map(), lastSeen: Date.now(), connectedAt: new Date().toISOString(), expires: Date.now() + 8 * 60 * 60 * 1000 };
         pairing = false;
         connections.set(c.id, c);
         send(ws, { type: "paired", offers: true, sleep: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
@@ -364,6 +365,27 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           if (c.ws !== ws || c.sleepHash || !connections.has(c.id)) return;
           if (pairing) throw fault("Resume not verified.");
           if (!live(c.owner)) { disconnect(c, "Temco session expired. Pair again."); return; }
+          if (m.type === "debug-start" || m.type === "debug-save") {
+            // Debug has no dispatch path. Never let a failed save fail the relay.
+            const start = m.type === "debug-start";
+            const respond = (ok) => send(ws, { type: "debug-result", start, ok });
+            if (!c.ready || !c.debugAdmin || c.debugBusy || raw.length > 205000 ||
+                (!start && (!c.recordingId || c.debugUntil < Date.now() || !Array.isArray(m.events)))) {
+              respond(false); return;
+            }
+            c.debugBusy = true;
+            try {
+              const debug = start ? "start" : { id: c.recordingId, title: m.title, events: m.events };
+              const ok = await authorized(c, debug);
+              if (ws !== c.ws || !connections.has(c.id) || !live(c.owner)) return;
+              if (ok) {
+                c.recordingId = start ? randomUUID() : undefined;
+                c.debugUntil = Date.now() + 15 * 60000;
+              }
+              respond(ok === true);
+            } finally { c.debugBusy = false; }
+            return;
+          }
           if (m.type === "sleep" && c.ready && c.offers && validChallenge(m.verifier)) {
             c.sleepHash = digest(m.verifier);
             c.sleepUntil = Math.min(c.expires, Date.now() + leaseMs);
@@ -382,7 +404,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
             c.inventoryPair = m.inventoryPair === true;
             c.ready = true;
             clearTimeout(c.identityTimer);
-            send(ws, { type: "ready", dmpUser: c.subject }); dispatch(c); return;
+            send(ws, { type: "ready", dmpUser: c.subject, ...(c.debugAdmin ? { debugAdmin: true } : {}) }); dispatch(c); return;
           }
           if (m.type === "accept" && c.offers) {
             const job = c.pending.get(m.requestId);
@@ -448,8 +470,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const url = new URL("/api/internal/relay-authorization", process.env.API_RELAY_APP_URL || "http://127.0.0.1:3000");
     const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Api-Relay-Key": controlKey(secret) }, body: JSON.stringify(binding), redirect: "error", signal: AbortSignal.timeout(5000) });
     if ([401, 403, 404, 409].includes(response.status)) return false;
-    if (!response.ok || (await response.json()).ok !== true) throw new Error("Authorization unavailable.");
-    return true;
+    if (!response.ok) throw new Error("Authorization unavailable.");
+    const result = await response.json();
+    return result.ok === true && (!binding.debug || result.debugApproved === true);
   } });
   relay.server.listen(Number(process.env.API_RELAY_PORT || 3003), process.env.API_RELAY_HOST || "127.0.0.1", () => console.log("API relay listening"));
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { void relay.close().then(() => process.exit(0)); });

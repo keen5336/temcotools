@@ -197,7 +197,8 @@ export function startDmpRelay(config) {
   const active = new Map();
   const controllers = new Set();
   let stopped = false, socket, waitSocket, waitTimer, waitDeadline = 0, pairSecret = null, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
-  let generation = 0, connectionId, readyConnection, cleanupWorkflow;
+  let generation = 0, connectionId, readyConnection, cleanupWorkflow, debuggerPanel;
+  function endDebug() { debuggerPanel?.destroy(); debuggerPanel = undefined; }
   const refreshPairSecret = () => {
     pairSecret = null;
     void makePairSecret().then((secret) => { if (!stopped) pairSecret = secret; }).catch(() => {});
@@ -217,6 +218,7 @@ export function startDmpRelay(config) {
     if (stopped) return;
     stopped = true;
     boardLifetime.abort();
+    endDebug();
     cleanupWorkflow?.();
     generation++;
     clearPairWait();
@@ -238,6 +240,7 @@ export function startDmpRelay(config) {
     if (window.__temcoApiRelay?.stop === stop) delete window.__temcoApiRelay;
   }
   function fail(message) {
+    endDebug();
     generation++;
     identityPromise = undefined;
     readyConnection = undefined;
@@ -370,6 +373,7 @@ export function startDmpRelay(config) {
   // connection first. The one-use secret lives only in this page's closure.
   let canSleep = false, wakeSecret;
   function freeze() {
+    endDebug();
     if (!canSleep || !readyConnection || stopped || socket?.readyState !== WebSocket.OPEN) return;
     wakeSecret = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     reply({ type: "sleep", verifier: wakeSecret });
@@ -436,8 +440,14 @@ export function startDmpRelay(config) {
       reply({ type: "identity", subject, offers: message.offers === true, inventoryPair: true });
     } else if (message.type === "ready") {
       readyConnection = connectionId;
+      if (message.debugAdmin && typeof mountDebugPanel === "function") {
+        try { debuggerPanel = mountDebugPanel({ controls, panel, config, reply, actualPage, identityPath: identity.path }); }
+        catch { /* Diagnostics are optional. */ }
+      }
       say(connectedText());
       checkTimer = setInterval(checkIdle, 15000);
+    } else if (message.type === "debug-result") {
+      try { debuggerPanel?.result(message); } catch { endDebug(); }
     } else if (message.type === "offer") {
       reply({ type: "accept", requestId: message.requestId, at: Date.now() });
     } else if (message.type === "request") { void onRequest(message); }
