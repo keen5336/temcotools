@@ -284,7 +284,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             <button onClick={() => setLayout("short")}>Short day · ICs at 9–10</button>
             <button onClick={() => setLayout("shared")}>Share all doors</button>
           </div>
-          <p className="tf-muted">Choose a layout or set each door below. Employees use SH01–SH20 and ICs use SH21+. Locks always win. Blocked lanes stay blocked. Saved zones apply until you change them.</p>
+          <p className="tf-muted">Choose a layout or set each door below. Employees use SH01–SH20 and ICs use SH21+. Locks guide automatic placement. Blocked lanes stay blocked. Saved zones apply until you change them.</p>
           <div className="tf-row sl-key" aria-live="polite">
             <span data-zone="employee">Emp · {pools.employee.length} open</span>
             <span data-zone="ic">IC · {pools.ic.length} open</span>
@@ -375,7 +375,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
               <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>Rule</th><th>Proposed lane</th></tr></thead>
               <tbody>{localPreviewPlan.assignments.map(row => <tr key={row.routeCode}>
                 <td>{row.routeCode}</td><td>{row.driverName || "—"}</td><td>{row.distanceKm === null ? "—" : row.distanceKm.toFixed(1) + " km"}</td>
-                <td>{row.locked ? "Locked" : routeGroup(row.routeCode) === "ic" ? "IC" : routeGroup(row.routeCode) === "employee" ? "Employee" : row.routeCode.startsWith("TRUCK-") ? "Any open lane" : "Shared only"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
+                <td>{routeGroup(row.routeCode) === "ic" ? "IC" : routeGroup(row.routeCode) === "employee" ? "EMP" : row.routeCode.startsWith("TRUCK-") ? "SH??" : "Shared only"}{row.locked && " · Locked"}</td><td><strong>{row.targetLane || "No open lane"}</strong></td>
               </tr>)}</tbody>
             </table>
           </div>

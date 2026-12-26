@@ -10,8 +10,8 @@ test("driverless plan and Pick Wave share lanes, later SH codes map by ID and ol
   const { prisma } = await import("./db");
   const { saveManifestSnapshot } = await import("./manifests");
   const { syncWmsInventoryFromWorkbook } = await import("./wms-inventory");
-  const { buildLiveStagingPlan, applyStagingPlanToWms } = await import("./staging-lanes");
-  const { saveTruckPlan, savedDispatch } = await import("./dispatch-staging");
+  const { buildLiveStagingPlan, ensureStagingLaneState } = await import("./staging-lanes");
+  const { dispatchPlan, saveTruckPlan, savedDispatch } = await import("./dispatch-staging");
   const { createPickWaveFromManifest, getPickWaveManifestReadiness } = await import("./pick-waves-manifest");
   const { previewAudit } = await import("./property-audit");
   const userId = "fixture-trucks", dispatchDate = "2032-04-15";
@@ -28,13 +28,17 @@ test("driverless plan and Pick Wave share lanes, later SH codes map by ID and ol
   try {
     await prisma.user.create({ data: { id: userId, username: userId, displayName: "Fixture", pinHash: "synthetic-unused" } });
     await saveManifestSnapshot(manifest, userId);
+    assert.equal((await saveManifestSnapshot(manifest, userId)).unchanged, true);
+    assert.equal((await saveManifestSnapshot({...manifest, routes: routes.map(r => ({...r,totalDistance:r.totalDistance+" km"}))}, userId)).unchanged, false);
     await syncWmsInventoryFromWorkbook({ source: "xlsx_upload", filename: "fixture.xlsx", syncedByUserId: userId,
       buffer: XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) });
-    const early = await buildLiveStagingPlan(options);
+    await ensureStagingLaneState();
+    const preview = async (edits?: {routeCode:string;lane:string}[]) => dispatchPlan(prisma, dispatchDate,
+      await prisma.routeManifestSnapshot.findFirstOrThrow({where:{manifestDate:dispatchDate},orderBy:{revision:"desc"}}), edits);
+    await assert.rejects(buildLiveStagingPlan({dispatchDate, owner:{userId, sessionId:""}}), /Sign in/);
+    const early = await preview();
     assert.equal(early.plan.pending, 2);
-    assert.equal(early.localSaved, false);
-    assert.equal(early.wmsRouteCount, 0);
-    await assert.rejects(applyStagingPlanToWms({ ...options, reviewId: early.reviewId }), /needs assigned SH/);
+    assert.equal(early.current, false);
     const readiness = await getPickWaveManifestReadiness(dispatchDate);
     assert.equal(readiness.staging?.reviewId, early.reviewId);
     const wave = await createPickWaveFromManifest({ ...options, name: "Early", userId, stagingReview: early.reviewId });
@@ -43,16 +47,16 @@ test("driverless plan and Pick Wave share lanes, later SH codes map by ID and ol
     assert.equal(saved.revision, 1);
     assert.equal(mappings.length, 2);
     for (const m of mappings) assert.equal(m.stagingLocation, saved.assignments.find(l => l.routeCode === m.routeNumber)!.lane);
-    const current = await buildLiveStagingPlan(options);
-    assert.ok(current.localSaved);
+    const current = await preview();
+    assert.ok(current.current);
     assert.equal(await prisma.$transaction(tx => saveTruckPlan(tx, dispatchDate, current.reviewId, userId)), 1);
     const edits = saved.assignments.map((r,i) => ({routeCode:r.routeCode, lane:saved.assignments[1-i].lane}));
-    const draft = await buildLiveStagingPlan({...options, edits});
-    assert.equal(draft.localSaved, false);
+    const draft = await preview(edits);
+    assert.equal(draft.current, false);
     await assert.rejects(prisma.$transaction(tx => saveTruckPlan(tx, dispatchDate, draft.reviewId, userId)), /changed/);
     assert.equal(await prisma.$transaction(tx => saveTruckPlan(tx, dispatchDate, draft.reviewId, userId, edits)), 2);
     const approved = await savedDispatch(prisma, dispatchDate);
-    assert.equal((await buildLiveStagingPlan(options)).localSaved, true);
+    assert.equal((await preview()).current, true);
     assert.ok(approved.assignments.every(a => a.manual && a.lane === edits.find(e => e.routeCode === a.routeCode)?.lane));
     await saveManifestSnapshot({ ...manifest, routes: routes.map((r,i) =>
       ({ ...r, driverName: "Driver SH0" + (i+1), totalDistance: String(50 + i * 100) })).reverse() }, userId);

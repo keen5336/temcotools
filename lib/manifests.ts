@@ -245,7 +245,13 @@ export async function saveManifestSnapshot(input: unknown, createdByUserId?: str
       },
     });
 
-    if (latest && latest.contentHash === normalized.contentHash) {
+    // Existing content hashes omit dispatch metadata. Compare it separately
+    // so a reprint with distances is captured without revising identical reports.
+    const prior = new Map(parseRoutesJson(latest?.routesJson ?? []).map(r => [r.routeCode, r]));
+    if (latest && latest.contentHash === normalized.contentHash && normalized.routes.every(r => {
+      const old = prior.get(r.routeCode);
+      return old && old.routeId === r.routeId && old.totalDistance === r.totalDistance;
+    })) {
       // Confirming the same report today must not change its revision or break existing references.
       const updated = await tx.routeManifestSnapshot.update({
         where: { id: latest.id },

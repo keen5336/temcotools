@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isSameWarehouseDay, nextDispatchDay, warehouseCalendarDay } from "./pick-waves-manifest-core";
-import { StagingLaneValidationError, type StagingPlanResult, type StagingLaneRuleState, type WmsWarehouseRoute } from "./staging-lanes-core";
+import { pendingTruck, StagingLaneValidationError, type StagingPlanResult, type StagingLaneRuleState, type WmsWarehouseRoute } from "./staging-lanes-core";
 
 export function nextDispatchDate(now = new Date()) {
   return nextDispatchDay(warehouseCalendarDay(now));
@@ -34,6 +34,7 @@ export function requireReviewedPlan(expected: string, actual: string, plan: Stag
 export function unverifiedRoutes(plan: StagingPlanResult, current: WmsWarehouseRoute[]) {
   const byUid = new Map(current.map(row => [row.uid, row]));
   return plan.assignments.filter(row => {
+    if (pendingTruck(row.routeCode) || row.deferred || row.status === "missing_in_wms") return false;
     const saved = row.wmsUid && byUid.get(row.wmsUid);
     return !saved || saved.routeNumber !== row.routeCode || saved.stagingLocation !== (row.targetLane ?? "");
   }).map(row => row.routeCode);

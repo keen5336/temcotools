@@ -2,11 +2,11 @@ import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
-import { inventoryRead, inventoryPair, LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
+import { stagingRead, inventoryRead, inventoryPair, LEASE_MS, MAX_BINARY_RESPONSE_BYTES, MAX_CONCURRENT, MAX_QUEUE, MAX_RESPONSE_BYTES, subjectFromBody, validateRequest } from "./protocol.mjs";
 
 // Independent of app configuration and any programs restored in the dev snapshot.
 function copyLookup(connection, request) {
-  if (connection.relayId === "wms") return Boolean(inventoryRead(request));
+  if (connection.relayId === "wms") return Boolean(inventoryRead(request)) || stagingRead(request);
   if (connection.relayId === "dmp-sth" && request.method === "GET" && request.responseType === "base64" &&
       !Object.keys(request.headers).length && request.maxResponseBytes === 4 * 1024 * 1024 &&
       request.path === "/api/mars/ApplianceReturnRequests/v1/returnRequests/download?deliveryAgentNbr=5288") return true;

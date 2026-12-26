@@ -16,7 +16,7 @@
 .temco-flow .sl-office,.temco-flow .sl-trailer {display:grid;place-items:center;font-size:12px;font-weight:700;text-align:center;border:1px dashed var(--control);border-radius:5px;color:var(--sub);background:var(--edge)}
 .temco-flow .sl-office {grid-column:9;grid-row:1;height:80%;align-self:center;writing-mode:vertical-rl;letter-spacing:2px;text-transform:uppercase}
 .temco-flow .sl-trailer {height:110px}
-.temco-flow .sl-slot {display:grid;justify-items:center;font-size:12px;line-height:16px;min-height:43px;padding:4px 1px;border-radius:4px;overflow-wrap:anywhere}
+.temco-flow .sl-slot {display:grid;justify-items:center;font-size:12px;line-height:16px;min-height:72px;align-content:center;padding:4px 1px;border-radius:4px;overflow-wrap:anywhere}
 .temco-flow .sl-slot[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--brand)}
 .temco-flow .sl-slot span {font-size:10px;font-weight:650}
 .temco-flow .sl-key {gap:6px}
@@ -47,4 +47,4 @@
 .temco-flow .sl-slot[data-active=true] {outline:2px solid var(--brand);outline-offset:1px}
 .temco-flow .sl-slot[data-drop=true] {outline:3px dashed var(--brand);outline-offset:1px}
 .temco-flow .sl-guidance {font-weight:650;font-size:14px;min-height:1.5em}
-.temco-flow [data-trucks=true] .sl-slot {min-height:58px;align-content:center}
+.temco-flow [data-trucks=true] .sl-slot {min-height:72px;align-content:center}

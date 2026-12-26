@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { ManifestRouteSummary } from "./manifests-core";
 import { isSameWarehouseDay } from "./pick-waves-manifest-core";
-import { computeStagingPlan, stagingConfig, StagingLaneValidationError, type DispatchLane, type StagingEdit, type StagingPlanResult } from "./staging-lanes-core";
+import { computeStagingPlan, pendingTruck, stagingConfig, StagingLaneValidationError, type DispatchLane, type StagingEdit, type StagingPlanResult } from "./staging-lanes-core";
 import { requireReviewedPlan, reviewId } from "./staging-review";
 
 type Tx = Prisma.TransactionClient;
@@ -16,20 +16,33 @@ export async function savedDispatch(tx: Tx, dispatchDate: string) {
   };
 }
 
+// A board-derived SH belongs to the reviewed snapshot and Route Planner ID.
+// A later published manifest always supplies its own route code.
+export function approvedRoutes(routes: readonly ManifestRouteSummary[], id: string, saved: Awaited<ReturnType<typeof savedDispatch>>) {
+  return routes.map(r => {
+    if (id !== saved.manifestId || !pendingTruck(r.routeCode)) return r;
+    const match = saved.assignments.find(a => a.routeId === r.routeId && a.truck === r.routeCode && /^SH\d+$/.test(a.routeCode));
+    return match ? {...r, routeCode: match.routeCode} : r;
+  });
+}
+
 export async function dispatchPlan(tx: Tx, dispatchDate: string, manifest: Source, edits?: StagingEdit[]) {
   const [saved, config, rules] = await Promise.all([
     savedDispatch(tx, dispatchDate),
     tx.stagingLaneConfig.findUnique({ where: { id: "default" } }),
     tx.stagingLaneRule.findMany({ orderBy: [{ door: "asc" }, { letter: "asc" }, { lane: "asc" }] }),
   ]);
+  const raw = Array.isArray(manifest.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [];
+  const routes = approvedRoutes(raw, manifest.id, saved);
+  const aliases = Object.fromEntries(routes.flatMap((r,i) => r.routeCode !== raw[i].routeCode ? [[raw[i].routeCode, r.routeCode]] : [])) as Record<string,string>;
   const plan = computeStagingPlan({
     config: stagingConfig(config), rules, edits, previous: saved.assignments,
-    manifestRoutes: Array.isArray(manifest.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [],
+    manifestRoutes: routes,
   });
   const current = saved.manifestId === manifest.id && !plan.removed.length && !plan.warnings.length &&
     plan.links.every(l => l.lane === l.previousLane && l.routeCode === l.previousCode);
   return {
-    plan, saved, current,
+    plan, saved, current, aliases,
     reviewId: reviewId("local:" + dispatchDate + ":" + saved.revision, manifest.id, rules, plan),
   };
 }

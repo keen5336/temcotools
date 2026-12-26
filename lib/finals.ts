@@ -1,5 +1,5 @@
 import { checklistRelations, lockFinal, manifestChecks, readManifestChecks } from "./finals-checklist";
-import { savedDispatch } from "./dispatch-staging";
+import { approvedRoutes, savedDispatch } from "./dispatch-staging";
 import { createHash } from "node:crypto";
 import { finalsReadiness } from "./finals-readiness";
 import type { Prisma } from "@prisma/client";
@@ -160,7 +160,8 @@ function sortItems(items: FinalsItemLike[]): FinalsItemLike[] {
 
 async function resolveLaneMapForManifest(options: {
   dispatchDate: string;
-  manifestRoutes: readonly Pick<ManifestRouteSummary, "routeCode" | "driverName" | "totalDistance">[];
+  manifestId: string;
+  manifestRoutes: readonly ManifestRouteSummary[];
   owner?: RelayOwner;
   connectionId?: string;
 }): Promise<{ laneByRoute: Map<string, string | null>; laneSource: "wms" | "staging_rules" }> {
@@ -214,10 +215,11 @@ async function resolveLaneMapForManifest(options: {
 
   // 2. Fill any routes not yet mapped using saved Staging Lanes configuration & locks
   const { config, lanes: rules } = await ensureStagingLaneState();
+  const routes = approvedRoutes(options.manifestRoutes, options.manifestId, saved);
   const plan = computeStagingPlan({
     rules,
     config,
-    previous: saved.assignments, manifestRoutes: options.manifestRoutes,
+    previous: saved.assignments, manifestRoutes: routes,
   });
   if (local && plan.warnings.length) throw new FinalsError(plan.warnings[0], 409);
   for (const assignment of plan.assignments) {
@@ -227,6 +229,10 @@ async function resolveLaneMapForManifest(options: {
     }
   }
 
+  routes.forEach((r,i) => {
+    const original = options.manifestRoutes[i].routeCode;
+    if (original !== r.routeCode) laneByRoute.set(original, laneByRoute.get(r.routeCode) ?? null);
+  });
   return { laneByRoute, laneSource };
 }
 
@@ -516,7 +522,7 @@ export async function createFinalsReport(options: {
   const manifestRoutes = (Array.isArray(latestManifest.routesJson) ? latestManifest.routesJson : []) as ManifestRouteSummary[];
   const { laneByRoute, laneSource } = await resolveLaneMapForManifest({
     dispatchDate,
-    manifestRoutes,
+    manifestRoutes, manifestId: latestManifest.id,
     owner: options.owner,
     connectionId: options.connectionId,
   });
@@ -607,7 +613,7 @@ export async function amendFinalsReport(options: {
   const manifestRoutes = (Array.isArray(latestManifest.routesJson) ? latestManifest.routesJson : []) as ManifestRouteSummary[];
   const { laneByRoute, laneSource } = await resolveLaneMapForManifest({
     dispatchDate: existing.dispatchDate,
-    manifestRoutes,
+    manifestRoutes, manifestId: latestManifest.id,
     owner: options.owner,
     connectionId: options.connectionId,
   });

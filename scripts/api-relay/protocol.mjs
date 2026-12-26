@@ -64,3 +64,18 @@ export function inventoryPair(first, second) {
   const a = inventoryRead(first), b = inventoryRead(second);
   return Boolean(a && b && a !== b);
 }
+
+// Separate from inventoryRead so staging never overlaps another WMS request.
+export function stagingRead(request) {
+  if (request.responseType || request.headers["X-Requested-With"] !== "XMLHttpRequest") return false;
+  if (request.method === "GET") return Object.keys(request.headers).length === 1 &&
+    request.path === "/PODWeb/WarehouseOptions/GetWarehouseRoutes?warehouseUid=162";
+  if (request.method !== "POST" || Object.keys(request.headers).length !== 2 ||
+    request.headers["Content-Type"] !== "application/x-www-form-urlencoded; charset=UTF-8") return false;
+  const form = new URLSearchParams(request.body);
+  if (form.get("warehouseUid") !== "162" || !/^\d{4}\/\d{2}\/\d{2}$/.test(form.get("dispatchDate"))) return false;
+  if (request.path === "/PODWeb/DeliveryPreparation/GetDeliveryRoutes") return form.size === 2;
+  return request.path === "/PODWeb/DeliveryPreparation/GetDeliveryRouteDetailsTree" && form.size === 4 &&
+    /^\d+ Routes?$/i.test(form.get("routeNumber")) &&
+    ["LinkedDeliverLPNs", "InTransitLPNs", "NotShippedLPNs"].includes(form.get("columnName"));
+}

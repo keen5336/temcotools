@@ -217,6 +217,7 @@ async function preparation(tx: Tx, dispatch: string) {
     previousAudit: prior?.id ?? null,
     recoveryId: recovery?.id ?? null,
     assignments,
+    routeAliases: staging?.aliases ?? {},
     pendingTrucks: staging?.plan.pending ?? 0,
     truckReview: staging?.plan.pending ? staging.reviewId : null,
     stagingWarning: staging?.plan.warnings[0] ?? null,
@@ -441,7 +442,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
         if (!p.lpn) continue;
         const l = lines.get(p.lpn) ?? line(byLpn.get(p.lpn)!);
         if (l.wmsStatus !== "Identity conflict") {
-          l.route = p.routeNumber ?? "";
+          l.route = sources.routeAliases[p.routeNumber ?? ""] ?? p.routeNumber ?? "";
           l.lane = lanes.get(normalize(l.route)) ?? "";
         }
         lines.set(p.lpn, l);

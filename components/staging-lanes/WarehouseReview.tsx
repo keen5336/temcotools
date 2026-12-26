@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { StagingAssignmentRow, StagingLaneRuleState, StagingPlanResult } from "@/lib/staging-lanes-core";
+import { pendingTruck, routeGroup, type StagingAssignmentRow, type StagingLaneRuleState, type StagingPlanResult } from "@/lib/staging-lanes-core";
 import WarehouseFloor from "./WarehouseFloor";
 
 const labels = {
@@ -7,8 +7,13 @@ const labels = {
   overflow: "No open lane", missing_in_wms: "Missing in WMS",
 };
 
-export default function WarehouseReview({ lanes, plan, applied, draft, busy, onMove, onUndo, onReset, onReview }: {
-  lanes: StagingLaneRuleState[]; plan: StagingPlanResult; applied: boolean;
+function groupLabel(code: string) {
+  const group = routeGroup(code);
+  return group === "ic" ? "IC" : group === "employee" ? "EMP" : "SH??";
+}
+
+export default function WarehouseReview({ board, lanes, plan, applied, draft, busy, onMove, onUndo, onReset, onReview }: {
+  board: Record<string,string>; lanes: StagingLaneRuleState[]; plan: StagingPlanResult; applied: boolean;
   draft?: StagingAssignmentRow[]; busy: boolean;
   onMove: (rows: StagingAssignmentRow[]) => void; onUndo: () => void; onReset?: () => void; onReview: () => void;
 }) {
@@ -30,27 +35,28 @@ export default function WarehouseReview({ lanes, plan, applied, draft, busy, onM
   const current = byLane("currentLane");
   const target = byLane("targetLane");
   const editable = !before && !applied && !busy;
-  const available = (lane: StagingLaneRuleState) => !lane.blocked && !lane.lockedRoute &&
-    (target.get(lane.lane) ?? []).every(r => r.onManifest && !r.locked);
+  const available = (lane: StagingLaneRuleState) => !lane.blocked;
   function move(code: string, lane: StagingLaneRuleState) {
-    const source = rows.find(r => r.routeCode === code && r.onManifest && !r.locked);
-    const other = target.get(lane.lane)?.[0];
+    const source = rows.find(r => r.routeCode === code && r.onManifest);
+    const other = target.get(lane.lane)?.find(r => r.onManifest);
     if (!editable || !source || !available(lane) || (other && !source.targetLane)) {
-      setNotice("Choose an open lane. Locked, blocked and reserved lanes cannot move.");
+      setNotice("Choose an unblocked lane. Routes without a lane need an empty destination.");
       return;
     }
     setMoving("");
     setSelection(lane.lane);
     if (source === other) { setNotice(""); return; }
     onMove(rows.map(r => r === source ? { ...r, targetLane: lane.lane } :
-      r === other ? { ...r, targetLane: source.targetLane } : r));
+      r === other ? { ...r, targetLane: source.targetLane } :
+      !r.onManifest && r.targetLane === lane.lane ? { ...r, targetLane: null } : r));
     setNotice(code + " → " + lane.lane + (other ? " · " + other.routeCode + " → " + source.targetLane : ""));
   }
   const selected = lanes.find(row => row.lane === selection);
   const routes = (rows?: StagingAssignmentRow[]) => rows?.map(r => r.routeCode).join(" / ") || "Empty";
-  const describe = (rows?: StagingAssignmentRow[]) => rows?.map(r => [r.routeCode, r.driverName].filter(Boolean).join(" · ")).join(", ") || "Empty";
-  const visible = plan.assignments.filter(row => all || row.status !== "unchanged");
-  const local = plan.pending > 0;
+  const describe = (rows?: StagingAssignmentRow[]) => rows?.map(r => [groupLabel(r.routeCode), r.routeCode, r.distanceKm == null ? null : r.distanceKm.toFixed(1) + " km", r.driverName].filter(Boolean).join(" · ")).join(", ") || "Empty";
+  const visible = plan.assignments.filter(row => all || row.status !== "unchanged" || (row.onManifest && board[row.routeCode] !== row.targetLane));
+  const sets = plan.wmsOperations.filter(op => op.phase === "assign").length;
+  const hasTrucks = plan.pending > 0;
   const links = plan.links.filter(l => l.truck || l.previousLane);
   const moves = links.filter(l => l.previousLane && l.previousLane !== l.lane);
   const swaps = plan.wmsOperations.filter(op => op.phase === "clear_collision").length;
@@ -64,17 +70,17 @@ export default function WarehouseReview({ lanes, plan, applied, draft, busy, onM
       {plan.removed.map(r => <p className="tf-notice" key={r.routeId}>
         Route ID {r.routeId} ({r.routeCode}) is no longer on the manifest. Check freight at {r.lane}.
       </p>)}
-      <section className="tf-card" data-trucks={local}>
+      <section className="tf-card" data-trucks={hasTrucks}>
         <div className="tf-row sl-between">
-          <div><h2>Shakopee warehouse</h2><p className="tf-muted">A is closest to the door. Emp = SH01–20 · IC = SH21+ · Locks take priority.</p></div>
-          {!local && !draft && <div className="tf-row sl-switch">
+          <div><h2>Shakopee warehouse</h2><p className="tf-muted">A is closest to the door. EMP = SH01–20 · IC = SH21+ · ◆ Rule default</p></div>
+          {!draft && <div className="tf-row sl-switch">
             <button aria-pressed={before} onClick={() => { setBefore(true); setMoving(""); setNotice(""); }}>{applied ? "Before" : "Current WMS"}</button>
-            <button aria-pressed={!before} onClick={() => setBefore(false)}>{applied ? "Verified WMS" : "Proposed"}</button>
+            <button aria-pressed={!before} onClick={() => setBefore(false)}>{applied ? "Saved plan" : "Proposed"}</button>
           </div>}
         </div>
         {!before && !applied && <>
           <div className="tf-row sl-between">
-            <p className="tf-muted">Drag a route or select it and tap its destination. Occupied lanes swap. You can cross zones for this dispatch only.</p>
+            <p className="tf-muted">Drag a route or select it and tap its destination. Occupied lanes swap. Moves can override locks and zones for this dispatch only.</p>
             <div className="tf-row">
               {moving && <button onClick={() => { setMoving(""); setNotice(""); }}>Cancel move</button>}
               {draft && <button disabled={busy} onClick={() => { setMoving(""); setNotice(""); onUndo(); }}>Undo</button>}
@@ -93,8 +99,8 @@ export default function WarehouseReview({ lanes, plan, applied, draft, busy, onM
           const next = target.get(lane.lane);
           const occupants = before ? prev : next;
           const changed = routes(prev) !== routes(next);
-          const movable = editable && available(lane) && next?.length === 1;
-          const canDrop = editable && !!moving && available(lane) && (!next || !!rows.find(r => r.routeCode === moving)?.targetLane);
+          const movable = editable && available(lane) && next?.length === 1 && next[0].onManifest;
+          const canDrop = editable && !!moving && available(lane) && (!next?.some(r => r.onManifest) || !!rows.find(r => r.routeCode === moving)?.targetLane);
           const state = changed ? (occupants ? "move" : "clear") : lane.blocked ? "blocked" : lane.lockedRoute ? "locked" : "open";
           const detail = [lane.lane, lane.blocked ? "Blocked" : lane.lockedRoute ? "Locked" : "", describe(prev) + " → " + describe(next)].filter(Boolean).join(" · ");
           return (
@@ -119,40 +125,43 @@ export default function WarehouseReview({ lanes, plan, applied, draft, busy, onM
                 else if (movable) { setNotice(""); setMoving(next[0].routeCode); }
               }}>
               <span>{lane.letter}{lane.lockedRoute ? " ◆" : ""}</span>
-              {occupants ? routes(occupants) : lane.blocked ? "×" : changed ? "Empty" : "–"}
+              {occupants ? occupants.map(r => <strong key={r.routeCode}>
+                <span>{groupLabel(r.routeCode)}</span><br/>{r.routeCode}<br/>
+                <span>{r.distanceKm == null ? (r.onManifest ? "— km" : "Inactive") : r.distanceKm.toFixed(1) + " km"}</span>
+              </strong>) : lane.blocked ? "×" : changed ? "Empty" : "–"}
             </button>
           );
         }}/>
         <div className="tf-row sl-key">
-          <span data-kind="move">{local ? "Planned" : "Changed"}</span>{!local && <span data-kind="clear">Vacated</span>}
+          <span data-kind="move">Changed</span><span data-kind="clear">Vacated</span>
           <span data-kind="locked">◆ Locked</span><span data-kind="blocked">× Blocked</span><span data-kind="open">Unchanged</span>
         </div>
         <p className="tf-muted" aria-live="polite">{selected
-          ? <><strong>{selection}</strong> · {selected.lockedRoute ? "Locked to " + selected.lockedRoute : selected.blocked ? "Blocked" : "Open pool"} · {!local && describe(current.get(selection)) + " → "}{describe(target.get(selection))}</>
-          : local ? "Select a lane to see its planned route." : "Select a lane to see the route and driver before and after the change."}</p>
+          ? <><strong>{selection}</strong> · {selected.lockedRoute ? "Locked to " + selected.lockedRoute : selected.blocked ? "Blocked" : "Open pool"} · {describe(current.get(selection)) + " → "}{describe(target.get(selection))}</>
+          : "Select a lane to see the route and driver before and after the change."}</p>
       </section>
-      {!draft && (local || links.some(l => l.previousLane)) && <section className="tf-card">
-        <h2>{local ? "Truck lanes" : "Truck to SH mapping"}</h2>
+      {!draft && links.length > 0 && <section className="tf-card">
+        <h2>{hasTrucks ? "Truck lanes" : "Truck to SH mapping"}</h2>
         <div className="sl-scroll"><table className="sl-table">
           <thead><tr><th>Truck</th><th>Route ID</th><th>SH route</th><th>Saved lane</th><th>Target lane</th></tr></thead>
           <tbody>{links.map(l => <tr key={l.routeId}>
-            <td>{l.truck ?? "—"}</td><td>{l.routeId}</td><td>{l.routeCode.startsWith("TRUCK-") ? "Pending" : l.routeCode}</td>
+            <td>{l.truck ?? "—"}</td><td>{l.routeId}</td><td>{l.routeCode.startsWith("TRUCK-") ? "SH??" : l.routeCode}</td>
             <td>{l.previousLane ?? "—"}</td><td><strong>{l.lane}</strong>{l.previousLane && l.previousLane !== l.lane && " · Move"}</td>
           </tr>)}</tbody>
         </table></div>
       </section>}
-      {!draft && !local && <section className="tf-card">
+      {!draft && <section className="tf-card">
         <div className="tf-row sl-between">
-          <h2>{plan.summary.changedCount - plan.summary.clearedCount} {applied ? "assigned" : "to assign"} · {plan.summary.clearedCount} {applied ? "cleared" : "to clear"} · {plan.summary.unchangedCount} unchanged</h2>
+          <h2>{sets} {applied ? "assigned" : "to assign"} · {plan.summary.clearedCount} {applied ? "cleared" : "to clear"} · {plan.summary.unchangedCount} unchanged</h2>
           <button onClick={() => setAll(!all)}>{all ? "Changes only" : "Show all routes"}</button>
         </div>
         {visible.length > 0 && <div className="sl-scroll">
           <table className="sl-table">
-            <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>{applied ? "Before" : "Current"}</th><th>{applied ? "Verified WMS" : "Proposed"}</th><th>Action</th></tr></thead>
+            <thead><tr><th>Route</th><th>Driver</th><th>Distance</th><th>{applied ? "Before" : "Current"}</th><th>{applied ? "Saved plan" : "Proposed"}</th><th>Board</th><th>Action</th></tr></thead>
             <tbody>{visible.map(row => <tr key={row.routeCode}>
-              <td><strong>{row.routeCode}</strong>{row.locked ? " ◆" : ""}</td>
+              <td><strong>{groupLabel(row.routeCode)} · {row.routeCode}</strong>{row.locked ? " ◆" : ""}</td>
               <td>{row.driverName || "—"}</td><td>{row.distanceKm === null ? "—" : row.distanceKm.toFixed(1) + " km"}</td><td>{row.currentLane || "—"}</td>
-              <td><strong>{row.targetLane || "—"}</strong></td><td>{labels[row.status]}</td>
+              <td><strong>{row.targetLane || "—"}</strong></td><td>{row.onManifest ? (board[row.routeCode] ?? "Missing") || "No Loc" : "—"}</td><td>{pendingTruck(row.routeCode) ? "Local only" : row.deferred ? "Deferred" : labels[row.status]}</td>
             </tr>)}</tbody>
           </table>
         </div>}

@@ -181,9 +181,9 @@ test("pending trucks fill open zones in order, reserving locks and suppressing a
 test("a partial SH roster cannot clear WMS and matching requires a unique route ID", () => {
   const mixed = manifest("TRUCK-19", "SH21").map((m, i) => ({ ...m, routeId: String(i) }));
   const plan = (manifestRoutes: typeof mixed) => computeStagingPlan({ rules: floor, config: shortDay,
-    manifestRoutes, wmsRoutes: parseWmsWarehouseRoutesPayload('[{"UID":1,"RouteNumber":"SH11","StagingLocation":"STG-9-A"}]') });
+    manifestRoutes, wmsRoutes: parseWmsWarehouseRoutesPayload('[{"UID":1,"RouteNumber":"SH11","StagingLocation":"STG-9-A"},{"UID":2,"RouteNumber":"SH21","StagingLocation":""}]') });
   const good = plan(mixed);
-  assert.deepEqual(good.wmsOperations, []);
+  assert.deepEqual(good.wmsOperations.map(o => [o.routeNumber,o.stagingLocation]), [["SH21","STG-10-A"]]);
   assert.deepEqual(good.warnings, []);
   assert.equal(good.links.find(l => l.routeCode === "SH21")?.lane,"STG-10-A");
   assert.match(plan(mixed.map(m => ({ ...m, routeId: "1" }))).warnings.join(), /twice/);
@@ -215,14 +215,18 @@ test("one-day swaps use safe WMS clears, survive reload, and expire with the rou
   assert.throws(() => computeStagingPlan({ ...input, edits: edits.slice(0,1) }), /share a lane/);
 });
 
-test("manual moves cannot override blocks or locks, duplicate a route or move inactive freight", () => {
+test("manual moves can override locks, but cannot override blocks, duplicate a route or move inactive freight", () => {
   const rules = [...floor, ...makeRules(["STG-8-B", "STG-7-A"], { "STG-7-A": {blocked:false,lockedRoute:"SH31"} })];
   const input = { rules, config: shortDay, manifestRoutes: manifest("SH31","SH01").map((r,i) => ({...r,routeId:String(i+1)})) };
-  for (const [routeCode,lane] of [["SH31","STG-9-A"],["SH01","STG-7-A"],["SH01","STG-8-B"],["SH09","STG-9-A"]]) {
-    assert.throws(() => computeStagingPlan({ ...input, edits: [{routeCode,lane}] }), /unlocked/);
+  const swap = computeStagingPlan({...input, edits:[{routeCode:"SH31",lane:"STG-13-A"},{routeCode:"SH01",lane:"STG-7-A"}]});
+  assert.deepEqual(swap.links.map(l => l.lane), ["STG-13-A","STG-7-A"]);
+  assert.deepEqual(computeStagingPlan({...input, previous:swap.links}).links.map(l => l.lane), ["STG-13-A","STG-7-A"]);
+  assert.equal(rules.find(l => l.lane === "STG-7-A")?.lockedRoute, "SH31");
+  for (const [routeCode,lane] of [["SH01","STG-8-B"],["SH09","STG-9-A"]]) {
+    assert.throws(() => computeStagingPlan({ ...input, edits: [{routeCode,lane}] }), /unblocked/);
   }
   const move = {routeCode:"SH01",lane:"STG-9-A"};
-  assert.throws(() => computeStagingPlan({ ...input, edits:[move,move] }), /unlocked/);
+  assert.throws(() => computeStagingPlan({ ...input, edits:[move,move] }), /unblocked/);
   const saved = computeStagingPlan({ ...input, edits:[move] });
   assert.equal(saved.links.find(l => l.routeCode === "SH01")?.lane, "STG-9-A");
   assert.equal(computeStagingPlan(input).links.find(l => l.routeCode === "SH01")?.lane, "STG-13-A");

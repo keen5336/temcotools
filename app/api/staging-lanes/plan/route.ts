@@ -9,7 +9,7 @@ import { ManifestValidationError } from "@/lib/manifests-core";
 import { buildLiveStagingPlan, StagingLaneValidationError } from "@/lib/staging-lanes";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 600;
 
 export async function POST(req: NextRequest) {
   const session = await getSession();

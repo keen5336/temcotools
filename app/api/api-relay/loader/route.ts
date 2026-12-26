@@ -1,3 +1,4 @@
+import { adaptPlannerDistance } from "@/lib/api-relay/manifest-distance";
 import { NextRequest } from "next/server";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest) {
     // actions. Adapt only that binding, leaving the host page untouched.
     const program = definition.id === "wms"
       ? definition.program.replace(/^const nativeFetch = window\.fetch\.bind\(window\);/m, "const nativeFetch = createWmsFetch(window.fetch.bind(window));")
-      : definition.program;
+      : definition.id === "routeplanner" ? adaptPlannerDistance(definition.program) : definition.program;
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;

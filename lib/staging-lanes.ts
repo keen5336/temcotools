@@ -1,4 +1,5 @@
-import { dispatchPlan, recordDispatch, savedDispatch } from "./dispatch-staging";
+import { readBoard, boardIssues } from "./staging-board";
+import { approvedRoutes, recordDispatch, savedDispatch } from "./dispatch-staging";
 import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import { requireReviewedPlan, reviewId, unverifiedRoutes } from "@/lib/staging-review";
 import { prisma } from "@/lib/db/warehouse";
@@ -260,12 +261,14 @@ export async function getStagingLanesWorkspace(rawDate?: string) {
   const [state, manifestDates] = await Promise.all([ensureStagingLaneState(), listManifestDates()]);
   const selectedDate = rawDate ? normalizeManifestDate(rawDate) : manifestDates[0]?.manifestDate ?? "";
   const manifest = selectedDate ? await getManifestRoutesForDate(selectedDate) : null;
-  const previous = manifest ? (await savedDispatch(prisma, selectedDate)).assignments : [];
+  const saved = manifest ? await savedDispatch(prisma, selectedDate) : null;
+  const previous = saved?.assignments ?? [];
+  const routes = manifest && saved ? approvedRoutes(manifest.routes, manifest.id, saved) : [];
   const previewPlan = manifest
     ? computeStagingPlan({
         previous, rules: state.lanes,
         config: state.config,
-        manifestRoutes: manifest.routes,
+        manifestRoutes: routes,
       })
     : null;
 
@@ -289,8 +292,22 @@ export async function getStagingLanesWorkspace(rawDate?: string) {
           routeCount: manifest.routes.length,
         }
       : null,
-    previewPlan, previous, routes: manifest?.routes ?? null,
+    previewPlan, previous, routes: manifest ? routes : null,
   };
+}
+
+async function dispatchBoard(owner: RelayOwner, connectionId: string,
+  manifest: NonNullable<Awaited<ReturnType<typeof getManifestRoutesForDate>>>, onProgress?: (message: string) => void) {
+  const codes = manifest.routes.map(r => r.routeCode);
+  const items = codes.some(pendingTruck) ? await prisma.routeManifestItem.findMany({
+    where: {snapshotId: manifest.id, isServiceOrAccessory: false},
+    select: {routeCode: true, customerOrderNumber: true},
+  }) : [];
+  return readBoard(manifest.manifestDate, codes, items,
+    (operation, input) => {
+      onProgress?.(input.columnName ? "Matching truck orders on the WMS board…" : "Reading the WMS Dispatch Board…");
+      return requestViaRelay(owner, connectionId, operation, input);
+    });
 }
 
 export async function buildLiveStagingPlan(options: {
@@ -298,6 +315,7 @@ export async function buildLiveStagingPlan(options: {
   dispatchDate: string;
   edits?: StagingEdit[];
   connectionId?: string;
+  onProgress?: (message: string) => void;
 }) {
   const manifestDate = normalizeManifestDate(options.dispatchDate);
   const manifest = await getManifestRoutesForDate(manifestDate);
@@ -308,23 +326,33 @@ export async function buildLiveStagingPlan(options: {
     throw new StagingLaneValidationError("This manifest has no active routes. Check the selection in Route Planner.");
   }
   const state = await ensureStagingLaneState();
-  const local = await dispatchPlan(prisma, manifestDate, { id: manifest.id, routesJson: manifest.routes }, options.edits);
-  const provisional = manifest.routes.some(r => pendingTruck(r.routeCode));
-  if (!provisional && !options.owner.sessionId) throw new RelayError("Sign in again before using the WMS relay.", 401);
-  const conn = provisional ? null : await resolveWmsConnection(options.owner, options.connectionId);
-  const wmsRoutes = conn ? await readWarehouseRoutes(options.owner, conn.id) : [];
-  if (conn && (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
-      new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length)) {
+  const saved = await savedDispatch(prisma, manifestDate);
+  if (!options.owner.sessionId) throw new RelayError("Sign in again before using the WMS relay.", 401);
+  const conn = await resolveWmsConnection(options.owner, options.connectionId);
+  const wmsRoutes = await readWarehouseRoutes(options.owner, conn.id);
+  if (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
+      new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length) {
     throw new StagingLaneValidationError("WMS returned empty or duplicate routes. Check Warehouse Routes and refresh.");
   }
 
-  const plan = !conn ? local.plan : computeStagingPlan({
-    previous: local.saved.assignments, edits: options.edits, rules: state.lanes,
-    config: state.config,
-    manifestRoutes: manifest.routes,
-    wmsRoutes,
+  const board = await dispatchBoard(options.owner, conn.id, manifest, options.onProgress);
+  const resolved = manifest.routes.map(r => ({
+    ...r, routeCode: board.matches.find(m => m.truck === r.routeCode)?.code ?? r.routeCode,
+  }));
+  const roster = new Set(resolved.map(r => r.routeCode));
+  const partial = Object.keys(board.lanes).some(code => !roster.has(code)) ||
+    resolved.some(r => board.lanes[r.routeCode] === undefined || !wmsRoutes.some(w => w.routeNumber === r.routeCode));
+  const plan = computeStagingPlan({
+    previous: saved.assignments, edits: options.edits, rules: state.lanes, config: state.config,
+    manifestRoutes: resolved, wmsRoutes, partial,
   });
-
+  for (const link of plan.links) {
+    const match = board.matches.find(m => m.code === link.routeCode);
+    if (match) link.truck = match.truck;
+  }
+  const issues = boardIssues(plan, board, wmsRoutes);
+  const needsSave = saved.manifestId !== manifest.id || !!plan.removed.length ||
+    plan.links.some(l => l.previousCode !== l.routeCode || l.previousLane !== l.lane);
   return {
     dispatchDate: manifestDate,
     manifest: {
@@ -337,12 +365,11 @@ export async function buildLiveStagingPlan(options: {
     },
     wmsRouteCount: wmsRoutes.length,
     lanes: state.lanes,
-    connectionId: conn?.id ?? "",
+    connectionId: conn.id,
     edits: options.edits ?? [],
-    savedRevision: local.saved.revision,
-    needsSave: !provisional && (!!options.edits?.length || (!!local.saved.revision && !local.current)),
-    localSaved: provisional && local.current,
-    reviewId: conn ? reviewId(conn.id + ":" + local.saved.revision, manifest.id, state.lanes, plan) : local.reviewId,
+    previewOnly: process.env.TEMCO_DEV_MODE === "copy",
+    savedRevision: saved.revision, needsSave, board, issues,
+    reviewId: reviewId(JSON.stringify([conn.id, saved.revision, board, issues]), manifest.id, state.lanes, plan),
     plan,
   };
 }
@@ -359,7 +386,7 @@ export async function applyStagingPlanToWms(options: {
   options.signal?.throwIfAborted();
   options.onProgress?.("Rechecking the manifest, locks and WMS lanes…");
   const built = await buildLiveStagingPlan(options);
-  if (built.plan.pending) throw new StagingLaneValidationError("Save truck lanes in TemcoTools. WMS needs assigned SH routes.");
+  if (built.previewOnly) throw new StagingLaneValidationError("Dev Copy can preview staging only.");
   requireReviewedPlan(options.reviewId, built.reviewId, built.plan);
   // The remote read can take long enough to cross midnight or receive a new revision.
   const latest = await getManifestRoutesForDate(built.dispatchDate);
@@ -439,11 +466,18 @@ export async function applyStagingPlanToWms(options: {
     }
   }
 
-  let verificationError = "";
+  let verificationError = results.some(r => !r.ok) ? "WMS stopped before verification. Refresh the plan." : "";
+  let board = built.board;
+  let issues = built.issues;
   options.signal?.throwIfAborted();
   options.onProgress?.("Reading the saved lanes back from WMS…");
   try {
     const current = await fetchWmsWarehouseRoutes(options.owner, built.connectionId);
+    options.onProgress?.("Checking the Dispatch Board for " + built.dispatchDate + "…");
+    board = await dispatchBoard(options.owner, built.connectionId, latest, options.onProgress);
+    issues = boardIssues(built.plan, board, current);
+    if (JSON.stringify(board.matches) !== JSON.stringify(built.board.matches))
+      verificationError = "Truck assignments changed during staging. Review the board again.";
     const mismatches = unverifiedRoutes(built.plan, current);
     if (mismatches.length) verificationError = "WMS still differs from the plan for " + mismatches.join(", ") + ".";
   } catch (error) {
@@ -464,7 +498,7 @@ export async function applyStagingPlanToWms(options: {
   }
   return {
     dispatchDate: built.dispatchDate,
-    verificationError,
+    verificationError, board, issues, verified: !verificationError && !issues.length,
     manifest: built.manifest,
     appliedCount: results.filter((r) => r.ok).length,
     failedCount: results.filter((r) => !r.ok).length,

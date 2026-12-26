@@ -21,7 +21,7 @@ async function request<T>(path: string, body?: object, method = "POST"): Promise
   const init: RequestInit = body
     ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : { cache: "no-store" };
-  const res = await fetch("/api/staging-lanes/" + path, { ...init, signal: AbortSignal.timeout(relayWaitMs) });
+  const res = await fetch("/api/staging-lanes/" + path, { ...init, signal: AbortSignal.timeout(path === "plan" ? 5 * relayWaitMs : relayWaitMs) });
   const data = await res.json() as T & { ok?: boolean; error?: string };
   if (!res.ok || !data.ok) throw new Error(data.error || "Unable to reach Temco. Check your connection.");
   return data;
@@ -121,7 +121,7 @@ export default function StagingLanesApplyClient({
       setManifest(data.manifest);
       if (!data.manifest?.fresh) return;
       setStep(2);
-      setBusy("Checking route assignments and available lanes…");
+      setBusy("Comparing the manifest with Warehouse Routes and the live WMS Dispatch Board…");
       const live = await request<Plan>("plan", { dispatchDate: date, connectionId: connectionId || undefined });
       if (live.dispatchDate !== date || !live.reviewId) throw new Error("Check the selected date again.");
       setBaseline(live);
@@ -186,35 +186,33 @@ export default function StagingLanesApplyClient({
     setError("");
     scroll.current?.scrollTo(0, 0);
     try {
-      if (plan.plan.pending) {
-        setBusy("Saving truck lanes in TemcoTools…");
-        await request("plan", { dispatchDate: plan.dispatchDate, reviewId: plan.reviewId, edits: plan.edits }, "PUT");
-        setResult("Truck lanes saved in TemcoTools. You can start the audit or build a Pick Wave.");
-        setStep(4);
-        return;
-      }
       const response = await applyReviewedPlan(plan, setBusy);
       const failure = response.results.find(item => !item.ok);
       if (response.verificationError) {
         const reason = failure ? "Stopped at " + failure.routeNumber + ". " + failure.error : "";
         throw new Error([reason, response.verificationError].filter(Boolean).join(" "));
       }
-      const summary = "Verified " + plan.plan.summary.changedCount + " route changes in WMS for " + date + ".";
+      setPlan({...plan, board: response.board, issues: response.issues});
+      if (!response.verified) {
+        setResult("Plan saved · " + response.appliedCount + " WMS edits. Dispatch Board verification is incomplete. Check publication, then refresh.");
+        return;
+      }
+      const summary = "Verified " + plan.plan.summary.activeManifestRoutes + " manifest routes in Warehouse Routes and on the Dispatch Board for " + date + ".";
       setResult(summary);
       setStep(4);
       notifyRelay(relay, { type: "temco-staging-lanes-applied", date, ok: true, summary, appliedCount: response.appliedCount, failedCount: 0 });
     } catch (err) {
       setPlan(null);
       setStep(3);
-      setError((err instanceof Error ? err.message : "Unable to confirm the update.") + (plan.plan.pending ? " Check the saved truck plan again." : " Checking again only reads WMS. It won’t send edits."));
+      setError((err instanceof Error ? err.message : "Unable to confirm the update.") + " Checking again only reads WMS. It won’t send edits.");
     } finally {
       pending.current = false;
       setBusy("");
     }
   }
 
-  const local = !!plan?.plan.pending;
-  const matched = plan && !draft && !plan.needsSave && !plan.plan.warnings.length && (local ? plan.localSaved : !plan.plan.wmsOperations.length);
+  const changes = plan?.plan.wmsOperations.filter(op => op.phase !== "clear_collision").length ?? 0;
+  const matched = plan && !draft && !plan.needsSave && !plan.plan.warnings.length && !changes && !plan.issues.length;
   const progress = matched ? 4 : step;
   return (
     <WorkflowFrame action="staging" relay={relay} busy={!!busy} scroll={scroll}
@@ -224,11 +222,11 @@ export default function StagingLanesApplyClient({
         <h1>Set staging lanes</h1>
         {step > 0 && <button disabled={!!busy} onClick={changeDate}>{date} · Change date</button>}
       </div>
-      <Progress steps={local ? [...steps.slice(0, 3), "Save in TemcoTools"] : steps} current={progress}/>
+      <Progress steps={steps} current={progress}/>
       {!signedIn ? <SignInPrompt/> : step === 0 ? (
         <form className="tf-card" onSubmit={event => { event.preventDefault(); void check(); }}>
           <h2>What date are you setting lanes for?</h2>
-          <p className="tf-muted">Choose the dispatch date. We’ll check for a manifest loaded today in Shakopee, then plan truck lanes or compare assigned routes with WMS.</p>
+          <p className="tf-muted">Choose the dispatch date. Load the manifest today and keep WMS connected. We’ll check the Dispatch Board automatically.</p>
           <DispatchDate value={date} today={today} tomorrow={tomorrow} onChange={setDate}/>
           <div><button className="tf-primary" type="submit" disabled={!date}>Check manifest →</button></div>
         </form>
@@ -259,14 +257,21 @@ export default function StagingLanesApplyClient({
           )}
           {!busy && !plan && <div><button className="tf-primary" onClick={check}>Check again</button></div>}
           {plan && <>
-            {local && <div className="tf-notice">
-              <strong>{plan.plan.pending} of {plan.manifest.routeCount} routes awaiting SH assignment</strong>
-              <p>Trucks can use any open lane. This plan stays in TemcoTools. After drivers are assigned, reload the manifest and return here to review moves and update WMS.</p>
+            {plan.previewOnly && <p className="tf-notice">Dev Copy · Preview only. No WMS changes can be sent.</p>}
+            {!plan.plan.assignments.some(a => a.onManifest && a.distanceKm !== null) &&
+              <p className="tf-muted">No distances on this manifest. Reload the report in Route Planner when distances are available.</p>}
+            {plan.board.matches.map(m => <p key={m.truck} className="tf-notice">{m.truck} → <strong>{m.code}</strong> · {m.count} matching orders on the WMS Dispatch Board</p>)}
+            {!draft && !busy && progress !== 4 && plan.issues.length > 0 && <div className="tf-notice" role="status">
+              <details open={!!result || !changes || plan.issues.length <= 3}>
+                <summary>Dispatch Board · {plan.issues.length} checks outstanding · View details</summary>
+                {plan.issues.map(issue => <p key={issue}>{issue}</p>)}
+              </details>
+              {!!plan.plan.pending && <p>{plan.plan.pending} pending · Only confirmed SH routes can be updated. Recheck after publishing routes in WMS.</p>}
             </div>}
             {!draft && plan.plan.warnings.length > 0 && <div className="tf-notice" role="alert"><strong>Resolve these issues before approval</strong>
               {plan.plan.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>}
-            {(matched || result) && <div className="tf-notice tf-good" role="status">{result || (local ? "Truck lanes are saved in TemcoTools." : "All staging lanes already match WMS. No changes needed.")}</div>}
-            <WarehouseReview key={result || plan.reviewId} plan={plan.plan} lanes={plan.lanes} applied={!!result}
+            {(matched || result) && <div className={progress === 4 ? "tf-notice tf-good" : "tf-notice"} role="status">{result || "All manifest lanes match Warehouse Routes and the Dispatch Board."}</div>}
+            <WarehouseReview key={result || plan.reviewId} plan={plan.plan} lanes={plan.lanes} applied={!!result} board={plan.board.lanes}
               busy={!!busy} draft={draft} onMove={rows => { setHistory(h => [...h, rows]); setError(""); }}
               onUndo={() => { setHistory(h => h.slice(0, -1)); setError(""); }}
               onReset={draft || (plan.edits.length && !result) ? () => {
@@ -276,11 +281,11 @@ export default function StagingLanesApplyClient({
             <div className="tf-row sl-between">
               <a className="tf-link" href={rulesUrl} target="_blank" rel="noopener noreferrer">Lane rules &amp; locks ↗</a>
               <div className="tf-row">
-                <button disabled={!!busy} onClick={check}>{result ? "Adjust lanes" : "Refresh plan"}</button>
+                <button disabled={!!busy} onClick={check}>{result && progress === 4 ? "Adjust lanes" : "Refresh plan"}</button>
                 {draft ? <button className="tf-primary" disabled={!!busy} onClick={reviewMoves}>Review changes</button>
                   : progress === 4 ? <button className="tf-primary" onClick={relay ? () => window.close() : changeDate}>Done</button>
-                  : !plan.plan.warnings.length && <button className="tf-primary" disabled={!!busy} onClick={approve}>
-                    {local ? "Save truck lanes in TemcoTools" : busy ? "Updating WMS…" : !plan.plan.wmsOperations.length ? "Verify WMS & save mapping" : "Approve & apply to WMS (" + plan.plan.summary.changedCount + ")"}</button>}
+                  : !plan.previewOnly && !result && !!(changes || plan.needsSave) && !plan.plan.warnings.length && <button className="tf-primary" disabled={!!busy} onClick={approve}>
+                    {busy ? "Checking WMS…" : !changes ? "Save plan in TemcoTools" : "Approve & apply to WMS (" + changes + ")"}</button>}
               </div>
             </div>
           </>}

@@ -17,7 +17,7 @@ export type PickWaveManifestReadiness = {
   dispatchDate: string;
   todayWarehouseDate: string;
   canCreate: boolean;
-  staging: { pending: number; reviewId: string; lanes: { route: string; lane: string; previous: string | null }[] } | null;
+  staging: { aliases: Record<string,string>; pending: number; reviewId: string; lanes: { route: string; lane: string; previous: string | null }[] } | null;
   warnings: string[];
   manifest: {
     id: string;
@@ -86,7 +86,7 @@ export async function getPickWaveManifestReadiness(rawDispatchDate: string): Pro
   const warnings: string[] = [];
   const local = latestManifest && await dispatchPlan(prisma, dispatchDate, latestManifest);
   const staging = local && (local.plan.pending || local.saved.revision) ? {
-    pending: local.plan.pending, reviewId: local.reviewId,
+    aliases: local.aliases, pending: local.plan.pending, reviewId: local.reviewId,
     lanes: local.plan.links.map(l => ({ route: l.routeCode, lane: l.lane, previous: l.previousLane })),
   } : null;
   if (!latestManifest) {
@@ -233,6 +233,10 @@ export async function createPickWaveFromManifest(options: {
   }
 
   const configuredLocations = await listPickWaveLocations();
+  for (const item of matched.items) {
+    const mapped = readiness.staging?.aliases[item.routeNumber ?? ""];
+    if (mapped) item.routeNumber = mapped;
+  }
   const loadLocationByRoute = readiness.staging
     ? new Map(readiness.staging.lanes.map(row => [row.route.toLowerCase(), row.lane]))
     : await tryFetchWmsLoadLocations(options.owner, readiness.dispatchDate, options.connectionId);

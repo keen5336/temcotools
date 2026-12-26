@@ -9,10 +9,24 @@ const receiving = (name: string) => ({
 });
 
 export const copyInventory: RelayDefinition = {
-  id: "wms", name: "Dev · WMS inventory only", enabled: true, revision: 1,
+  id: "wms", name: "Dev · WMS inventory and staging reads", enabled: true, revision: 2,
   origins: ["https://temco.podirect.descartes.com"], pathPrefix: "/PODWeb",
   identityPath: "/PODWeb/", subjectPath: "subject",
   operations: {
+    get_warehouse_routes: {
+      label: "Staging lanes", method: "GET", headers: ajax,
+      path: "/PODWeb/WarehouseOptions/GetWarehouseRoutes?warehouseUid=162",
+    },
+    get_delivery_routes: {
+      label: "Dispatch Board", method: "POST", path: "/PODWeb/DeliveryPreparation/GetDeliveryRoutes",
+      headers: {...ajax, "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+      body: {warehouseUid: "162", dispatchDate: {$param: "dispatchDate"}},
+    },
+    get_delivery_route_details_tree: {
+      label: "Dispatch order matches", method: "POST", path: "/PODWeb/DeliveryPreparation/GetDeliveryRouteDetailsTree",
+      headers: {...ajax, "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+      body: {warehouseUid: "162", dispatchDate: {$param: "dispatchDate"}, routeNumber: {$param: "routeNumber"}, columnName: {$param: "columnName"}},
+    },
     custom_report_lpn: {
       label: "Shakopee LPN report", method: "POST", path: "/PODWeb/CustomReports/CustomReportRun",
       headers: { ...ajax, "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
