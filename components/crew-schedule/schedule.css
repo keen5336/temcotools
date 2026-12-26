@@ -1,0 +1,48 @@
+.crew-controls {
+  display: grid;
+  grid-template-columns: 1fr auto auto auto auto;
+  grid-template-areas:
+    "title search search add manage"
+    "dates dates codes switch switch";
+  align-items: center;
+  gap: .55rem .65rem;
+}
+.crew-title { grid-area: title; }
+.crew-search { grid-area: search; justify-self: end; max-width: 15rem; }
+.crew-add { grid-area: add; }
+.crew-manage { grid-area: manage; }
+.crew-dates { grid-area: dates; }
+.crew-codes { grid-area: codes; justify-self: end; }
+.crew-switch { grid-area: switch; justify-self: end; }
+.crew-switch button { min-width: 5.5rem; }
+.crew-grid { min-height: 18rem; }
+@media (min-width: 48rem) {
+  /* Size the timeline from the remaining page height, including the dev banner.
+     Week cards use natural document scrolling. */
+  body:has(.crew-grid) { display: flex; flex-direction: column; height: 100dvh; }
+  .crew-page:has(.crew-grid) { flex: 1; min-height: 0; }
+  .crew-page > nav { min-height: 3rem; flex-shrink: 0; }
+  .crew-grid { flex: 1 1 0; }
+}
+@media (max-width: 47.999rem) {
+  .crew-controls {
+    grid-template-columns: minmax(0,1fr) auto auto;
+    grid-template-areas:
+      "title switch switch"
+      "search codes manage";
+    gap: .5rem .35rem;
+  }
+  .crew-controls:has(.crew-dates) {
+    grid-template-areas:
+      "title switch switch"
+      "search codes manage"
+      "dates dates dates";
+  }
+  .crew-switch button { min-width: 0; }
+  .crew-search { max-width: none; }
+  .crew-grid { height: max(20rem, calc(100dvh - 13rem)); flex: none; }
+}
+@media (max-width: 23rem) {
+  .crew-controls .btn { padding-inline: .45rem; }
+  .crew-search { padding-inline: .5rem; }
+}

@@ -27,6 +27,8 @@ type MobileWeekViewProps = {
   completeTotalsByRow: Record<string, CrewScheduleTotalsBreakdown>;
   rolling4WeekTotalsByRow: Record<string, CrewScheduleTotalsBreakdown>;
   highlightCode: string | null;
+  paintCode: string | null;
+  stopPainting: () => void;
   onPrevWeek: () => void;
   onNextWeek: () => void;
   onJumpToday: () => void;
@@ -63,6 +65,8 @@ export default function MobileWeekView({
   completeTotalsByRow,
   rolling4WeekTotalsByRow,
   highlightCode,
+  paintCode,
+  stopPainting,
   onPrevWeek,
   onNextWeek,
   onJumpToday,
@@ -116,9 +120,9 @@ export default function MobileWeekView({
           </button>
 
           <div className="text-center min-w-0 flex-1">
-            <div className="font-bold text-sm truncate">{formatWeekRangeLabel(week)}</div>
+            <div className="font-bold text-sm leading-tight">{formatWeekRangeLabel(week)}</div>
             <div className="text-[11px] text-base-content/60">
-              {weekCrewTotal} crew-days · Swipe ◀/▶ to change week
+              {weekCrewTotal} crew-days<span className="hidden sm:inline"> · Swipe to change week</span>
             </div>
           </div>
 
@@ -170,7 +174,9 @@ export default function MobileWeekView({
         </div>
 
         <div className="flex items-center justify-between text-[11px] text-base-content/60 pt-0.5">
-          <span>Tap a name for full history · Tap any day to set code</span>
+          {paintCode ?
+            <button type="button" className="btn btn-xs btn-primary" onClick={stopPainting}>Painting {paintCode} · Stop</button> :
+            <span>Tap a name for history or a day to set a code.</span>}
           <button
             type="button"
             onClick={() => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { timelineLayout } from "./crew-timeline";
 import ExcelJS from "exceljs";
 import {
   buildTimelineWeeks,
@@ -157,4 +158,27 @@ test("parseCrewScheduleWorkbook extracts codes, skips Sunday numbers, preserves 
   // Entries should not contain any numeric strings
   assert.equal(parsed.entries.some((e) => /^\d+$/.test(e.code)), false);
   assert.equal(parsed.entries.length, 11);
+});
+
+
+test("desktop timeline fits full weeks between fixed name and totals columns", () => {
+  for (let width = 720; width <= 2000; width++) {
+    const {day, name, summary, week, totals, space} = timelineLayout(width, false);
+    const count = Math.floor(space / week);
+    assert.equal(7 * day + summary, week);
+    assert.equal(space + name + totals, width);
+    assert.ok(day >= 38 && summary >= day);
+    assert.ok(count >= 1 && space % week < count);
+  }
+  const desktop = timelineLayout(1180, false);
+  assert.equal(desktop.week * 2, desktop.space);
+});
+
+test("small screen timelines reserve space for names and allow day-by-day panning", () => {
+  for (const width of [320, 390, 719]) {
+    const layout = timelineLayout(width, true);
+    assert.equal(layout.totals, 0);
+    assert.equal(layout.day, 44);
+    assert.ok(layout.space >= 4 * layout.day);
+  }
 });

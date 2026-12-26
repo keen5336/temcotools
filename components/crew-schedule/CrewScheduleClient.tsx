@@ -18,7 +18,6 @@ import {
   type CrewScheduleEntryItem,
   type CrewScheduleRowItem,
   type CrewScheduleTotalsBreakdown,
-  type TimelineWeek,
 } from "@/lib/crew-schedule-core";
 import CrewScheduleCellPopover from "@/components/crew-schedule/CrewScheduleCellPopover";
 import EmployeeHistoryDrawer from "@/components/crew-schedule/EmployeeHistoryDrawer";
@@ -30,15 +29,13 @@ import {
   RowEditorModal,
 } from "@/components/crew-schedule/CrewScheduleModals";
 
-const LEFT_COL_W_DESKTOP = 236;
-const LEFT_COL_W_COMPACT = 136;
-const DAY_COL_W = 44;
-const WK_COL_W = 48;
-const WEEK_W = DAY_COL_W * 7 + WK_COL_W; // 356px
+import ScheduleToolbar, { type CodeTool } from "./ScheduleToolbar";
+import { timelineLayout } from "@/lib/crew-timeline";
+import "./schedule.css";
+
 const TOTAL_4WK_W = 62;
 const TOTAL_MONTH_W = 64;
 const TOTAL_ALL_W = 66;
-const RIGHT_TOTALS_W_DESKTOP = TOTAL_4WK_W + TOTAL_MONTH_W + TOTAL_ALL_W; // 192px
 const OVERSCAN_WEEKS = 3;
 
 type ActivePopover = {
@@ -61,15 +58,6 @@ function formatBreakdownTitle(
     });
   if (parts.length === 0) return "0 recorded days";
   return `${breakdown.worked} worked · ${parts.join(" | ")}`;
-}
-
-function getMonthKeyForWeekOffset(weeks: readonly TimelineWeek[], xPx: number): string | null {
-  if (weeks.length === 0) return null;
-  const clampedX = Math.max(0, Math.min(xPx, weeks.length * WEEK_W - 1));
-  const weekIdx = Math.floor(clampedX / WEEK_W);
-  const insideWeek = clampedX - weekIdx * WEEK_W;
-  const dayIdx = Math.min(6, Math.floor(insideWeek / DAY_COL_W));
-  return weeks[weekIdx]?.days[dayIdx]?.monthKey ?? null;
 }
 
 export default function CrewScheduleClient({
@@ -98,7 +86,6 @@ export default function CrewScheduleClient({
   const [mobileWeekKey, setMobileWeekKey] = useState<string>(() =>
     startOfWeekMondayIso(initialBoard.todayDate),
   );
-  const [showMobileLegend, setShowMobileLegend] = useState(false);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(initialEmployeeId);
 
   const effectiveViewMode: "grid" | "week" =
@@ -125,9 +112,9 @@ export default function CrewScheduleClient({
 
   // UI state
   const [searchQuery, setSearchQuery] = useState("");
-  const [highlightCode, setHighlightCode] = useState<string | null>(null);
-  const [paintMode, setPaintMode] = useState(false);
-  const [paintCode, setPaintCode] = useState<string>("W");
+  const [selectedTool, setTool] = useState<CodeTool | null>(null);
+  const tool = codes.some(c => !c.isArchived && c.code === selectedTool?.code) ? selectedTool : null;
+  const highlightCode = tool?.mode === "highlight" ? tool.code : null;
   const [activePopover, setActivePopover] = useState<ActivePopover | null>(null);
   const [viewedMonthKey, setViewedMonthKey] = useState<string>(initialBoard.todayDate.slice(0, 7));
   const [toast, setToast] = useState<{ kind: "info" | "error"; message: string } | null>(null);
@@ -154,8 +141,8 @@ export default function CrewScheduleClient({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(1100);
-  const didInitialScrollRef = useRef(false);
-  const pendingScrollAdjustRef = useRef<number | null>(null);
+  const anchorDate = useRef(initialBoard.todayDate);
+  const lastLeft = useRef(0);
   const rafRef = useRef<number | null>(null);
 
   // Drag-to-pan & inertia physics state
@@ -216,7 +203,17 @@ export default function CrewScheduleClient({
   const filteredActiveRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return activeRows;
-    return activeRows.filter((r) => r.kind === "divider" || r.name.toLowerCase().includes(q));
+    const matches: CrewScheduleRowItem[] = [];
+    let section: CrewScheduleRowItem | undefined;
+    for (const row of activeRows) {
+      if (row.kind === "divider") section = row;
+      else if (row.name.toLowerCase().includes(q)) {
+        if (section) matches.push(section);
+        section = undefined;
+        matches.push(row);
+      }
+    }
+    return matches;
   }, [activeRows, searchQuery]);
 
   const activeEmployeeIds = useMemo(
@@ -246,24 +243,12 @@ export default function CrewScheduleClient({
     [loadedRange.start, loadedRange.end],
   );
 
-  // Month list inside loaded range for quick jumper pills
-  const loadedMonths = useMemo(() => {
-    const seen = new Set<string>();
-    const list: { monthKey: string; firstWeekIdx: number; firstDayOffsetPx: number }[] = [];
-    weeks.forEach((week, wIdx) => {
-      week.days.forEach((day, dIdx) => {
-        if (!seen.has(day.monthKey)) {
-          seen.add(day.monthKey);
-          list.push({
-            monthKey: day.monthKey,
-            firstWeekIdx: wIdx,
-            firstDayOffsetPx: wIdx * WEEK_W + dIdx * DAY_COL_W,
-          });
-        }
-      });
-    });
-    return list;
-  }, [weeks]);
+  const loadedMonths = useMemo(
+    () => [...new Set(weeks.flatMap(week => week.days.map(day => day.monthKey)))],
+    [weeks],
+  );
+
+  const hasRows = activeRows.length > 0;
 
   // Measure viewport width
   useEffect(() => {
@@ -277,53 +262,32 @@ export default function CrewScheduleClient({
     return () => ro.disconnect();
   }, [effectiveViewMode, activeRows.length]);
 
-  const compactGrid = isMobileScreen || viewportWidth < 720;
-  const leftColW = compactGrid ? LEFT_COL_W_COMPACT : LEFT_COL_W_DESKTOP;
-  const rightTotalsW = compactGrid ? 0 : RIGHT_TOTALS_W_DESKTOP;
-  const timelineViewportWidth = Math.max(180, viewportWidth - leftColW - rightTotalsW);
+  const {
+    compact: compactGrid, name: leftColW, totals: rightTotalsW, space: timelineViewportWidth,
+    week: weekWidth, day: dayWidth, summary: summaryWidth,
+  } = timelineLayout(viewportWidth, isMobileScreen);
 
-  const scrollToDate = useCallback(
-    (isoDate: string, align: "start" | "recent" = "start", smooth = true) => {
-      stopInertia();
-      const el = scrollRef.current;
-      if (!el || weeks.length === 0) return;
-      const monday = startOfWeekMondayIso(isoDate);
-      const wIdx = weeks.findIndex((w) => w.weekKey === monday);
-      if (wIdx === -1) return;
-      const dayIdx = weeks[wIdx].days.findIndex((d) => d.date === isoDate);
-      const targetPx = wIdx * WEEK_W + Math.max(0, dayIdx) * DAY_COL_W;
-      const desiredLeft =
-        align === "recent"
-          ? Math.max(0, targetPx - Math.max(DAY_COL_W * 2, timelineViewportWidth - WEEK_W * 1.25))
-          : Math.max(0, targetPx - DAY_COL_W);
-      el.scrollTo({ left: desiredLeft, behavior: smooth ? "smooth" : "auto" });
-      setScrollLeft(desiredLeft);
-      const mk = getMonthKeyForWeekOffset(weeks, desiredLeft + timelineViewportWidth * 0.5);
-      if (mk) setViewedMonthKey(mk);
-    },
-    [stopInertia, timelineViewportWidth, weeks],
-  );
+  // Keep the chosen date on screen through resize, range expansion and view changes.
+  const positionGrid = useCallback((date: string) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const monday = startOfWeekMondayIso(date);
+    const idx = weeks.findIndex(w => w.weekKey === monday);
+    if (idx < 0) return;
+    stopInertia();
+    const day = weeks[idx].days.findIndex(d => d.date === date);
+    const offset = compactGrid ? Math.max(0, (day + 1) * dayWidth - timelineViewportWidth) : 0;
+    el.scrollLeft = idx * weekWidth + offset;
+    lastLeft.current = el.scrollLeft;
+    anchorDate.current = date;
+    setScrollLeft(el.scrollLeft);
+    setViewedMonthKey(date.slice(0, 7));
+    setActivePopover(null);
+  }, [compactGrid, dayWidth, timelineViewportWidth, weekWidth, weeks, stopInertia]);
 
-  // Initial scroll to Today (or active mobile week) when grid mounts
   useLayoutEffect(() => {
-    if (effectiveViewMode !== "grid") {
-      didInitialScrollRef.current = false;
-      return;
-    }
-    if (didInitialScrollRef.current || weeks.length === 0) return;
-    didInitialScrollRef.current = true;
-    scrollToDate(todayDate, "recent", false);
-  }, [effectiveViewMode, scrollToDate, todayDate, weeks.length]);
-
-  // Preserve horizontal scroll position when prepending earlier weeks
-  useLayoutEffect(() => {
-    if (pendingScrollAdjustRef.current !== null && scrollRef.current) {
-      const delta = pendingScrollAdjustRef.current;
-      pendingScrollAdjustRef.current = null;
-      scrollRef.current.scrollLeft += delta;
-      setScrollLeft(scrollRef.current.scrollLeft);
-    }
-  }, [loadedRange.start]);
+    if (effectiveViewMode === "grid") positionGrid(anchorDate.current);
+  }, [effectiveViewMode, positionGrid, hasRows]);
 
   const handleScroll = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -331,14 +295,18 @@ export default function CrewScheduleClient({
       rafRef.current = null;
       const el = scrollRef.current;
       if (!el) return;
-      const sl = el.scrollLeft;
-      setScrollLeft(sl);
-      const centerX = sl + Math.max(80, (el.clientWidth - leftColW - rightTotalsW) * 0.55);
-      const mk = getMonthKeyForWeekOffset(weeks, centerX);
-      if (mk) setViewedMonthKey(mk);
       setActivePopover(null);
+      const sl = el.scrollLeft;
+      if (sl === lastLeft.current) return;
+      lastLeft.current = sl;
+      setScrollLeft(sl);
+      const week = weeks[Math.max(0, Math.floor(sl / weekWidth))];
+      if (!week) return;
+      const day = Math.min(6, Math.floor(Math.max(0, sl % weekWidth) / dayWidth));
+      anchorDate.current = week.days[day].date;
+      setViewedMonthKey(week.days[day].monthKey);
     });
-  }, [leftColW, rightTotalsW, weeks]);
+  }, [weekWidth, dayWidth, weeks]);
 
   useEffect(() => {
     return () => {
@@ -486,46 +454,23 @@ export default function CrewScheduleClient({
   );
 
   // Visible week slice for smooth virtualization
-  const totalTimelineW = weeks.length * WEEK_W;
+  const totalTimelineW = weeks.length * weekWidth;
   const totalBoardW = leftColW + totalTimelineW + rightTotalsW;
-  const startWeekIdx = Math.max(0, Math.floor(scrollLeft / WEEK_W) - OVERSCAN_WEEKS);
+  const startWeekIdx = Math.max(0, Math.floor(scrollLeft / weekWidth) - OVERSCAN_WEEKS);
   const endWeekIdx = Math.min(
     weeks.length,
-    Math.ceil((scrollLeft + timelineViewportWidth) / WEEK_W) + OVERSCAN_WEEKS,
+    Math.ceil((scrollLeft + timelineViewportWidth) / weekWidth) + OVERSCAN_WEEKS,
   );
   const visibleWeeks = useMemo(
     () => weeks.slice(startWeekIdx, endWeekIdx),
     [weeks, startWeekIdx, endWeekIdx],
   );
-  const leftSpacerW = startWeekIdx * WEEK_W;
-  const rightSpacerW = Math.max(0, (weeks.length - endWeekIdx) * WEEK_W);
-
-  // Month spans across the currently visible weeks (for sticky top month header)
-  const visibleMonthSpans = useMemo(() => {
-    const spans: { key: string; monthKey: string; widthPx: number }[] = [];
-    for (const week of visibleWeeks) {
-      for (const day of week.days) {
-        const last = spans[spans.length - 1];
-        if (last && last.monthKey === day.monthKey) {
-          last.widthPx += DAY_COL_W;
-        } else {
-          spans.push({
-            key: `${day.monthKey}-${spans.length}`,
-            monthKey: day.monthKey,
-            widthPx: DAY_COL_W,
-          });
-        }
-      }
-      // Attach the Wk column width to the month of Sunday (the week's ending day)
-      const last = spans[spans.length - 1];
-      if (last) last.widthPx += WK_COL_W;
-    }
-    return spans;
-  }, [visibleWeeks]);
+  const leftSpacerW = startWeekIdx * weekWidth;
+  const rightSpacerW = Math.max(0, (weeks.length - endWeekIdx) * weekWidth);
 
   // Reload board for a given range
   const fetchBoard = useCallback(
-    async (rangeStart: string, rangeEnd: string, prependWeeksDeltaPx?: number) => {
+    async (rangeStart: string, rangeEnd: string, targetDate?: string) => {
       setLoadingRange(true);
       try {
         const params = new URLSearchParams({ start: rangeStart, end: rangeEnd });
@@ -534,9 +479,7 @@ export default function CrewScheduleClient({
         if (!res.ok || !json.ok) {
           throw new Error(json.error || "Failed to load schedule.");
         }
-        if (prependWeeksDeltaPx) {
-          pendingScrollAdjustRef.current = prependWeeksDeltaPx;
-        }
+        if (targetDate) anchorDate.current = targetDate;
         setCodes(json.codes);
         setRows(json.rows);
         setEntries(json.entries);
@@ -554,17 +497,25 @@ export default function CrewScheduleClient({
     [showToast],
   );
 
-  const extendEarlier = () => {
-    const newStart = startOfWeekMondayIso(addDaysIso(loadedRange.start, -91));
-    const addedWeeks = Math.round(
-      (Date.parse(loadedRange.start) - Date.parse(newStart)) / (7 * 86400_000),
-    );
-    void fetchBoard(newStart, loadedRange.end, Math.max(0, addedWeeks) * WEEK_W);
+  const navigateGrid = (date: string) => {
+    if (loadingRange) return;
+    const monday = startOfWeekMondayIso(date);
+    const lastVisible = addDaysIso(monday, 7 * Math.max(1, Math.floor(timelineViewportWidth / weekWidth)) - 1);
+    if (monday < loadedRange.start || lastVisible > loadedRange.end) {
+      void fetchBoard(
+        monday < loadedRange.start ? addDaysIso(monday, -84) : loadedRange.start,
+        lastVisible > loadedRange.end ? endOfWeekSundayIso(addDaysIso(lastVisible, 84)) : loadedRange.end,
+        date,
+      );
+    } else {
+      positionGrid(date);
+    }
   };
 
-  const extendLater = () => {
-    const newEnd = endOfWeekSundayIso(addDaysIso(loadedRange.end, 91));
-    void fetchBoard(loadedRange.start, newEnd);
+  const jumpMonth = (key: string) => {
+    if (key === "earlier") navigateGrid(addDaysIso(loadedMonths[0] + "-01", -1).slice(0,7) + "-01");
+    else if (key === "later") navigateGrid(addDaysIso(loadedMonths.at(-1) + "-01", 31).slice(0,7) + "-01");
+    else navigateGrid(key + "-01");
   };
 
   // Optimistic + server-synced cell save
@@ -793,6 +744,7 @@ export default function CrewScheduleClient({
 
   const stepMobileWeek = (deltaWeeks: number) => {
     const nextMonday = addDaysIso(mobileWeekKey, deltaWeeks * 7);
+    anchorDate.current = nextMonday;
     setMobileWeekKey(nextMonday);
     const nextMidMonth = addDaysIso(nextMonday, 3).slice(0, 7);
     setViewedMonthKey(nextMidMonth);
@@ -842,6 +794,7 @@ export default function CrewScheduleClient({
     const json = await res.json();
     if (!res.ok || !json.ok) throw new Error(json.error || "Failed to update code.");
     setCodes((prev) => prev.map((c) => (c.code === codeKey ? json.code : c)));
+    if (payload.isArchived && tool?.code === codeKey) setTool(null);
     // If countsAsWorked changed, refresh server-computed totals
     if (payload.countsAsWorked !== undefined) {
       await fetchBoard(loadedRange.start, loadedRange.end);
@@ -888,7 +841,8 @@ export default function CrewScheduleClient({
     workDate: string,
   ) => {
     if (suppressClickRef.current) return;
-    if (paintMode) {
+    if (tool?.mode === "paint") {
+      const paintCode = tool.code;
       const current = entriesByRow.get(row.id)?.get(workDate);
       const next = current?.code === paintCode ? null : paintCode;
       void saveCell(row.id, workDate, next);
@@ -903,323 +857,38 @@ export default function CrewScheduleClient({
     });
   };
 
-  // Escape cancels paint mode
   useEffect(() => {
-    if (!paintMode) return;
+    if (!tool) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPaintMode(false);
+      if (e.key === "Escape") setTool(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paintMode]);
+  }, [tool]);
 
   return (
-    <div className="flex flex-col gap-2.5 sm:gap-3 flex-1 min-h-0">
-      {/* Top Header + Action Strip */}
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight truncate">
-                Crew Schedule
-              </h1>
-              <span className="badge badge-sm sm:badge-md badge-primary badge-outline font-semibold shrink-0">
-                {formatMonthLabel(viewedMonthKey, isMobileScreen ? "short" : "long")}
-              </span>
-              {loadingRange && <span className="loading loading-spinner loading-xs text-primary" />}
-            </div>
-            <p className="text-xs text-base-content/65 mt-0.5 hidden sm:block">
-              Click a name for full employee history · Click any square to pick a code · Drag grid to pan · Drag{" "}
-              <span className="font-mono">⋮⋮</span> to reorder
-            </p>
-          </div>
+    <div className="flex flex-col gap-2.5 flex-1 min-h-0">
+      <ScheduleToolbar
+        view={effectiveViewMode}
+        onView={view => {
+          if (view === "week") setMobileWeekKey(startOfWeekMondayIso(anchorDate.current));
+          setActivePopover(null);
+          setTool(null);
+          setViewModePref(view);
+        }}
+        search={searchQuery} onSearch={setSearchQuery} archived={archivedRows.length}
+        addEmployee={() => setRowModal({mode:"create",kind:"employee"})}
+        addDivider={() => setRowModal({mode:"create",kind:"divider"})}
+        configure={() => setShowCodesModal(true)} showArchive={() => setShowArchivedModal(true)}
+        importFile={() => setShowImportModal(true)} codes={activeCodes} tool={tool} onTool={setTool}
+        months={loadedMonths} month={viewedMonthKey} loading={loadingRange} onMonth={jumpMonth}
+        onStep={delta => navigateGrid(addDaysIso(startOfWeekMondayIso(anchorDate.current), delta * 7))}
+        onToday={() => navigateGrid(todayDate)}
+      />
 
-          {/* Grid / Week View Switcher (visible on mobile right in header) */}
-          <div role="tablist" className="tabs tabs-box tabs-xs shrink-0 sm:hidden">
-            <button
-              type="button"
-              role="tab"
-              onClick={() => setViewModePref("week")}
-              className={`tab ${effectiveViewMode === "week" ? "tab-active font-semibold" : ""}`}
-            >
-              Week
-            </button>
-            <button
-              type="button"
-              role="tab"
-              onClick={() => setViewModePref("grid")}
-              className={`tab ${effectiveViewMode === "grid" ? "tab-active font-semibold" : ""}`}
-            >
-              Grid
-            </button>
-          </div>
-        </div>
-
-        {/* Actions & Search Row */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative flex-1 sm:flex-initial">
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter crew..."
-              className="input input-sm input-bordered w-full sm:w-44 pr-7 text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-base-content/50 hover:text-base-content"
-              >
-                ✕
-              </button>
-            )}
-          </div>
-
-          {/* Desktop Grid / Week Switcher */}
-          <div role="tablist" className="tabs tabs-box tabs-xs hidden sm:inline-flex">
-            <button
-              type="button"
-              role="tab"
-              onClick={() => setViewModePref("grid")}
-              className={`tab ${effectiveViewMode === "grid" ? "tab-active font-semibold" : ""}`}
-            >
-              Timeline
-            </button>
-            <button
-              type="button"
-              role="tab"
-              onClick={() => setViewModePref("week")}
-              className={`tab ${effectiveViewMode === "week" ? "tab-active font-semibold" : ""}`}
-            >
-              Week Cards
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setRowModal({ mode: "create", kind: "employee" })}
-            className="btn btn-sm btn-primary shrink-0"
-          >
-            + <span className="hidden xs:inline">Employee</span>
-            <span className="xs:hidden">Crew</span>
-          </button>
-
-          {/* Desktop action buttons */}
-          <button
-            type="button"
-            onClick={() => setRowModal({ mode: "create", kind: "divider" })}
-            className="btn btn-sm btn-outline hidden md:inline-flex"
-          >
-            + Divider
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCodesModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
-          >
-            Codes
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowArchivedModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
-          >
-            Archived{archivedRows.length > 0 ? ` (${archivedRows.length})` : ""}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowImportModal(true)}
-            className="btn btn-sm btn-ghost border border-base-300 hidden md:inline-flex"
-          >
-            Import .xlsx
-          </button>
-
-          {/* Compact mobile overflow menu for secondary actions */}
-          <div className="dropdown dropdown-end md:hidden">
-            <button
-              type="button"
-              tabIndex={0}
-              className="btn btn-sm btn-ghost border border-base-300 px-2.5"
-              aria-label="More options"
-            >
-              ⋯
-            </button>
-            <ul
-              tabIndex={0}
-              className="dropdown-content menu bg-base-100 rounded-2xl z-40 w-52 p-2 shadow-xl border border-base-300 mt-1"
-            >
-              <li>
-                <button
-                  type="button"
-                  onClick={() => setShowMobileLegend((v) => !v)}
-                >
-                  {showMobileLegend ? "Hide Legend & Quick Paint" : "Show Legend & Quick Paint"}
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => setRowModal({ mode: "create", kind: "divider" })}
-                >
-                  + Add Section Divider
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => setShowCodesModal(true)}>
-                  Configure Codes
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => setShowArchivedModal(true)}>
-                  Archived Crew ({archivedRows.length})
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => setShowImportModal(true)}>
-                  Import Excel (.xlsx)
-                </button>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      {/* Interactive Legend + Quick-Paint + Month Jump Bar (compact collapsible on mobile) */}
-      <div
-        className={`rounded-2xl bg-base-100 border border-base-300 shadow-sm px-3 py-2 flex-col gap-2 ${
-          effectiveViewMode === "week" && isMobileScreen && !showMobileLegend
-            ? "hidden"
-            : "flex"
-        }`}
-      >
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap">
-          <button
-            type="button"
-            onClick={() => setPaintMode((v) => !v)}
-            className={`btn btn-xs rounded-full gap-1 shrink-0 ${
-              paintMode ? "btn-secondary shadow-sm" : "btn-ghost border border-base-300"
-            }`}
-            title="Quick-Paint mode lets you stamp cells with one click instead of opening the pop-out"
-          >
-            <span>🖌</span>
-            <span>{paintMode ? `Painting: ${paintCode}` : "Quick Paint"}</span>
-          </button>
-
-          <span className="text-base-content/25 mx-0.5 shrink-0">|</span>
-
-          {activeCodes.map((c) => {
-            const isActivePaint = paintMode && paintCode === c.code;
-            const isHighlighted = !paintMode && highlightCode === c.code;
-            return (
-              <button
-                key={c.code}
-                type="button"
-                onClick={() => {
-                  if (paintMode) {
-                    setPaintCode(c.code);
-                  } else {
-                    setHighlightCode((curr) => (curr === c.code ? null : c.code));
-                  }
-                }}
-                title={
-                  paintMode
-                    ? `Select ${c.code} (${c.label}) brush`
-                    : `${c.label} · ${c.countsAsWorked ? "Counts as Worked" : "Non-Worked"} (Click to highlight)`
-                }
-                className={`inline-flex items-center gap-1.5 rounded-full pl-1 pr-2.5 py-0.5 text-xs border transition-all cursor-pointer shrink-0 ${
-                  isActivePaint || isHighlighted
-                    ? "border-base-content bg-base-200 ring-1 ring-base-content/40 shadow-sm scale-[1.03]"
-                    : "border-base-300/80 bg-base-100 hover:bg-base-200/70"
-                }`}
-              >
-                <span
-                  style={{ backgroundColor: c.color, color: c.textColor }}
-                  className="px-1.5 py-0.5 rounded-full font-extrabold text-[10px] leading-none tracking-wide"
-                >
-                  {c.code}
-                </span>
-                <span className="font-medium text-base-content/80 text-[11px]">{c.label}</span>
-                {c.countsAsWorked && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-success/80"
-                    title="Counts as worked"
-                  />
-                )}
-              </button>
-            );
-          })}
-
-          {highlightCode && !paintMode && (
-            <button
-              type="button"
-              onClick={() => setHighlightCode(null)}
-              className="btn btn-xs btn-ghost text-base-content/60 ml-1 shrink-0"
-            >
-              Clear highlight
-            </button>
-          )}
-        </div>
-
-        {/* Timeline Jump Bar */}
-        {effectiveViewMode === "grid" && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-base-200">
-            <button
-              type="button"
-              disabled={loadingRange}
-              onClick={extendEarlier}
-              className="btn btn-xs btn-ghost border border-base-300 shrink-0"
-            >
-              ← Earlier
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToDate(todayDate, "recent", true)}
-              className="btn btn-xs btn-primary btn-soft shrink-0 font-semibold"
-            >
-              Today
-            </button>
-
-            <div className="flex items-center gap-1 overflow-x-auto">
-              {loadedMonths.map((m) => {
-                const active = m.monthKey === viewedMonthKey;
-                const isJan = m.monthKey.endsWith("-01");
-                return (
-                  <button
-                    key={m.monthKey}
-                    type="button"
-                    onClick={() => {
-                      stopInertia();
-                      const el = scrollRef.current;
-                      if (!el) return;
-                      const left = Math.max(0, m.firstDayOffsetPx - 12);
-                      el.scrollTo({ left, behavior: "smooth" });
-                      setViewedMonthKey(m.monthKey);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all shrink-0 cursor-pointer ${
-                      active
-                        ? "bg-primary text-primary-content shadow-sm"
-                        : "hover:bg-base-200 text-base-content/70"
-                    }`}
-                  >
-                    {formatMonthLabel(m.monthKey, "short")}
-                    {isJan ? ` '${m.monthKey.slice(2, 4)}` : ""}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              disabled={loadingRange}
-              onClick={extendLater}
-              className="btn btn-xs btn-ghost border border-base-300 shrink-0 ml-auto"
-            >
-              Later →
-            </button>
-          </div>
-        )}
-      </div>
+      {activeRows.length > 0 && !filteredActiveRows.length && (
+        <p role="status" className="text-sm text-base-content/75">No employees match this search. <button className="link" onClick={() => setSearchQuery("")}>Clear search</button></p>
+      )}
 
       {/* Toast Notification */}
       {toast && (
@@ -1248,10 +917,13 @@ export default function CrewScheduleClient({
           completeTotalsByRow={completeTotalsByRow}
           rolling4WeekTotalsByRow={rolling4WeekTotalsByRow}
           highlightCode={highlightCode}
+          paintCode={tool?.mode === "paint" ? tool.code : null}
+          stopPainting={() => setTool(null)}
           onPrevWeek={() => stepMobileWeek(-1)}
           onNextWeek={() => stepMobileWeek(1)}
           onJumpToday={() => {
             const mon = startOfWeekMondayIso(todayDate);
+            anchorDate.current = todayDate;
             setMobileWeekKey(mon);
             setViewedMonthKey(todayDate.slice(0, 7));
           }}
@@ -1262,7 +934,7 @@ export default function CrewScheduleClient({
           onMoveRow={handleMoveRow}
         />
       ) : (
-      <div className="rounded-2xl bg-base-100 border border-base-300 shadow-sm overflow-hidden flex-1 flex flex-col min-h-[420px]">
+      <div className="crew-grid rounded-xl bg-base-100 border border-base-300 shadow-sm overflow-hidden flex flex-col">
         {activeRows.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center p-10 text-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center text-2xl font-bold">
@@ -1303,61 +975,18 @@ export default function CrewScheduleClient({
                 e.stopPropagation();
               }
             }}
-            className={`flex-1 overflow-auto relative max-h-[calc(100vh-250px)] select-none ${
+            className={`flex-1 min-h-0 overflow-auto relative select-none ${
               isPanning ? "cursor-grabbing" : "cursor-grab"
             }`}
           >
             <div style={{ width: totalBoardW }} className="relative">
-              {/* STICKY HEADER (Month Band + Day Band) */}
               <div className="sticky top-0 z-30 bg-base-100 border-b-2 border-base-300 shadow-xs">
-                {/* Row 1: Month Banners */}
-                <div className="flex items-stretch h-7 border-b border-base-200">
-                  <div
-                    style={{ width: leftColW }}
-                    className="sticky left-0 z-40 shrink-0 bg-base-200/95 backdrop-blur px-2.5 sm:px-3 flex items-center justify-between border-r border-base-300 text-[10px] font-bold uppercase tracking-wider text-base-content/60"
-                  >
-                    <span>Crew ({activeEmployeeIds.length})</span>
-                    {!compactGrid && (
-                      <span className="font-normal normal-case opacity-70">Drag ⋮⋮</span>
-                    )}
-                  </div>
-
-                  {leftSpacerW > 0 && <div style={{ width: leftSpacerW }} className="shrink-0" />}
-
-                  {visibleMonthSpans.map((span) => (
-                    <div
-                      key={span.key}
-                      style={{ width: span.widthPx }}
-                      className="shrink-0 px-2.5 flex items-center text-[11px] font-bold tracking-wide text-base-content/80 bg-base-200/60 border-l border-base-300 first:border-l-0 overflow-hidden"
-                    >
-                      <span
-                        style={{ left: leftColW + 8 }}
-                        className="sticky whitespace-nowrap"
-                      >
-                        {formatMonthLabel(span.monthKey, "long")}
-                      </span>
-                    </div>
-                  ))}
-
-                  {rightSpacerW > 0 && <div style={{ width: rightSpacerW }} className="shrink-0" />}
-
-                  {!compactGrid && (
-                    <div
-                      style={{ width: rightTotalsW }}
-                      className="sticky right-0 z-40 shrink-0 bg-base-200/95 backdrop-blur border-l-2 border-base-300 flex items-center justify-center text-[10px] font-bold uppercase tracking-wider text-base-content/65"
-                    >
-                      Worked Totals
-                    </div>
-                  )}
-                </div>
-
-                {/* Row 2: Weekday + Date Numbers + Dedicated Wk Column */}
                 <div className="flex items-stretch h-12">
                   <div
                     style={{ width: leftColW }}
                     className="sticky left-0 z-40 shrink-0 bg-base-100 px-2.5 sm:px-3 flex items-center text-xs font-semibold text-base-content/75 border-r border-base-300"
                   >
-                    {compactGrid ? "Employee" : "Employee Name"}
+                    Employees <span className="ml-1.5 text-base-content/60">{activeEmployeeIds.length}</span>
                   </div>
 
                   {leftSpacerW > 0 && <div style={{ width: leftSpacerW }} className="shrink-0" />}
@@ -1369,36 +998,36 @@ export default function CrewScheduleClient({
                         return (
                           <div
                             key={day.date}
-                            style={{ width: DAY_COL_W }}
+                            style={{ width: dayWidth }}
                             className={`shrink-0 flex flex-col items-center justify-center border-r border-base-200/80 relative ${
                               day.isMonthStart ? "border-l-2 border-l-primary/40" : ""
                             } ${
                               isToday
-                                ? "bg-primary/12 text-primary"
+                                ? "bg-primary/15 text-base-content"
                                 : day.isSunday
                                   ? "bg-base-200/55 text-base-content/50"
                                   : "bg-base-100"
                             }`}
                           >
                             {isToday && (
-                              <span className="absolute top-1 w-1.5 h-1.5 rounded-full bg-primary" />
+                              <span className="absolute top-0 inset-x-0 h-0.5 bg-primary" />
                             )}
                             <span className="text-[10px] font-medium uppercase leading-none">
                               {day.weekdayShort}
                             </span>
                             <span
-                              className={`text-xs mt-1 leading-none ${
+                              className={`text-[11px] whitespace-nowrap mt-1 leading-none ${
                                 isToday ? "font-extrabold" : "font-semibold"
                               }`}
                             >
-                              {day.dayOfMonth}
+                              {(day.dayOfWeek === 1 || day.isMonthStart) && formatMonthLabel(day.monthKey, "short") + " "}{day.dayOfMonth}
                             </span>
                           </div>
                         );
                       })}
                       {/* Dedicated Weekly Total Header */}
                       <div
-                        style={{ width: WK_COL_W }}
+                        style={{ width: summaryWidth }}
                         title={`Worked days for week of ${week.weekKey}`}
                         className="shrink-0 flex flex-col items-center justify-center bg-base-200/90 border-r-2 border-base-300 text-base-content/75"
                       >
@@ -1646,7 +1275,7 @@ export default function CrewScheduleClient({
                         </div>
 
                         {!compactGrid && (
-                          <div className="relative z-10 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                          <div className="absolute right-1 z-10 flex items-center gap-0.5 bg-base-100 rounded-md opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1695,7 +1324,7 @@ export default function CrewScheduleClient({
                               return (
                                 <div
                                   key={day.date}
-                                  style={{ width: DAY_COL_W }}
+                                  style={{ width: dayWidth }}
                                   className={`shrink-0 p-[3px] flex items-center justify-center border-r border-base-200/70 ${
                                     day.isMonthStart ? "border-l-2 border-l-primary/35" : ""
                                   } ${
@@ -1760,7 +1389,7 @@ export default function CrewScheduleClient({
 
                             {/* Dedicated Weekly Worked Total Cell */}
                             <div
-                              style={{ width: WK_COL_W }}
+                              style={{ width: summaryWidth }}
                               className={`shrink-0 flex items-center justify-center border-r-2 border-base-300 text-xs font-bold tabular-nums ${
                                 wkWorked >= 6
                                   ? "bg-warning/18 text-warning-content"
@@ -1830,7 +1459,7 @@ export default function CrewScheduleClient({
                 >
                   <span>Daily Worked</span>
                   {!compactGrid && (
-                    <span className="text-[10px] font-normal text-base-content/55">Headcount</span>
+                    <span className="text-[10px] font-normal text-base-content/55">All crew</span>
                   )}
                 </div>
 
@@ -1847,7 +1476,7 @@ export default function CrewScheduleClient({
                         return (
                           <div
                             key={day.date}
-                            style={{ width: DAY_COL_W }}
+                            style={{ width: dayWidth }}
                             title={`${day.date}: ${formatBreakdownTitle(stats, codesByKey)}`}
                             className={`shrink-0 flex items-center justify-center border-r border-base-300/60 text-xs font-bold ${
                               day.isMonthStart ? "border-l-2 border-l-primary/35" : ""
@@ -1862,7 +1491,7 @@ export default function CrewScheduleClient({
                         );
                       })}
                       <div
-                        style={{ width: WK_COL_W }}
+                        style={{ width: summaryWidth }}
                         title={`Total crew worked days for week of ${week.weekKey}`}
                         className="shrink-0 flex items-center justify-center border-r-2 border-base-300 bg-base-300/50 text-xs font-extrabold text-base-content/85"
                       >
