@@ -78,3 +78,87 @@ test("WMS check-in parameters survive recording and storage without exposing the
     checkOut: "private", dispatchDate: "2026/12/26 private", session: "secret" });
   assert.doesNotMatch(JSON.stringify(invalid), /12345678|345|567|private|secret/);
 });
+
+test("return fields survive both passes only on WMS returns, without free text or customer identifiers", () => {
+  const event = { at: 1, ms: 25, source: "xhr", method: "POST", status: 200, issue: "", format: "json",
+    path: "/PODWeb/ConfirmStopOutcomes/AcceptOutcomes", query: { pocdl_Uid: "12345", isRouteReconcile: "true" },
+    request: { pocd_Uid: 123, refusedStopItems: [{ Qty: 2, Action: "Delivery", Outcome: "Refused", LPN: "private" }],
+      missedStopItems: [{ CarrierDispatchLegUid: 12345, Outcome: "Missed with attempt", Notes: "private" }] },
+    response: { Success: true, Data: { StopStatus: "Partial", DeliveryRefused: 1, PickUpCompleted: 0,
+      ServiceAdditional: 1, StopItemDetails: [{ Action: "Pick Up", Outcome: "Completed", QtyCount: "3",
+        OrderNumber: "private", SerialNumber: "private", Driver: "private", Description: "private" }] } } };
+  const clean = debugEvent(event, "wms");
+  assert.deepEqual(debugEvent(clean, "wms"), clean);
+  assert.equal(clean.query.pocdl_Uid, "12345");
+  assert.equal(clean.query.isRouteReconcile, "true");
+  assert.equal(clean.request.refusedStopItems[0].Qty, 2);
+  assert.equal(clean.request.refusedStopItems[0].Outcome, "Refused");
+  assert.equal(clean.request.missedStopItems[0].Outcome, "Missed with attempt");
+  assert.equal(clean.response.Data.StopStatus, "Partial");
+  assert.equal(clean.response.Data.DeliveryRefused, 1);
+  assert.equal(clean.response.Data.PickUpCompleted, 0);
+  assert.equal(clean.response.Data.StopItemDetails[0].Action, "Pick Up");
+  assert.equal(clean.response.Data.StopItemDetails[0].QtyCount, "3");
+  assert.doesNotMatch(JSON.stringify(clean), /private/);
+  for (const [relay, path] of [["wms", "/PODWeb/OrderInquiry/GetOrders"], ["dmp", "/api/dashboard/v1/driversDeliveries"]]) {
+    const other = debugEvent({ ...event, path }, relay);
+    assert.equal(other.request.refusedStopItems[0].Qty, "[number]");
+    assert.equal(other.request.refusedStopItems[0].Outcome, "[string]");
+  }
+  const unsafe = debugEvent({ ...event, response: { Qty: "123456789", Action: "Call private", Outcome: "Delivered private",
+    RouteStatus: "private", ClosedDateTimeStr: "12/26/2026 private", ReturnDate: "private", ReconcileStatus: "private" } }, "wms");
+  assert.doesNotMatch(JSON.stringify(unsafe), /private|123456789/);
+});
+
+test("WMS route sampling follows the selected dispatch even across overlapping XHR and fetch refreshes", async () => {
+  const code = ["debug-policy", "debug-recorder"].map(name =>
+    readFileSync(new URL("./" + name + ".mjs", import.meta.url), "utf8").replace(/^export /gm, "")).join("\n");
+  class XHR extends EventTarget {
+    open() {}
+    send() {}
+    getResponseHeader(key) { return key === "content-type" ? "application/json" : null; }
+    finish(data) {
+      this.status = 200;
+      this.responseText = JSON.stringify(data);
+      this.dispatchEvent(new Event("load"));
+    }
+  }
+  const route = { Pocd_Uid: 202, RouteNumber: "SH25", DriverName: "private", RouteStatus: "ML Departed",
+    ReconcileStatus: "In Progress", Stops: 10, Completed: 9, Missed: 1, Skipped: 0, Remaining: 0,
+    ToDeliverPieces: 15, DeliveredPieces: 14, ToPickUpPieces: 1, PickedUpPieces: 1,
+    ExpectedPiecesToReconcile: 2, ReconciledPieces: 1, BalanceToReconcile: 1,
+    ReturnDate: "2026-12-26T14:00:00", EndUnloadDate: null, ClosedDateTimeStr: "12/26/2026 2:10:00 PM" };
+  const board = { Success: true, Data: [{ Pocd_Uid: 101, RouteNumber: "SH02" }, route] };
+  const window = { XMLHttpRequest: XHR, fetch: () => Promise.resolve(Response.json(board)) };
+  const origin = "https://warehouse.invalid";
+  const context = vm.createContext({ window, location: { origin }, document: { baseURI: origin + "/" },
+    URL, URLSearchParams, FormData, TextDecoder, clearTimeout, setTimeout });
+  const begin = vm.runInContext(code + "\nbeginRelayRecording", context);
+  const stop = begin({ config: { relayId: "wms" }, identityPath: "/PODWeb/", actualPage() {} }, () => {}, () => {});
+  const xhr = (path, body) => {
+    const x = new XHR();
+    x.open(body ? "POST" : "GET", "/PODWeb/" + path);
+    x.send(body);
+    return x;
+  };
+  try {
+    xhr("CheckInOutDriver/GetCheckInOutDriver?pocd_Uid=202&isRouteReconcile=true").finish({ Success: true });
+    const path = "RouteReconcile/GetRoutes?open=true&includeRoutesExpectedAfterToday=false";
+    const slow = xhr(path);
+    xhr("ConfirmStopOutcomes/AcceptOutcomes", JSON.stringify({ pocd_Uid: 303,
+      missedStopItems: [{ Qty: 1, Outcome: "Missed", OrderNumber: "private" }] })).finish({ Success: true });
+    const res = await window.fetch("/PODWeb/" + path);
+    assert.deepEqual(await res.json(), board);
+    slow.finish(board);
+    await new Promise(resolve => setImmediate(resolve));
+    const saved = stop().map(e => debugEvent(e, "wms"));
+    assert.equal(saved[1].query.open, "true");
+    assert.equal(saved[1].query.includeRoutesExpectedAfterToday, "false");
+    assert.equal(saved[1].response.Data.length, 1);
+    assert.deepEqual({ ...saved[1].response.Data[0] }, { ...route, DriverName: "[masked]" });
+    assert.equal(saved[2].request.missedStopItems[0].Outcome, "Missed");
+    assert.equal(saved[3].response.Data.length, 0);
+    assert.deepEqual({ ...saved[3].response.debugRouteSample }, { Pocd_Uid: "303", found: false });
+    assert.doesNotMatch(JSON.stringify(saved), /private|SH02/);
+  } finally { stop(); }
+});

@@ -11,11 +11,24 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
   const until = Date.now() + 300000;
   let active = true, timer;
   const safe = fn => { try { return fn(); } catch { return undefined; } };
+  // Pin each board refresh to the dispatch in focus when that request began.
+  // Multiple refreshes may finish out of order as the operator changes routes.
+  const routeSamples = new WeakMap();
+  let dispatchId;
+  function sample(event, value) {
+    const id = routeSamples.get(event);
+    if (id && Array.isArray(value?.Data)) {
+      const row = value.Data.find(r => String(r?.Pocd_Uid) === id);
+      value = { ...value, Data: row ? [row] : [],
+        debugRouteSample: { Pocd_Uid: id, found: Boolean(row) } };
+    }
+    return debugFields(value, config.relayId, event.path);
+  }
   function payload(body) {
     if (body == null) return null;
     if (typeof body === "string") {
       if (body.length > cap) return "[limited]";
-      if (/^\s*[[{]/.test(body)) return safe(() => debugShape(JSON.parse(body))) ?? "[omitted]";
+      if (/^\s*[[{]/.test(body)) return safe(() => JSON.parse(body)) ?? "[omitted]";
       if (!/^[\w%.[\]-]+=/.test(body)) return "[omitted]";
       body = new URLSearchParams(body);
     }
@@ -25,7 +38,7 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
         fields[key] = typeof value === "string" ? value : "[binary]";
         if (Object.keys(fields).length >= 36) break;
       }
-      return debugShape(fields);
+      return fields;
     }
     return "[binary]";
   }
@@ -40,6 +53,11 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
       path: url.pathname, status: 0, issue: "pending", format: "empty",
       query: payload(url.searchParams), request: payload(body) }, config.relayId, config.debugPaths);
     if (!event) return;
+    if (isReturnDebugPath(config.relayId, event.path)) {
+      const id = event.query?.pocd_Uid ?? event.request?.pocd_Uid;
+      if (/^[1-9]\d{0,11}$/.test(String(id))) dispatchId = String(id);
+      if (dispatchId && /^\/PODWeb\/RouteReconcile\/GetRoutes$/i.test(event.path)) routeSamples.set(event, dispatchId);
+    }
     entries.push(event);
     safe(() => onChange(entries));
     return event;
@@ -78,7 +96,7 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
         }
         text += decoder.decode(part.value, { stream: true });
       }
-      if (active) e.response = debugShape(JSON.parse(text + decoder.decode()));
+      if (active) e.response = sample(e, JSON.parse(text + decoder.decode()));
     } finally { readers.delete(reader); }
   }
   function observedFetch(input, init) {
@@ -111,13 +129,13 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
         finish(event, this.status, this.getResponseHeader("content-type"), this.getResponseHeader("content-length"),
           type === "abort" ? "aborted" : type === "timeout" ? "timeout" : "");
         if (event.issue || event.format !== "json") return;
-        if (this.responseType === "json") event.response = debugShape(this.response);
+        if (this.responseType === "json") event.response = sample(event, this.response);
         else if (!this.responseType || this.responseType === "text") {
           if (this.responseText.length > cap) event.issue = "limited";
           else {
             const parsed = safe(() => JSON.parse(this.responseText));
             if (parsed === undefined) event.issue = "omitted";
-            else event.response = debugShape(parsed);
+            else event.response = sample(event, parsed);
           }
         }
       });
