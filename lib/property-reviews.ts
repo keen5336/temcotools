@@ -4,6 +4,7 @@ import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
 import { applianceFinding, type Finding } from "./property-investigation";
 import type { Delivery } from "./dmp-deliveries";
+import { sthTarget } from "./sth";
 import type { SthState } from "./sth-sync";
 import { daysSinceReceipt } from "./property-age";
 import { warehouseCalendarDay, matchManifestItemsToInventory } from "./pick-waves-manifest-core";
@@ -41,6 +42,7 @@ export type Issue = {
   evidence: string;
 };
 export type ResultRow = Receipt & {
+  manifestReference?: { sth: boolean; trackingNumber: string };
   identity: string;
   version: string;
   kind: string;
@@ -541,12 +543,29 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     row.category = "Unknown";
     issue("unknown", "Identify scan", "Warehouse");
   }
+  // Gaps lack inventory identifiers. Use the frozen manifest for navigation only.
+  const references = physical && unmatched?.length && sources.manifestId
+    ? await tx.routeManifestItem.findMany({
+        where: { snapshotId: sources.manifestId, customerOrderNumber: { in: [...new Set(unmatched.map(g => g.orderNumber))] }, isServiceOrAccessory: false },
+        select: { customerOrderNumber: true, routeCode: true, sku: true, dwoNumber: true, msnNumber: true },
+      })
+    : [];
   for (const [i, g] of (unmatched ?? []).entries()) {
     const { row, issue } = add(
       { ...blank, orderNumber: g.orderNumber, sku: g.sku },
       hash([id, "manifest", i]),
       "Manifest",
     );
+    const matches = references.filter(m => m.customerOrderNumber === g.orderNumber && m.sku === g.sku && m.routeCode === g.route);
+    if (matches.length) {
+      const work = matches.map(m => sthTarget(g.orderNumber, m.dwoNumber)?.work);
+      const sth = work.every(Boolean);
+      const codes = new Set(sth ? work : matches.map(m => m.msnNumber?.trim().toUpperCase()));
+      const [code] = codes;
+      // Never assign one of several shipments to a missing unit by position.
+      const unique = codes.size === 1 && code && (sth || /^[A-Z0-9]{10}$/.test(code));
+      row.manifestReference = { sth, trackingNumber: unique ? code : "" };
+    }
     row.route = g.route;
     row.detail = g.description;
     row.category = "Manifest";

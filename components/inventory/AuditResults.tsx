@@ -1,4 +1,5 @@
 "use client";
+import OrderReferences from "./OrderReferences";
 import Investigator from "@/components/ai/Investigator";
 import FollowUps from "./FollowUps";
 import { missingTopic, type FollowUp } from "@/lib/property-topics";
@@ -135,7 +136,7 @@ function ResolveDialog({ resolution, busy, error, cancel, save }: {
       }}>
         <h2 id="resolve-title" className="text-xl font-bold">Mark discrepancy resolved?</h2>
         <div className="rounded-lg bg-base-200 p-3 text-sm break-words">
-          <p className="font-semibold">{[row.orderNumber, row.sku].filter(Boolean).join(" · ") || row.kind}</p>
+          <div className="font-semibold">{row.orderNumber || row.trackingNumber || row.sku ? <OrderReferences row={row} /> : row.kind}</div>
           {row.lpn && <p className="font-mono">{row.lpn}</p>}
           <p className="mt-2">{issue.reason}</p>
         </div>
@@ -197,7 +198,8 @@ function Editor({
     <section className="grid md:grid-cols-2 gap-5 rounded-xl bg-base-200 p-4 text-sm whitespace-normal">
       <div className="space-y-2">
         <h3 className="font-bold">Unit history</h3>
-        <p className="break-all">{[r.lpn, r.trackingNumber, r.serialNumber].filter(Boolean).join(" · ")}</p>
+        {reconcile && <OrderReferences row={r} />}
+        <p className="break-all">{[r.lpn, !reconcile && r.trackingNumber, r.serialNumber].filter(Boolean).join(" · ")}</p>
         <p>
           Received {r.receivedDate || "unknown"} · Last seen before audit {time(r.previous)} CT
         </p>
@@ -661,9 +663,7 @@ export default function AuditResults({ initial, manager, aiRevision, reconcile =
             >
               <div className="min-w-0 break-words">
                 <b className="font-mono">{r.lpn || r.kind}</b>
-                <p>
-                  {r.orderNumber} {r.sku}
-                </p>
+                {reconcile ? <OrderReferences row={r} /> : <p>{r.orderNumber} {r.sku}</p>}
                 <p className="text-xs">{r.route}</p>
               </div>
               <div>
