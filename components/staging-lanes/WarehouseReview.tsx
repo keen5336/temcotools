@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from "react";
+import { useState, type CSSProperties, type DragEvent } from "react";
 import { routeGroup, type StagingAssignmentRow as Row, type StagingLaneRuleState } from "@/lib/staging-lanes-core";
 import { moveRoute } from "@/lib/staging-editor";
 import WarehouseFloor from "./WarehouseFloor";
@@ -9,8 +9,8 @@ function info(r: Row) {
     r.distanceKm == null ? null : r.distanceKm.toFixed(1) + " km", !r.wmsUid && "Local only"].filter(Boolean).join(" · ");
 }
 
-export default function WarehouseReview({ lanes, rows, busy, onMove }: {
-  lanes: StagingLaneRuleState[]; rows: Row[]; busy: boolean; onMove: (rows: Row[]) => void;
+export default function WarehouseReview({ lanes, rows, byLane, busy, onMove }: {
+  lanes: StagingLaneRuleState[]; rows: Row[]; byLane: Map<string, Row[]>; busy: boolean; onMove: (rows: Row[]) => void;
 }) {
   const [moving, setMoving] = useState("");
   const [hover, setHover] = useState("");
@@ -18,6 +18,8 @@ export default function WarehouseReview({ lanes, rows, busy, onMove }: {
   const selected = rows.find(r => r.routeCode === moving);
   const unassigned = rows.filter(r => !r.targetLane);
   const outside = rows.filter(r => r.targetLane && !lanes.some(l => l.lane === r.targetLane));
+  // Reserve the same space in every bay, even when several routes claim one slot.
+  const capacity = Math.max(2, ...lanes.map(l => byLane.get(l.lane)?.length ?? 0));
   function move(lane: string | null) {
     if (!selected || busy) return;
     try {
@@ -47,6 +49,7 @@ export default function WarehouseReview({ lanes, rows, busy, onMove }: {
     };
   }
   function route(r: Row) {
+    const conflict = !!r.targetLane && (byLane.get(r.targetLane)?.length ?? 0) > 1;
     const label = [r.routeCode, info(r), r.driverName, r.targetLane || "Unassigned"].filter(Boolean).join(" · ");
     return <button key={r.routeCode} type="button" className="sl-route" title={label} aria-label={label}
       disabled={busy} draggable={!busy} aria-pressed={moving === r.routeCode}
@@ -64,15 +67,15 @@ export default function WarehouseReview({ lanes, rows, busy, onMove }: {
         else { setMoving(r.routeCode); }
       }}>
       <strong>{r.routeCode}</strong>
-      <small>{info(r)}</small>
+      {conflict ? !r.wmsUid && <small>Local only</small> : <small>{info(r)}</small>}
       {outside.includes(r) && <small>{r.targetLane}</small>}
     </button>;
   }
-  return <div className="sl-editor" onKeyDown={e => { if (e.key === "Escape") { setMoving(""); setNotice(""); } }}>
+  return <div className="sl-editor" style={{"--sl-slot-height": (20 + capacity * 32) + "px"} as CSSProperties} onKeyDown={e => { if (e.key === "Escape") { setMoving(""); setNotice(""); } }}>
     <div className="tf-row sl-between">
       <strong>Unassigned ({unassigned.length})</strong>
       <span aria-live="polite" className="tf-muted">{notice || (selected
-        ? [moving, selected.driverName, "Select a destination or tap again to cancel"].filter(Boolean).join(" · ")
+        ? [moving, selected.targetLane, info(selected), selected.driverName, "Choose a slot or tap again to cancel"].filter(Boolean).join(" · ")
         : "Drag or tap a route, then choose a slot. Occupied slots swap.")}</span>
     </div>
     <div className="sl-tray" {...dropProps(null)}>
@@ -83,10 +86,16 @@ export default function WarehouseReview({ lanes, rows, busy, onMove }: {
     </div>
     {!!outside.length && <div className="tf-row"><strong>Other WMS locations</strong>{outside.map(route)}</div>}
     <WarehouseFloor lanes={lanes} renderLane={lane => {
-      const occupants = rows.filter(r => r.targetLane === lane.lane);
-      return <div className="sl-cell" key={lane.lane} {...dropProps(lane.lane)}>
+      const occupants = byLane.get(lane.lane) ?? [];
+      const conflict = occupants.length > 1;
+      const location = lane.lane.replace(/^STG-/, "");
+      const gridRow = /^[A-Z]$/.test(lane.letter) ? lane.letter.charCodeAt(0) - 65 + 2 : undefined;
+      return <div className="sl-cell" key={lane.lane} style={{gridRow}} {...dropProps(lane.lane)}
+        data-conflict={conflict} role="group" aria-label={lane.lane + (conflict ? " · Multiple routes" : "")}>
         <button className="sl-destination" type="button" aria-label={"Move to " + lane.lane}
-          disabled={busy || !selected} onClick={() => move(lane.lane)}>{lane.letter}</button>
+          disabled={busy || !selected || conflict} onClick={() => move(lane.lane)}>
+          {conflict && <span aria-hidden="true">⚠ </span>}{location}
+        </button>
         {occupants.map(route)}
       </div>;
     }}/>

@@ -164,7 +164,9 @@ test("pending trucks fill open zones in order, reserving locks and suppressing a
   ]));
   const initial = computeStagingPlan({ rules, config: shortDay, manifestRoutes: routes, wmsRoutes });
   assert.equal(initial.pending, 5);
-  assert.deepEqual(initial.links.map(l => l.lane), front.map(n => "STG-" + n + "-A"));
+  // SH31 still physically holds 12-A while publication is pending. The truck
+  // cannot share the slot just because a rule reserves 7-A for SH31.
+  assert.deepEqual(initial.links.map(l => l.lane), ["STG-13-A","STG-11-A","STG-10-A","STG-9-A","STG-13-B"]);
   assert.deepEqual(initial.wmsOperations, []);
   assert.deepEqual(initial.warnings, []);
   const revised = routes.map((r, i) => ({ ...r, routeCode: ["SH31","SH01","SH02","SH35","SH20"][i],
@@ -172,9 +174,9 @@ test("pending trucks fill open zones in order, reserving locks and suppressing a
   const later = computeStagingPlan({ rules, config: shortDay, manifestRoutes: revised, previous: initial.links });
   const mapped = Object.fromEntries(later.links.map(l => [l.routeCode, [l.truck, l.previousLane, l.lane]]));
   assert.deepEqual(mapped.SH31, ["TRUCK-03","STG-13-A","STG-7-A"]);
-  assert.deepEqual(mapped.SH01, ["TRUCK-19","STG-12-A","STG-12-A"]);
-  assert.deepEqual(mapped.SH35, ["TRUCK-02","STG-10-A","STG-10-A"]);
-  assert.deepEqual(mapped.SH20, ["TRUCK-04","STG-9-A","STG-13-A"]);
+  assert.deepEqual(mapped.SH01, ["TRUCK-19","STG-11-A","STG-11-A"]);
+  assert.deepEqual(mapped.SH35, ["TRUCK-02","STG-9-A","STG-9-A"]);
+  assert.deepEqual(mapped.SH20, ["TRUCK-04","STG-13-B","STG-13-B"]);
   assert.equal(new Set(later.links.map(l => l.lane)).size, 5);
 });
 

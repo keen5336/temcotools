@@ -72,3 +72,45 @@ test("unpublished trucks stay local and malformed, unknown and colliding moves f
   const collision = editorPlan(manual,[{routeCode:"SH01",lane:"STG-9-A"}]);
   assert.throws(() => requireReviewedPlan("id","id",collision,true),/warnings/);
 });
+
+test("an inactive SH35 lock reserves its slot without creating an assignment, even when general cleanup is off", () => {
+  const input = {
+    config: {...stagingConfig(), clearInactiveRoutes:false},
+    rules: rules.map(l => ({...l,lockedRoute:l.door===12 ? "SH35" : null})),
+    manifestRoutes:[{routeCode:"SH03",routeId:"3",driverName:null,totalDistance:"120"}],
+    wmsRoutes:parseWmsWarehouseRoutesPayload(JSON.stringify([
+      {UID:1,RouteNumber:"SH35",StagingLocation:"STG-12-A"},
+      {UID:2,RouteNumber:"SH03",StagingLocation:"STG-10-A"},
+      {UID:3,RouteNumber:"SH14",StagingLocation:"STG-9-A"},
+    ])),
+  };
+  assert.equal(editorPlan(input,[]).assignments.find(r=>r.routeCode==="SH35")?.targetLane,"STG-12-A");
+  const auto = editorPlan(input,[],true);
+  assert.deepEqual(layoutChanges(auto.assignments),[{routeCode:"SH35",lane:null}]);
+  assert.equal(auto.wmsOperations[0].phase,"clear_inactive");
+  assert.equal(auto.wmsOperations[0].stagingLocation,"");
+  assert.equal(auto.assignments.some(r=>r.targetLane==="STG-12-A"),false);
+  const cleared = input.wmsRoutes.map(w=>w.routeNumber==="SH35"?{...w,stagingLocation:""}:w);
+  assert.deepEqual(editorPlan({...input,wmsRoutes:cleared},[],true).wmsOperations,[]);
+  const active = editorPlan({...input,wmsRoutes:cleared,manifestRoutes:[...input.manifestRoutes,
+    {routeCode:"SH35",routeId:"35",driverName:null,totalDistance:"0"}]},[],true);
+  assert.deepEqual(layoutChanges(active.assignments),[{routeCode:"SH35",lane:"STG-12-A"}]);
+  const unknown = editorPlan({...input,partial:true,boardRoutes:[]},[],true);
+  assert.deepEqual(unknown.wmsOperations,[]);
+  assert.match(unknown.warnings.join(),/SH35 at STG-12-A/);
+  assert.deepEqual(editorPlan({...input,partial:true,boardRoutes:["SH35","SH03"]},[],true).wmsOperations,[]);
+  assert.deepEqual(editorPlan({...input,partial:true,boardRoutes:["SH03","SH15"]},[],true).wmsOperations,auto.wmsOperations);
+});
+
+test("no phantom locked driver in local plans, no assignment to a vacant reserved lane, manual exception remains possible",()=>{
+  const input = {...manual, manifestRoutes:[{routeCode:"SH02",routeId:"2",driverName:null,totalDistance:null}],
+    rules:rules.map(l=>({...l,lockedRoute:l.door===12?"SH35":null}))};
+  const local = dispatchLayout({...input,wmsRoutes:[]},false);
+  assert.deepEqual(local.assignments.map(r=>[r.routeCode,r.targetLane]),[["SH02","STG-9-A"]]);
+  assert.equal(local.summary.lockedCount,0);
+  const proposed=editorPlan(input,[],true);
+  assert.ok(proposed.assignments.every(r=>r.targetLane!=="STG-12-A"));
+  const override=moveRoute(proposed.assignments,"SH02","STG-12-A");
+  assert.equal(editorPlan(input,layoutChanges(override)).assignments.find(r=>r.routeCode==="SH02")?.targetLane,"STG-12-A");
+  assert.equal(input.rules[3].lockedRoute,"SH35");
+});

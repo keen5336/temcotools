@@ -306,7 +306,7 @@ export default function StagingLanesClient({ initialWorkspace }: { initialWorksp
             return free.length > 0 && <button className="sl-door-button" aria-label={label + " unlocked lanes at door " + door}
               onClick={() => toggleDoorBlocked(door, block)}>{label}</button>;
           }}/>
-          <p className="tf-muted">Select a lane to lock or block it. A is closest to the door. The longest route gets #1 in its zone. Shared lanes fill last for assigned routes. Trucks awaiting SH use any remaining lane.</p>
+          <p className="tf-muted">A lock reserves a lane for one route. Auto-arrange leaves it empty when that route is absent. A is closest to the door. The longest route gets #1 in its zone. Shared lanes fill last for assigned routes. Trucks awaiting SH use any remaining lane.</p>
           {selected && <div className="tf-row tf-divider">
             <strong>{selected.lane}</strong>
             <input aria-label="Route to lock" maxLength={32} placeholder="SH25" value={routeDraft}

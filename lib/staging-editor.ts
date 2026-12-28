@@ -53,6 +53,11 @@ export function editorPlan(inputs: Inputs, changes: LaneMove[], arrange = false)
     if (!roster.size) throw new StagingLaneValidationError("Load today's manifest for this dispatch date to auto-arrange.");
     const proposal = computeStagingPlan({...inputs, previous: []});
     warnings.push(...proposal.warnings);
+    const kept = wmsRoutes.filter(w => w.stagingLocation && !roster.has(w.routeNumber) &&
+      rules.some(r => r.lockedRoute && (r.lockedRoute === w.routeNumber || r.lane === w.stagingLocation)) &&
+      !proposal.assignments.some(r => r.routeCode === w.routeNumber && r.status === "clear"));
+    if (kept.length) warnings.push("Check publication before clearing these WMS assignments. The manifest and board do not confirm they are inactive. " +
+      kept.map(w => w.routeNumber + " at " + w.stagingLocation).join(", "));
     for (const row of proposal.assignments) {
       if (row.deferred || row.status === "overflow") {
         if (row.deferred) warnings.push(row.routeCode + " stayed in place. " + row.deferred + ".");

@@ -352,7 +352,7 @@ export async function buildLiveStagingPlan(options: {
     resolved.some(r => board.lanes[r.routeCode] === undefined || !wmsRoutes.some(w => w.routeNumber === r.routeCode));
   const inputs = {
     previous: manifest ? saved.assignments : [], rules: state.lanes, config: state.config,
-    manifestRoutes: resolved, wmsRoutes, partial,
+    manifestRoutes: resolved, wmsRoutes, partial, boardRoutes: Object.keys(board.lanes),
   };
   const plan = editor ? editorPlan(inputs, options.layout!, options.arrange) :
     computeStagingPlan({...inputs, edits: options.edits});

@@ -291,8 +291,9 @@ export function computeStagingPlan(options: {
   previous?: readonly DispatchLane[];
   edits?: readonly StagingEdit[];
   wmsRoutes?: readonly WmsWarehouseRoute[];
-  // Only touch positively identified routes while the roster is incomplete.
+  // A partial manifest alone cannot establish whether a WMS route is inactive.
   partial?: boolean;
+  boardRoutes?: readonly string[];
 }): StagingPlanResult {
   const { rules, config, manifestRoutes, previous = [] } = options;
   const pending = manifestRoutes.filter(m => pendingTruck(m.routeCode)).length;
@@ -327,12 +328,25 @@ export function computeStagingPlan(options: {
     });
   }
 
-  const displaced = new Set<string>();
-  const lockedLaneByRoute = new Map<string, string>();
-  for (const r of rules) {
-    if (r.lockedRoute) {
-      lockedLaneByRoute.set(r.lockedRoute.trim().toUpperCase(), r.lane);
-    }
+  // A reservation always removes the lane from the free pool. It only creates
+  // an assignment when the driver actually has a route for this dispatch.
+  const reservations = new Map<string, string>();
+  for (const rule of rules) {
+    const code = normalizeRouteCode(rule.lockedRoute);
+    if (code) reservations.set(code, rule.lane);
+  }
+  const lockedLaneByRoute = new Map([...reservations].filter(([code]) => manifestByRoute.has(code)));
+  const reservedLanes = new Set(reservations.values());
+  const board = new Set(options.boardRoutes);
+  const boardCoversRoutes = manifestByRoute.size > pending && board.size >= manifestByRoute.size &&
+    [...manifestByRoute.keys()].every(code => pendingTruck(code) || board.has(code));
+  function clearInactive(wms: WmsWarehouseRoute) {
+    const code = wms.routeNumber;
+    if (!wms.stagingLocation || !manifestByRoute.size || manifestByRoute.has(code) || board.has(code)) return false;
+    // A stale reservation must also be vacated when general cleanup is off.
+    // For a partial roster require corroboration from this dispatch's board.
+    if (reservations.has(code) || reservedLanes.has(wms.stagingLocation)) return !partial || boardCoversRoutes;
+    return !partial && config.clearInactiveRoutes;
   }
 
   const openLanes = sortOpenLanes(rules, config);
@@ -407,7 +421,13 @@ export function computeStagingPlan(options: {
       break;
     }
   }
-  // Unassigned trucks use any remaining unlocked lane in normal fill order.
+  // A local truck has no WMS edit to trigger collision protection. Keep it
+  // away from occupied lanes that are not being vacated by this plan.
+  if (trucks.length) {
+    for (const wms of wmsRoutes) {
+      if (!clearInactive(wms)) free.delete(wms.stagingLocation);
+    }
+  }
   for (const [code] of trucks) keep(code);
   const remaining = [...free.keys()];
   for (const [code] of trucks) {
@@ -427,18 +447,13 @@ export function computeStagingPlan(options: {
     if (lockedLaneByRoute.has(routeCode)) lockedLaneByRoute.set(routeCode, lane);
     else fixed.set(routeCode, lane);
   }
-  const destinations = [...fixed.values(), ...[...lockedLaneByRoute].filter(([code]) => manifestByRoute.has(code)).map(([,lane]) => lane)];
+  const destinations = [...fixed.values(), ...lockedLaneByRoute.values()];
   if (new Set(destinations).size !== destinations.length)
     throw new StagingLaneValidationError("Two routes would share a lane. Review both sides of the swap.");
-  // Render rule defaults after applying this dispatch’s exceptions.
+  // Render only locks with an active route, including any one-day overrides.
   for (const [routeCode, lane] of [...lockedLaneByRoute.entries()].sort((a, b) =>
     a[0].localeCompare(b[0], undefined, { numeric: true }),
   )) {
-    if (!manifestByRoute.has(routeCode) && (partial || [...fixed.values()].includes(lane) || [...lockedLaneByRoute].some(([c,l]) => c !== routeCode && l === lane && manifestByRoute.has(c)))) {
-      if (!partial) displaced.add(routeCode);
-      lockedLaneByRoute.delete(routeCode);
-      continue;
-    }
     targetLaneByRoute.set(routeCode, lane);
     const m = manifestByRoute.get(routeCode);
     const wms = pendingTruck(routeCode) ? undefined : wmsByRoute.get(routeCode);
@@ -521,14 +536,10 @@ export function computeStagingPlan(options: {
     });
   }
 
-  // 3. Inactive unlocked WMS routes currently holding a staging lane -> clear to ""
+  // 3. Release stale reservations and any other inactive assignments selected for cleanup.
   let clearedCount = 0;
-  if (!partial && (config.clearInactiveRoutes || displaced.size) && hasWmsContext) {
-    const inactiveWithLane = wmsRoutes
-      .filter((r) => {
-        const code = r.routeNumber.toUpperCase();
-        return (config.clearInactiveRoutes || displaced.has(code)) && !lockedLaneByRoute.has(code) && !manifestByRoute.has(code) && Boolean(r.stagingLocation);
-      })
+  if (hasWmsContext) {
+    const inactiveWithLane = wmsRoutes.filter(clearInactive)
       .sort((a, b) => a.routeNumber.localeCompare(b.routeNumber, undefined, { numeric: true }));
 
     for (const wms of inactiveWithLane) {
@@ -552,7 +563,7 @@ export function computeStagingPlan(options: {
     // Keep occupied lanes visible even when inactive routes are left alone.
     const targets = new Set(targetLaneByRoute.values());
     for (const r of wmsRoutes) {
-      if (displaced.has(r.routeNumber) || !r.stagingLocation || manifestByRoute.has(r.routeNumber) || lockedLaneByRoute.has(r.routeNumber)) continue;
+      if (clearInactive(r) || !r.stagingLocation || manifestByRoute.has(r.routeNumber)) continue;
       if (targets.has(r.stagingLocation)) warnings.push(`${r.routeNumber} still holds ${r.stagingLocation}. Move it or enable inactive route clearing.`);
       assignments.push({
         routeCode: r.routeNumber, driverName: r.driverName || null, distanceKm: null, onManifest: false,
@@ -648,7 +659,7 @@ export function stagingOperations(wmsRoutes: readonly WmsWarehouseRoute[], assig
       do {
         changed = false;
         for (const move of [...changingAssigns]) {
-          const holder = wmsRoutes.find(r => r.stagingLocation === move.target &&
+          const holder = wmsRoutes.find(r => r.stagingLocation === move.target && !clearedSet.has(r.routeNumber) &&
             !changingAssigns.some(other => other.wms.uid === r.uid));
           if (!holder) continue;
           const row = assignments.find(r => r.wmsUid === move.wms.uid)!;

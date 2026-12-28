@@ -53,19 +53,31 @@
 .temco-flow .sl-tray {display:flex;flex-wrap:wrap;gap:5px;max-height:154px;overflow:auto;border:1px dashed var(--control);border-radius:8px;background:var(--paper);padding:7px}
 .temco-flow .sl-editor .sl-park {font-size:12px;max-width:105px;padding:4px 8px;line-height:1.25;white-space:normal;border-style:dashed;color:var(--sub)}
 .temco-flow .sl-editor .sl-park:disabled {opacity:1;cursor:default;background:transparent}
-.temco-flow .sl-editor .sl-cell {min-height:72px;display:flex;flex-direction:column;border-radius:5px;border:1px solid var(--line);background:var(--surface)}
+.temco-flow .sl-editor .sl-cell {height:var(--sl-slot-height);min-width:0;display:flex;flex-direction:column;border-radius:5px;border:1px solid var(--line);background:var(--surface)}
 .temco-flow .sl-editor .sl-cell:has(.sl-route) {background:var(--edge)}
-.temco-flow .sl-editor .sl-destination {flex:1;min-height:0;padding:0 2px;line-height:16px;font-size:11px;color:var(--sub);background:transparent;border:0;opacity:1}
-.temco-flow .sl-editor .sl-cell:has(.sl-route) .sl-destination {flex:0}
+.temco-flow .sl-editor .sl-destination {flex:1;min-height:0;padding:0 2px;line-height:18px;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--sub);background:transparent;border:0;opacity:1}
+.temco-flow .sl-editor .sl-cell:has(.sl-route) .sl-destination {flex:0 0 18px;color:var(--ink)}
 .temco-flow .sl-editor .sl-destination:disabled {cursor:default}
+.temco-flow .sl-editor .sl-cell[data-conflict=true] {border-color:var(--danger);box-shadow:0 0 0 1px var(--danger);background:color-mix(in oklab,var(--danger) 22%,var(--surface))}
+.temco-flow .sl-editor .sl-cell[data-conflict=true] .sl-route {padding-block:0;gap:0;font-size:13px;line-height:1.1}
+.temco-flow .sl-conflicts span {white-space:nowrap}
+.temco-flow .sl-conflicts b {border:1px solid;border-radius:4px;padding:1px 5px}
 .temco-flow .sl-editor .sl-route {display:grid;align-content:center;flex:1;gap:2px;line-height:1.15;padding:3px 1px;font-size:14px;border-radius:4px;cursor:grab;user-select:none;white-space:normal;overflow-wrap:anywhere}
 .temco-flow .sl-editor .sl-route small {font-size:10px;font-weight:600}
 .temco-flow .sl-editor .sl-tray .sl-route,.temco-flow .sl-editor > .tf-row .sl-route {flex:0 0 auto;min-width:68px;min-height:42px;padding:5px 8px}
 .temco-flow .sl-route[data-manifest=true] {background:var(--tint);border-color:var(--brand);color:var(--accent-ink)}
 .temco-flow .sl-route[data-changed=true] {box-shadow:inset 0 -3px var(--caution)}
 .temco-flow .sl-editor [data-drop=true],.temco-flow .sl-editor .sl-route[aria-pressed=true] {outline:3px solid var(--brand);outline-offset:1px}
-.temco-flow .sl-editor .sl-floor {min-width:960px}
-.temco-flow .sl-editor .sl-bay {min-width:0}
+.temco-flow .sl-editor .sl-floor {min-width:1160px;grid-template-columns:.7fr .7fr repeat(6,1fr) .65fr repeat(5,1fr) repeat(3,.45fr)}
+.temco-flow .sl-editor .sl-cell .sl-route {min-height:0;min-width:0}
+.temco-flow .sl-editor .sl-cell .sl-route strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.temco-flow .sl-editor .sl-cell .sl-route small {line-height:12px}
+.temco-flow .sl-editor .sl-cell .sl-route:disabled {cursor:default;opacity:1}
+.temco-flow .sl-editor .sl-bay {display:grid;grid-template-rows:30px;grid-auto-rows:var(--sl-slot-height);align-content:start;grid-template-columns:minmax(0,1fr);min-width:0}
 .temco-flow .sl-board {gap:12px;padding:16px}
 .temco-flow .sl-toolbar {position:sticky;top:0;z-index:2;background:var(--surface);padding:5px 0}
 .temco-flow .sl-board summary {cursor:pointer;font-weight:650}
+@media (max-width:1520px) {
+  .temco-flow .sl-editor .sl-floor {min-width:1080px;grid-template-columns:48px 48px repeat(6,1fr) 36px repeat(5,1fr) repeat(3,32px)}
+  .temco-flow .sl-editor .sl-cell .sl-route strong {font-size:12px;letter-spacing:-.03em}
+}

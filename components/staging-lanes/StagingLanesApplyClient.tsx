@@ -94,7 +94,11 @@ export default function StagingLanesApplyClient({
   const local = changed.length - edits.length;
   const localOnly = rows.filter(r => r.onManifest && !r.wmsUid && r.targetLane);
   const missing = rows.filter(r => r.onManifest && !r.targetLane);
-  const collisions = rows.filter((r,i) => r.targetLane && rows.slice(0,i).some(o => o.targetLane === r.targetLane));
+  const byLane = new Map<string, StagingAssignmentRow[]>();
+  for (const row of rows) {
+    if (row.targetLane) byLane.set(row.targetLane, [...(byLane.get(row.targetLane) ?? []), row]);
+  }
+  const collisions = [...byLane].filter(([, occupants]) => occupants.length > 1);
   const dirty = !!changed.length && !receipt;
   const canClose = () => !dirty || window.confirm("Discard unsaved lane changes?");
   const issues = receipt?.issues ?? plan?.issues ?? [];
@@ -230,15 +234,20 @@ export default function StagingLanesApplyClient({
           {receipt && <p className={"tf-notice" + (receipt.verified ? " tf-good" : "")} role="status">
             {receipt.verified ? "Verified in Warehouse Routes and on the Dispatch Board." : "Dispatch Board verification is incomplete. Check the details below, then refresh WMS."}
           </p>}
-          {!receipt && !!collisions.length && <p role="alert" className="tf-notice tf-error">Move overlapping routes before saving · {collisions.map(r => r.targetLane).join(", ")}</p>}
+          {!receipt && !!collisions.length && <div role="alert" className="tf-notice tf-error tf-row sl-conflicts">
+            <strong>Move extra routes to an empty lane or Unassigned before saving.</strong>
+            {collisions.map(([lane, occupants]) => <span key={lane}>
+              <b>{lane.replace(/^STG-/, "")}</b> {occupants.map(r => r.routeCode).join(" + ")}
+            </span>)}
+          </div>}
           {!receipt && !!missing.length && <p className="tf-notice">{missing.length} manifest routes still need a lane. Unassigned routes will still need lanes before the audit or Finals.</p>}
           {!receipt && !!localOnly.length && <p className="tf-notice">No WMS route match for {localOnly.map(r => r.routeCode).join(", ")}. These lanes stay in TemcoTools. Refresh after publication.</p>}
-          {dirty && <details><summary>View {changed.length} changes before saving</summary>
+          {dirty && <details><summary>View {changed.length} {changed.length === 1 ? "change" : "changes"} before saving</summary>
             {changed.map(r => <p key={r.routeCode}>{r.routeCode} · {r.currentLane || "Unassigned"} → {r.targetLane || "Unassigned"}{!r.wmsUid && " · Local only"}</p>)}
             <p>Check freight and labels at the old lanes. WMS temporarily clears occupied lanes during swaps.</p>
           </details>}
           {!receipt && !!warnings.length && !collisions.length && <div className="tf-notice">{warnings.map(w => <p key={w}>{w}</p>)}</div>}
-          <WarehouseReview key={plan.reviewId + "-" + !!receipt} lanes={plan.lanes} rows={rows} busy={!!busy || !!receipt}
+          <WarehouseReview key={plan.reviewId + "-" + !!receipt} lanes={plan.lanes} rows={rows} byLane={byLane} busy={!!busy || !!receipt}
             onMove={next => { setHistory(h => [...h, {rows: next, warnings: []}]); setError(""); }}/>
           {!!issues.length && <details open={!!receipt}>
             <summary>Dispatch Board · {issues.length} checks outstanding{dirty && " before changes"}</summary>
