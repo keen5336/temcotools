@@ -18,6 +18,9 @@ function pause(ms, signal) {
   });
 }
 const wmsJsonReads = new Set([
+  "GET /PODWeb/RouteReconcile/GetRoutes",
+  "GET /PODWeb/RouteReconcile/HasRouteExceptions",
+  "GET /PODWeb/CheckInOutDriver/CanPerformUnloadCheckInOut",
   "GET /PODWeb/Receiving/GetReceivingTotals",
   "GET /PODWeb/Receiving/GetReceivingDetails",
   "GET /PODWeb/OrderInquiry/GetOrders",

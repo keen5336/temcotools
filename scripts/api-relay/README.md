@@ -222,3 +222,23 @@ are owner-scoped, expire after 30 days and are purged on listing. Open Relay
 Debugger from the account menu to filter or delete them. MCP actions are
 relays.debug.list, relays.debug.get and relays.debug.delete (params.id for
 detail and delete). MCP cannot start a recording.
+
+## Close Route Recon
+
+Open Connect Temco on the signed-in WMS tab. Choose **Actions → Close Route
+Recon**, select the original dispatch date and scan open routes. Dev Copy
+shows a read-only Shakopee preview. In production, select only drivers who
+have returned and choose **Close selected routes**. The workflow acts on the
+current WMS session locally. It adds no broker write operations.
+
+A shared board read tracks dispatch IDs and checks the selected date, driver
+and route. Ordinary open stops use the WMS confirmation form. Handle any
+missed, skipped or exceptional outcomes flagged for review in WMS, then
+scan again. Only **Not Checked-In** enables unload check-in. A nonzero
+balance is visible and permits reconciliation. Exceptions or failed eligibility
+checks hold the affected driver. Closure requires checkout evidence.
+
+Stop lets in-flight requests finish. A pending request marker in tab session
+storage prevents automatic replay after a lost reply. If WMS has not advanced
+after three minutes, verify the route directly in WMS and scan again from
+the same tab. Keep the tab open through final verification.

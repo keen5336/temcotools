@@ -119,3 +119,8 @@ dialog.temco-flow::backdrop { background: #09182fc2; }
 .temco-flow .tf-day input[type=radio] {margin:0;padding:0;width:17px;height:17px;accent-color:var(--brand)}
 .temco-flow .tf-day label:has(input[type=radio]) {padding:12px;border-radius:9px;border:1px solid var(--line)}
 .temco-flow .tf-day label:has(input:checked) {background:var(--tint);border-color:var(--brand)}
+.temco-flow .tf-recon-row > span {text-align:right;font-weight:650;max-width:48%}
+.temco-flow .tf-recon-row[data-result=working] > span {color:var(--accent-ink)}
+.temco-flow .tf-recon-row[data-result=closed] > span {color:var(--ok-ink)}
+.temco-flow .tf-recon-row[data-result=review] > span {color:var(--warn-ink);background:var(--warn-bg);border-radius:6px;padding:4px 8px}
+.temco-flow .tf-recon-row[hidden] {display:none}

@@ -41,8 +41,10 @@ export async function GET(request: NextRequest) {
       ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
         "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
       : "";
-    const checkIn = definition.id === "wms" && !stagingPreview && workflow
-      ? readFileSync(join(process.cwd(), "scripts/api-relay/wms-checkin.mjs"), "utf8").replace(/^export /gm, "")
+    const boardActions = definition.id === "wms"
+      ? (stagingPreview ? ["wms-recon"] : ["wms-checkin", "wms-recon", "wms-recon-run"])
+        .map(name => readFileSync(join(process.cwd(), "scripts/api-relay", name + ".mjs"), "utf8")
+          .replace(/^export /gm, "")).join("\n")
       : "";
     // Older WMS definitions capture native fetch for their standalone board
     // actions. Adapt only that binding, leaving the host page untouched.
@@ -52,7 +54,7 @@ export async function GET(request: NextRequest) {
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;
-    return new Response(`(()=>{${protocol}\n${guard}\nconfig.debugPaths=${JSON.stringify(debugPaths)};\n${debug}\n${executor}\n${checkIn}\n${workflow}\n${program}\nstartTemcoSiteRelay(config);})();`, { headers });
+    return new Response(`(()=>{${protocol}\n${guard}\nconfig.debugPaths=${JSON.stringify(debugPaths)};\n${debug}\n${executor}\n${boardActions}\n${workflow}\n${program}\nstartTemcoSiteRelay(config);})();`, { headers });
   } catch {
     // A classic script must explain a refused selection to its invoking tab.
     // No fallback payload or connection is created for an unsupported site.

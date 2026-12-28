@@ -47,6 +47,7 @@ function returnDebugValue(value, field) {
   if (/^(RouteStatus|ReconcileStatus|StopStatus|Action|Outcome|Status)$/i.test(field) && text.length <= 48) {
     if (/^\d{1,3}$/.test(text)) return value;
     const state = text.trim().replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[ _-]+/g, " ").toLowerCase();
+    if (/^\d{1,4} open stops?$/.test(state)) return text.trim();
     if (returnDebugStates.has(state)) return text.trim();
   }
 }

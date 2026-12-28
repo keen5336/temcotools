@@ -125,11 +125,30 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
         update();
       },
     }) : null;
+  const reconRoutes = config.relayId === "wms" && typeof nativeFetch === "function" && typeof createReconBoard === "function"
+    ? createReconBoard(nativeFetch, location.origin) : null;
+  const scanRecon = reconRoutes && routeReconPanel({
+    routes: reconRoutes, date, output, make, button,
+    run: preview ? null : async (...args) => {
+      boardPending++;
+      try {
+        await createReconRun(nativeFetch, location.origin, reconRoutes, window.sessionStorage,
+          ms => pause(ms, boardLifetime.signal))(...args);
+      } finally { boardPending--; }
+    },
+    state(busy, stage) {
+      checkInBusy = busy;
+      checkInStage = stage;
+      close.hidden = busy && stage === 3;
+      update();
+    },
+  });
+  const reconEntry = scanRecon ? { recon: "Close Route Recon" } : {};
   dialog.oncancel = event => { if (close.hidden) event.preventDefault(); };
-  const entries = preview ? { staging: "Set Staging Lanes" } : dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : {
+  const entries = preview ? { staging: "Set Staging Lanes", ...reconEntry } : dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     ...(scanDrivers ? { checkin: "Check In Drivers" } : {}),
-    blockers: "Scan Blockers", checkout: "Check Out Ready Drivers",
+    blockers: "Scan Blockers", checkout: "Check Out Ready Drivers", ...reconEntry,
   };
   const menu = Object.entries(entries).map(([id, label]) => {
     const item = button(label, () => select(id));
@@ -144,6 +163,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     staging: preview ? ["Dispatch date", "Preview lanes"] : ["Dispatch date", "Arrange lanes", "Save to WMS"],
     inventory: ["WMS connection", "Update inventory", "Result"],
     wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
+    recon: preview ? ["Dispatch date", "Scan open routes", "Preview"] :
+      ["Dispatch date", "Scan open routes", "Select returns", "Close routes", "Results"],
     checkin: ["Dispatch date", "Check eligibility", "Confirm drivers", "Result"],
     checkout: ["Dispatch date", "Scan board", "Confirm drivers", "Result"],
     blockers: ["Dispatch date", "Scan board", "Inspect blockers", "Recheck"],
@@ -160,7 +181,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const usesTemco = id => dmp || ["staging", "inventory", "wave"].includes(id);
   function select(id) {
     if (active === id || checkInBusy) return;
-    const keepBoardDate = active && !usesTemco(active) && !usesTemco(id);
+    const keepBoardDate = active !== "recon" && active && !usesTemco(active) && !usesTemco(id);
     checkInStage = 0;
     syncStage = 1;
     active = id;
@@ -172,6 +193,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     const staging = id === "staging";
     dates.hidden = id === "inventory" || id === "order" || id === "mars";
     question.textContent = id === "mars" ? "Refresh all Shakopee returns" : id === "order" ? "Find a Shakopee order across dates" : dmp ? (id === "morning" ? "Which dispatch date are you preparing for?" : "Which delivery date should we check?") :
+      id === "recon" ? "Which dispatch date are you closing?" :
       staging ? "What date are you setting lanes for?" :
       id === "wave" ? "What date is this pick wave for?" :
       id === "inventory" ? "Refresh the Shakopee LPN report" : "Which dispatch board should we scan?";
@@ -183,16 +205,19 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       staging: preview ? "Preview WMS lanes in Dev Copy. Saving is disabled." : "Open the current WMS lanes. Drag routes by hand or use Auto-arrange with a fresh manifest, then select Save to WMS.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
       wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
+      recon: preview ? "Dev Copy · Read-only preview of the Shakopee return board." :
+        "Select only drivers who have returned. Closing accepts outstanding outcomes, waits for Not Checked-In, then checks in, reconciles and checks out. Balance is informational.",
       checkin: "Check in drivers who have arrived, then scan for blockers. Clearing blockers and checking out are separate actions.",
       checkout: "Scan for drivers who are loading and have no blockers. Review the ready routes before confirming check-out.",
       blockers: "Scan the board, choose a blocked route and review its items. Confirm each removal or unschedule separately, then scan again.",
     }[id];
     note.textContent = "";
-    todayButton.hidden = tomorrowButton.hidden = !usesTemco(id);
-    boardButton.hidden = usesTemco(id);
+    todayButton.hidden = id !== "recon" && !usesTemco(id);
+    tomorrowButton.hidden = !usesTemco(id);
+    boardButton.hidden = usesTemco(id) || id === "recon";
     output.replaceChildren();
     if (staging || id === "morning") date.value = tomorrow;
-    else if (usesTemco(id)) date.value = today;
+    else if (usesTemco(id) || id === "recon") date.value = today;
     else if (!keepBoardDate) board();
     update();
     body.scrollTop = 0;
@@ -229,6 +254,10 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       confirm.disabled = pairing;
       const done = /^(Verified |Inventory updated|Pick wave created)/.test(text);
       progress(done ? titles[active].length : inventory && connected ? 1 : 0);
+    } else if (active === "recon") {
+      todayButton.disabled = busy;
+      confirm.textContent = busy ? "Working…" : text ? "Scan again" : "Scan open routes";
+      progress(checkInStage);
     } else if (active === "checkin") {
       confirm.textContent = busy ? "Working…" : text ? "Scan again" : "Scan for drivers";
       progress(checkInStage);
@@ -246,6 +275,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   function run(spreadsheet = false) {
     if (dmp && popup && !popup.closed) return popup.focus();
     if (!spreadsheet && active !== "inventory" && !date.reportValidity()) return;
+    if (active === "recon") return scanRecon();
     if (active === "checkin") return scanDrivers();
     if (!usesTemco(active)) {
       boardDate.value = date.value;
