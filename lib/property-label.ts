@@ -14,6 +14,7 @@ export type LabelData = {
 };
 export type LabelPreview = {
   data: LabelData;
+  activeAuditId?: string;
   suggested: LabelKind | null;
   reason: string;
   history: string;

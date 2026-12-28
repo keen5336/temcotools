@@ -58,6 +58,7 @@ export function sthAuditPlan(
   if (statuses.size > 1) return hold("Review conflicting STH statuses");
   if (status === "CANCELLED" || status === "CANCELED")
     return hold("STH canceled · set aside for office review");
+  if (pick) return { ...base, delivery };
   if (status === "COMP_W_EXP") return hold("STH completed with exception · verify return");
   if (status === "MSD_W_ATT") return hold("STH missed attempt · check for reschedule");
   if ([row.deliveryStartDateTime, detail.deliveryStartDateTime].some((t) => t && t.slice(0, 10) !== day))
@@ -77,14 +78,12 @@ export function sthAuditPlan(
   }
   if (status && status !== "SCHEDULED") return hold("Review STH status · " + status);
   if (day < today) return hold("STH date has passed · check for reschedule");
-  if (pick && day !== pick.dispatch) return hold("STH and manifest dates differ");
-  if (pick) return { ...base, delivery };
-  const changed = previous && previous !== day;
+  const changed = previous !== day;
   return {
     ...base,
     delivery,
     labelDate: day,
     labelKind: changed ? "standard" : "",
-    labelReason: changed ? "STH delivery changed from " + previous + " to " + day : "",
+    labelReason: changed ? previous ? "STH delivery changed from " + previous + " to " + day : "STH delivery date found · " + day : "",
   };
 }

@@ -131,14 +131,20 @@ export default function LabelRelayProvider({ userId, children }: { userId: strin
         inFlight.current = true;
         setStatus(`Sending to ${message.printer.name}…`);
         let ok = false;
-        let result = "Sent to printer";
+        let result = "Submitted to printer";
+        const started = Date.now();
+        const receipt = (messageText: string, success: boolean) => {
+          if (!stopped) setReceipts(items => [{ id: message.jobId, printer: message.printer.name,
+            message: messageText, ok: success, time: new Date().toLocaleTimeString() },
+            ...items.filter(item => item.id !== message.jobId)].slice(0, 20));
+        };
         try {
-          await sendLabelDirect(message.printer, message.zpl);
+          await sendLabelDirect(message.printer, message.zpl, receipt, () => !stopped && current.readyState === WebSocket.OPEN);
           ok = true;
         } catch (error) { result = error instanceof Error ? error.message : "Printer delivery could not be confirmed."; }
         finally { inFlight.current = false; }
         reply({ type: "result", jobId: message.jobId, ok, error: ok ? undefined : result });
-        if (!stopped) setReceipts((items) => [{ id: message.jobId, printer: message.printer.name, message: result, ok, time: new Date().toLocaleTimeString() }, ...items].slice(0, 20));
+        receipt(result + " · " + (Date.now() - started) + " ms", ok);
         if (!stopped && current.readyState === WebSocket.OPEN) setStatus(ok ? "Ready — waiting for labels" : result);
       };
       current.onclose = (event) => {

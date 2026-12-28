@@ -523,6 +523,7 @@ function Results({
                   )}
                   {issues.map((s, i) => (
                     <p key={i}>
+                      {s.lpn && `${s.lpn} · ${s.sku} · ${s.serial || "No serial"} · `}
                       {s.msn && `MSN ${s.msn} · `}
                       {s.id && `Delivery ${s.id} · `}
                       {s.dmpDays
@@ -588,9 +589,21 @@ function Results({
               {d.lines.map((l, i) => (
                 <p key={i}>
                   {l.quantity} × {l.model} · SKU {l.sku || "—"} · MSN {l.msn || "—"} · Serial{" "}
-                  {l.serial || "—"}
+                  {l.serial || "—"}{l.status && " · " + l.status}
+                  {l.cancelled && <strong className="text-error"> · Cancelled line</strong>}
+                  {l.links?.map((link, n) => <span className="block font-medium" key={n}>
+                    {[link.kind, link.order, link.delivery, link.line, link.serial].filter(Boolean).join(" · ")}
+                  </span>)}
                 </p>
               ))}
+              {d.links?.map((link, i) => <p className="font-medium" key={i}>
+                {[link.kind, link.order, link.delivery, link.line, link.serial].filter(Boolean).join(" · ")}
+              </p>)}
+              {!!d.reviewSignals?.length && <p>Review · {d.reviewSignals.join(", ")}</p>}
+              {!!d.notes?.length && <details>
+                <summary className="cursor-pointer font-medium">Delivery notes ({d.notes.length})</summary>
+                {d.notes.map((note, i) => <p className="whitespace-pre-wrap py-2" key={i}>{note}</p>)}
+              </details>}
               {d.events.map((e, i) => (
                 <div key={i} className="text-xs">
                   {e.at} · {e.description}

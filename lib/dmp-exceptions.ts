@@ -1,5 +1,5 @@
-// Reduce the two observed DMP exception formats to identifiers only. Never
-// persist free text, proof links, customer contacts or embedded comments.
+// Reduce the two observed DMP exception formats to identifiers only. The sync report
+// keeps note text separately. Reconciliation consumes only these signals.
 export type ExceptionEvidence = {
   skus: string[];
   services: string[];
@@ -50,6 +50,7 @@ export function reviewSignals(notes: unknown) {
   for (const note of notes) {
     const text = note?.deliveryNoteText;
     if (typeof text !== "string") continue;
+    if (/\b(exchange|replacement|replaced)\b/i.test(text)) flags.add("replacement or exchange");
     if (/dock (?:search|check)|(?:could not|couldn't|unable to) locate/i.test(text))
       flags.add("location problem");
     if (/manually rescheduled|route planner/i.test(text)) flags.add("manual routing");

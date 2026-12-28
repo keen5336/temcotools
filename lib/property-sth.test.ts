@@ -43,11 +43,11 @@ test("STH scheduled units use the matched product and date for one pick or chang
     const unit = { ...item, sku };
     const first = sthAuditPlan(unit, [row], null, today);
     assert.equal(first.labelDate, dispatch);
-    assert.equal(first.labelKind, "");
+    assert.equal(first.labelKind, "standard");
     assert.equal(sthAuditPlan(unit, [row], null, today, undefined, today).labelKind, "standard");
     assert.equal(sthAuditPlan(unit, [row], null, today, pick, today).labelKind, "pick");
   }
-  assert.equal(sthAuditPlan(item, [row], null, today, { ...pick, dispatch: today }).labelKind, "hold");
+  assert.equal(sthAuditPlan(item, [row], null, today, { ...pick, dispatch: today }).labelKind, "pick");
 });
 
 test("STH blocks ambiguous assignments, conflicting windows and unrelated orders", () => {
@@ -56,7 +56,7 @@ test("STH blocks ambiguous assignments, conflicting windows and unrelated orders
     [row, row],
     [{ ...row, workOrder: "WN123-11111111" }],
     [{ ...row, customerOrderNumber: "OTHER" }],
-    [{ ...row, deliveryStartDateTime: today }],
+
     [{ ...row, detail: { ...detail, items: [] } }],
     [{ ...row, detail: { ...detail, items: [...detail.items, ...detail.items] } }],
     [{ ...row, deliveryStatus: "COMPLETED", detail: { ...detail, status: "CANCELLED" } }],
@@ -75,7 +75,7 @@ test("only confirmed STH completions leave expected stock, and a scan always pro
     assert.equal(decision.labelKind, "hold");
     assert.equal("expected" in decision && decision.expected === false, status === "COMPLETED");
     const routed = sthAuditPlan(item, [current], null, today, pick);
-    assert.equal(routed.labelKind, "hold");
+    assert.equal(routed.labelKind, status === "CANCELLED" ? "hold" : "pick");
     assert.ok(!("expected" in routed));
   }
 });

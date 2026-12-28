@@ -32,6 +32,7 @@ export type ManifestPickWaveSourceItem = {
   serviceType: string;
   customerOrderNumber: string;
   dwoNumber: string | null;
+  msnNumber?: string | null;
   clientName: string;
   sku: string;
   description: string;
@@ -119,8 +120,12 @@ export function matchManifestItemsToInventory(
     }
 
     const qty = Math.max(1, m.qty || 1);
-    const activeMatches = matches.filter((r) => statusPriority(r.status) === 0);
-    const pool = activeMatches.length > 0 ? activeMatches : matches;
+    // Preserve the manifest quantity even when WMS reports a unit as delivered.
+    // An explicit shipment match outranks the status of a replacement.
+    const raw = m.msnNumber?.trim().toUpperCase() ?? "";
+    const msns: string[] = /^(?:[A-Z0-9]{10})+$/.test(raw) ? raw.match(/.{10}/g)! : [];
+    const shipment = (r: WmsInventoryRecord) => msns.includes(r.trackingNumber.trim().toUpperCase());
+    const pool = msns.length ? matches.sort((a,b) => Number(shipment(b)) - Number(shipment(a))) : matches;
     const chosen = pool.slice(0, qty);
 
     if (chosen.length > 0) {

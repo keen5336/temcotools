@@ -6,7 +6,7 @@ import { parseLookup } from "./dmp-core";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
 import type { Delivery } from "./dmp-deliveries";
 import type { AsnUnit } from "./wms-receiving";
-import { applyDirective } from "./property-directives";
+import { applyDirective, competing } from "./property-directives";
 import { isSthUnit } from "./property-sth";
 import { labelPlan } from "./property-label-plan";
 import {
@@ -20,6 +20,7 @@ import {
   type PrintSelection,
 } from "./property-label";
 
+const issued = (status: string) => status === "submitted" || status === "sent";
 type Tx = Prisma.TransactionClient;
 async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelPreview> {
   const { lpn, auditId, observationId } = req;
@@ -42,7 +43,7 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
   if (
     active &&
     (active.wmsStatus === "Identity conflict" ||
-      (row && (row.orderNumber !== active.orderNumber || row.sku !== active.sku)))
+      (row && (row.orderNumber !== active.orderNumber || row.sku !== active.sku || (row.serialNumber && active.serialNumber && row.serialNumber !== active.serialNumber))))
   )
     throw new RelayError("Unit identity changed. Review the order and SKU before printing.", 409);
   const today = warehouseCalendarDay();
@@ -78,17 +79,11 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
   if (facts.labelKind === "mars" && !directive) {
     const otherUnit = { lpn: { not: lpn }, orderNumber: item.orderNumber, sku: item.sku };
     // The same order and model can identify both an original and a replacement.
-    const competing = await tx.wmsInventoryItem.findFirst({
-      where: {
-        ...otherUnit,
-        OR: [
-          ...(item.trackingNumber ? [{ trackingNumber: item.trackingNumber }] : []),
-          ...(data.serialNumber ? [{ serialNumber: data.serialNumber }] : []),
-        ],
-      },
-      select: { lpn: true },
+    const peers = await tx.wmsInventoryItem.findMany({
+      where: otherUnit,
+      select: { lpn: true, orderNumber: true, sku: true, serialNumber: true, trackingNumber: true },
     });
-    if (competing) {
+    if (peers.some(other => competing({ ...item, serialNumber: data.serialNumber }, other))) {
       facts.labelKind = "hold";
       facts.labelReason = "Multiple LPNs match. Verify before moving to MARS.";
     }
@@ -110,8 +105,7 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
     !suggested &&
     active &&
     data.deliveryDate &&
-    last &&
-    (last.deliveryDate !== data.deliveryDate || last.kind !== "standard")
+    last && (last.deliveryDate !== data.deliveryDate || last.kind !== "standard")
   ) {
     suggested = "standard";
     reason = "Update the delivery or routing label";
@@ -119,26 +113,18 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
   let history = "";
   if (last) {
     history =
-      (last.status === "sent" ? "Sent" : "Check printer") +
+      (issued(last.status) ? "Submitted" : "Attempt unconfirmed") +
       " · " +
       labelNames[last.kind as LabelKind] +
       " · " +
       last.createdAt.toLocaleString("en-US", { timeZone: "America/Chicago" }) +
       " CT";
-    if (
-      last.status !== "sent" &&
-      !(suggested === "mars" && last.kind !== "mars" && last.status !== "pending")
-    ) {
+    // Submission history is independent of last seen date. A new count
+    // always gets its own pick. Reprints count just like automatic jobs.
+    if (issued(last.status) && suggested && last.kind === suggested &&
+        (suggested === "mars" || (suggested === "standard" && last.deliveryDate === data.deliveryDate))) {
       suggested = null;
-      reason = "Previous print unconfirmed. Check the printer before reprinting.";
-    } else if (
-      suggested &&
-      last.kind === suggested &&
-      (suggested === "mars" ||
-        (last.deliveryDate === data.deliveryDate && last.route === data.route && last.lane === data.lane))
-    ) {
-      suggested = null;
-      reason = "Label already sent";
+      reason = "Label already submitted";
     }
   }
   try {
@@ -157,6 +143,7 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
     hold,
     revision,
     operational: facts.labelKind === "mars" ? "mars" : facts.labelKind === "pick" ? "pick" : "standard",
+    activeAuditId: active?.auditId,
     canPrint: !process.env.TEMCO_DEV_MODE,
   };
 }
@@ -185,7 +172,7 @@ export async function reservePropertyLabel(req: LabelRequest, operator: string, 
           },
         })
       )
-        return { message: "Already printed or awaiting confirmation" };
+        return { message: "Already requested this audit · reprint if needed" };
       selection = { kind: suggested, test: false, date: "", lane: "" };
     } else {
       if (!options.selection || options.revision !== preview.revision)
@@ -211,7 +198,7 @@ export async function reservePropertyLabel(req: LabelRequest, operator: string, 
         operatorId: operator,
         printerId: printer.id,
         lpn: req.lpn,
-        auditId: req.auditId,
+        auditId: req.auditId ?? preview.activeAuditId,
         observationId: req.observationId,
         kind,
         automatic,
@@ -224,7 +211,7 @@ export async function reservePropertyLabel(req: LabelRequest, operator: string, 
     return { id: job.id, zpl, printer, message: labelNames[kind] };
   });
 }
-export async function finishPropertyLabel(id: string, operatorId: string, status: "uncertain" | "sent") {
+export async function finishPropertyLabel(id: string, operatorId: string, status: "uncertain" | "sent" | "submitted") {
   const result = await prisma.propertyLabelJob.updateMany({
     where: { id, operatorId, status: "pending" },
     data: { status, finishedAt: new Date() },

@@ -57,14 +57,16 @@ Freeze the expected units with their reasons, the departing dispatch and Left Be
 | On the wave | Show lane, route and stop. Print one routed customer property label with the current date. |
 | Rescheduled, uncrated or missing label | Identify the unit and print one current label. If also picked, include staging on that same label. |
 | Already in MARS | Credit physical presence and retain the existing request. Flag any dispatch conflict. |
-| Confirmed cancellation | Record the concern for review. Continue the existing manual MARS procedure. No placeholder label or automated submission in this release. |
+| Confirmed cancellation | Print SEND TO MARS for the exact serial. If routed, check the manifest conflict in Reconciliation before Finals. MARS submission stays manual. |
 | Marked delivered yet scanned | Confirm physical presence. Open **Needs reschedule** with the delivery discrepancy for the office to verify. |
 | Unrecognized | Check inventory history, ASN and Order Inquiry. Resolve candidates or keep an unidentified observation. |
 | Duplicate | Keep the evidence without repeating counts, printing or side effects. |
 
 For an uncrated unit, read the manufacturer plate by camera or enter the serial. Match serial and model against history, prioritize the known route, show candidates and require a verified match before printing the original LPN. Never guess between similar serials. A distinct follow-up pass can handle unreadable plates or outstanding reschedules.
 
-Track the current DMP date, date at the prior audit and date on the last confirmed label separately. Keep a failed or uncertain print outstanding. Reprint the saved job without repeating the underlying operation. Record the applied label separately when printer success alone cannot confirm application.
+The first confirmed date or a changed date calls for a standard label. A matched manifest route and lane supply the pick date even after a missed attempt or schedule disagreement. One pick label covers both changes. A verified cancellation takes precedence. Ambiguous cancellations require review.
+
+The last known date, operational label submissions and print attempts are separate. **Print / reprint** opens the current operational label. A manual reprint counts toward the audit. A previous unconfirmed job cannot suppress a new label. Each audit permits one automatic pick per LPN. On port 9100 the laptop acknowledges request submission after a short check for immediate errors. Check physical output and the laptop receipt list for network failures. No automatic retries are issued.
 
 ## Reconciliation and office worklist
 
@@ -86,7 +88,7 @@ Proposed office workflow
 
 ## MARS returns in the same audit — later integration
 
-Keep MARS manual in the first rollout. Before enabling submission, verify eligibility, cancellation scope, duplicate prevention, saved reprints and recovery after timeouts. Do not deploy a temporary Send to MARS label.
+The routing label directs the physical move. Existing MARS requests prevent duplicate routing labels. Confirm the move separately from submitting a claim.
 
 Track each physical appliance from receipt through its original order, any MARS return and final handoff. Make the link visible in both directions. From a missing order line, staff should be able to see whether that exact unit was scanned in the returns area and when. From the appliance, staff should be able to find the order and return history.
 

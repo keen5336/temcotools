@@ -555,7 +555,7 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince);
     const again = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
     assert.equal((await auditDetail(again)).lines.filter((l) => l.expected).length, 3);
-    assert.equal((await previewPropertyLabel({ lpn: auto.lpn, auditId: again }, actor)).suggested, null);
+    assert.equal((await previewPropertyLabel({ lpn: auto.lpn, auditId: again }, actor)).suggested, "pick");
     const observationId = randomUUID();
     await observe({ value: "LPN2", operationId: observationId, source: "manual", id: again }, actor);
     assert.equal(
@@ -632,7 +632,15 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     const replacement = await reservePropertyLabel(change, actor, { printerId });
     assert.ok(replacement.id);
     assert.equal(replacement.message, "Standard");
-    await finishPropertyLabel(replacement.id, actor, "sent");
+    await finishPropertyLabel(replacement.id, actor, "uncertain");
+    const manualPreview = await previewPropertyLabel(change, actor);
+    const retry = await reservePropertyLabel({lpn:change.lpn, auditId:movedAudit},actor,{
+      printerId,revision:manualPreview.revision,selection:{kind:"standard",test:false,date:"",lane:""}
+    });
+    assert.ok(retry.id);
+    assert.ok(!retry.zpl?.includes("TEST PRINT"));
+    await finishPropertyLabel(retry.id,actor,"submitted");
+    assert.equal((await previewPropertyLabel(change, actor)).suggested,null);
     await finishAudit(movedAudit, actor, 1, "");
     assert.equal((await jobs()).length,2);
     assert.equal((await claim()).state,"Resolved");
@@ -642,6 +650,10 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       where: { referenceId: "d" },
       data: { observation: cancelled, outcome: cancelled.outcome, day: dispatch },
     });
+    const conflictDelivery = {...delivery,order:"ORDER1",id:"cancelled-item",
+      lines:[{...delivery.lines[0],model:"ITEM1",sku:"ITEM1",serial:"1234561",cancelled:true}]};
+    await prisma.dmpDelivery.create({data:{referenceId:conflictDelivery.id,orderNumber:"ORDER1",day:dispatch,
+      outcome:delivery.outcome,observation:conflictDelivery,syncId:dmp.id,checkedAt:new Date()}});
     const third = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
     const request = { lpn: "LPN2", auditId: third, observationId: randomUUID() };
     await observe({ value: request.lpn, operationId: request.observationId, source: "scanner", id: third }, actor);
@@ -650,7 +662,14 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(mars.message, "Send to MARS");
     await finishPropertyLabel(mars.id, actor, "uncertain");
     assert.equal((await reservePropertyLabel(request, actor, { printerId })).id, undefined);
-    await finishAudit(third, actor, 1, "");
+    const conflictScan = await observe({id:third,value:"LPN1",source:"scanner",operationId:randomUUID()},actor);
+    assert.equal(conflictScan.line?.labelKind,"mars");
+    assert.equal(conflictScan.line?.lane,"STG-9-A");
+    await finishAudit(third, actor, 2, "");
+    const cancellation = (await reviewReport(third,"reconciliation")).rows.find(r=>r.lpn==="LPN1")!;
+    assert.ok(cancellation.needsAnswer);
+    assert.ok(cancellation.issues.some(i=>i.topic==="cancelledDispatch" && i.reason.includes("SH01")));
+    await prisma.dmpDelivery.delete({where:{referenceId:conflictDelivery.id}});
     assert.equal(await prisma.pickWave.count(), 1);
     assert.equal(await prisma.pickWaveScan.count(), 4);
     assert.equal(await prisma.wmsInventoryItem.count(), 3);

@@ -28,6 +28,8 @@ function scanDay(at?: string) {
 // replacement or delivery, so a completed revisit alone cannot clear a unit.
 export function applianceFinding(row: ResultRow, deliveries: Delivery[], today: string): Finding {
   const evidence = applianceEvidence(row, deliveries, today);
+  if (evidence.canceled || evidence.cancellationReview)
+    return hold("Verify cancellation, serial and MARS disposition before resolving.");
   const { latest, history, matches } = evidence;
   const visits = history
     .filter(revisit)

@@ -552,3 +552,37 @@ test(
     }
   },
 );
+
+test("sync retains delivery notes and specific cancellation and exchange evidence", () => {
+  const row = record("1","A",day,"Order processed");
+  Object.assign(row, { deliveryNoteList: [{ deliveryNoteText: "Customer requested exchange" }] });
+  Object.assign(row.deliveryDetail.poDetailList[0].lineLevelDetailList[0], {
+    lineStatus: "Cancelled", replacementOrderNumber: "B"
+  });
+  const lookup = parseLookup("order","A")!;
+  const [d] = parseDeliveries(body(row),lookup,true);
+  assert.equal(d.lines[0].cancelled,true);
+  assert.equal(d.lines[0].links?.[0].order,"B");
+  assert.deepEqual(d.notes,["Customer requested exchange"]);
+  assert.equal(parseDeliveries(body(row),lookup)[0].notes,undefined);
+  const unit = { ...plan, seeds:[{order:"A", serial:"OTHER", sku:"FRIDGE", reason:"Physical inventory"}] };
+  const result = {...lookup,reason:"check",deliveries:[d]};
+  assert.ok(fallbackTasks(unit,[result]).some(t => t.query==="B"));
+  assert.equal(report(unit,[result],[]).issues[0].reason,"Serial unconfirmed");
+  const missing = job(record("1","A",day,"Order processed",""));
+  assert.equal(followUps(unit,[missing])[0].query,"A");
+  assert.equal(fallbackTasks(unit,[missing])[0].kind,"id");
+});
+
+test("a detail lookup may fill a missing serial without losing a cancellation in the same sync", () => {
+  const date = job(record("1","A",day,"Order processed","")).deliveries[0];
+  date.lines[0].cancelled = true;
+  const detail = job(record("1","A",day,"Order processed","UNIT001")).deliveries[0];
+  const enriched = combine(date,detail,true);
+  assert.equal(enriched.conflict,false);
+  assert.equal(enriched.lines[0].serial,"UNIT001");
+  assert.equal(enriched.lines[0].cancelled,true);
+  assert.equal(combine(date,detail).lines[0].cancelled,undefined);
+  const replacement = job(record("1","A",day,"Order processed","UNIT002")).deliveries[0];
+  assert.equal(combine(detail,replacement).conflict,true);
+});

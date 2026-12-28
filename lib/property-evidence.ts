@@ -1,3 +1,4 @@
+import { isCancelled } from "./dmp-merchandise";
 import { nextDispatchDay } from "./pick-waves-manifest-core";
 import type { Delivery } from "./dmp-deliveries";
 import type { PropertyAuditLine } from "@prisma/client";
@@ -29,46 +30,49 @@ export function applianceEvidence(u: UnitKey, deliveries: Delivery[], day: strin
         s = norm(line.serial);
       const mismatch = !!((msn && m && msn !== m) || (serial && s && serial !== s));
       const exact = !mismatch && !!((msn && msn === m) || (serial && serial === s));
-      return [{ d, line, exact, mismatch }];
+      return [{ d, line, exact, mismatch, serialMatch: !!serial && serial === s, cancelled: isCancelled(d, line) }];
     }),
   );
   const possible = candidates.filter(
-    (c) => !c.mismatch && (c.line.quantity > 0 || c.d.outcome === "Cancelled"),
+    (c) => !c.mismatch && (c.line.quantity > 0 || c.cancelled),
   );
-  const matches = possible.some((c) => c.exact) ? possible.filter((c) => c.exact) : possible;
+  const matches = possible.some(c => c.serialMatch) ? possible.filter(c => c.serialMatch) : possible.some((c) => c.exact) ? possible.filter((c) => c.exact) : possible;
   const pending = (d: Delivery) => ["Order processed", "On the way", "At Location"].includes(d.outcome);
   const clear = (d: Delivery) => !!d.day && d.scheduled === d.day && !d.conflict && !d.proposed;
-  const live = matches.filter((c) => pending(c.d) && c.d.day >= day);
+  const live = matches.filter((c) => !c.cancelled && pending(c.d) && c.d.day >= day);
   const appointments = live.filter((c) => clear(c.d));
   const dates = new Set(appointments.map((c) => c.d.scheduled));
-  const cancels = matches.filter((c) => c.d.outcome === "Cancelled");
+  const cancels = matches.filter((c) => c.cancelled);
+  // A shared MSN cannot distinguish identical appliances. Require a serial
+  // independently recorded against the physical LPN, even on a whole cancellation.
+  const cancellationConflict = candidates.some(c => c.cancelled && c.serialMatch && c.mismatch);
   const canceled =
     cancels.length === 1 &&
-    cancels[0].exact &&
+    !cancellationConflict && cancels[0].serialMatch &&
     clear(cancels[0].d) &&
     [0, 1].includes(cancels[0].line.quantity) &&
-    possible.every(
+    matches.every(
       (c) =>
         c === cancels[0] ||
-        (c.d.day < cancels[0].d.day && clear(c.d) && c.d.outcome === "Missed with attempt"),
+        (!c.cancelled && c.d.day < cancels[0].d.day && clear(c.d) && c.d.outcome === "Missed with attempt"),
     );
   const latest = [...matches].sort((a, b) => b.d.day.localeCompare(a.d.day))[0];
   const appointment =
     dates.size === 1 &&
     live.length === appointments.length &&
-    !cancels.length &&
+    !cancellationConflict && !cancels.length &&
     !matches.some((c) => c.d.conflict || c.d.proposed || (!pending(c.d) && c.d.day >= appointments[0].d.day))
       ? appointments[0]
       : undefined;
   const date = appointment?.d.scheduled ?? "";
   const uncertain = !!(
-    (live.length && !date) ||
+    cancellationConflict || (live.length && !date) ||
     (cancels.length && !canceled) ||
     (appointment && live.length > 1)
   );
   const prior = matches.find((c) => c.d.outcome.startsWith("Delivered"));
   const exchange =
-    !!prior &&
+    matches.some(c => c.line.links?.length || c.d.links?.length) || !!prior &&
     history.some(
       (d) =>
         d.lines.some((l) => norm(l.model) === "REVISIT") || candidates.some((c) => c.d === d && c.mismatch),
@@ -87,6 +91,7 @@ export function applianceEvidence(u: UnitKey, deliveries: Delivery[], day: strin
               : "No matching DMP delivery");
   return {
     canceled,
+    cancellationReview: !canceled && (cancellationConflict || cancels.length > 0),
     appointment,
     date,
     latest,

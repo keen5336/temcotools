@@ -11,7 +11,7 @@ const item = {
   orderNumber: "O123",
   sku: "LTCS20020S",
   trackingNumber: "ALSHA02R3T",
-  serialNumber: "",
+  serialNumber: "ABC123",
   description: "WIDE ^XZ ~JA " + "REFRIGERATOR ".repeat(30),
   deliveryDate: dispatch,
   customerName: "Test",
@@ -60,13 +60,13 @@ test("4x6 photos retain tracking suffix, category, full Code 128 payload and bou
   assert.throws(() => renderPropertyLabel({ ...item, lpn: "123^XZ" }, "standard"));
   assert.ok(drawing(item, "mars", true).texts.some((t) => t.value.includes("DO NOT APPLY")));
 });
-test("first date establishes a baseline, changes relabel, dispatch combines both in a pick", () => {
-  assert.equal(labelPlan(item, [delivery], null, today).labelKind, "");
+test("first date prints, changes relabel, dispatch combines both in a pick", () => {
+  assert.equal(labelPlan(item, [delivery], null, today).labelKind, "standard");
   assert.equal(labelPlan(item, [delivery], null, today, undefined, today).labelKind, "standard");
   assert.equal(labelPlan(item, [delivery], null, today, pick, today).labelKind, "pick");
   assert.equal(labelPlan(item, [], null, today, pick).labelKind, "pick");
   assert.equal(labelPlan(item, [delivery], null, today, { ...pick, lane: "" }).labelKind, "hold");
-  assert.equal(labelPlan(item, [delivery], null, today, { ...pick, dispatch: today }).labelKind, "hold");
+  assert.equal(labelPlan(item, [delivery], null, today, { ...pick, dispatch: today }).labelKind, "pick");
   assert.equal(
     labelPlan(
       item,
@@ -86,7 +86,7 @@ test("require evidence of this specific unit before sending to MARS", () => {
     [delivery, cancelled],
     [{ ...cancelled, conflict: true }],
     [{ ...cancelled, proposed: dispatch }],
-    [{ ...cancelled, lines: [{ ...line, msn: "" }] }],
+    [{ ...cancelled, lines: [{ ...line, serial: "" }] }],
     [{ ...cancelled, lines: [{ ...line, model: "REVISIT" }] }],
     [{ ...cancelled, lines: [{ ...line, quantity: 2 }] }],
     [{ ...cancelled, lines: [{ ...line, model: "OTHER" }] }],
@@ -113,8 +113,20 @@ test("only matched zero-quantity cancellations send a unit to MARS, even if stag
   assert.equal(labelPlan(item, [replacement, delivery], null, today, pick).labelKind, "pick");
   assert.equal(
     labelPlan(item, [{ ...delivery, lines: [{ ...line, quantity: 0 }] }], null, today, pick).labelKind,
-    "hold",
+    "pick",
   );
   const text = drawing(item, "mars", false).texts.map((t) => t.value);
   assert.ok(text.includes("MARS ITEM") && !text.includes("CANCELED"));
+});
+
+test("six identical washers on one MSN, only the cancelled serial goes to MARS", () => {
+  const lines = Array.from({length:6}, (_,i) => ({...line, id:String(i), serial:"SERIAL"+i, cancelled:i===3}));
+  for (const [i, l] of lines.entries()) {
+    const unit = {...item, serialNumber:l.serial};
+    assert.equal(labelPlan(unit,[{...delivery,lines}],null,today,pick).labelKind,i===3?"mars":"pick");
+    assert.equal(labelPlan(unit,[{...delivery,lines}],null,today).labelKind,i===3?"mars":"standard");
+  }
+  assert.equal(labelPlan({...item,serialNumber:""},[{...delivery,lines}],null,today,pick).labelKind,"hold");
+  assert.equal(labelPlan(item,[{...delivery,outcome:"Missed with attempt"}],null,today,pick).labelKind,"pick");
+  assert.equal(labelPlan(item,[delivery],null,today,undefined,dispatch).labelKind,"");
 });

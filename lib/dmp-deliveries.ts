@@ -3,8 +3,9 @@ import type { Pace, PacingStats } from "./dmp-pacing";
 import { z } from "zod";
 import { parseLookup, type Lookup } from "./dmp-core";
 
-// Keep this projection narrow. Driver, customer contact, payment, note and
-// proof-of-delivery fields never leave the parser.
+import { coversUnit, merchandise, relationships, type Relationship } from "./dmp-merchandise";
+
+// Project only known fields. Full notes are opt-in for authenticated sync reports.
 const field = z
   .string()
   .trim()
@@ -31,22 +32,22 @@ const po = z.object({
           .union([z.string().regex(/^\d+$/), z.number()])
           .transform(Number)
           .pipe(z.number().int().nonnegative()),
-      }),
+      }).passthrough(),
     )
     .min(1),
-});
+}).passthrough();
 const record = z.object({
   referenceId: field.refine((v) => !!parseLookup("id", v)),
   deliveryDate: date,
-  customerDetail: z.object({ custOrdId: field, scheduledDeliveryDate: date.nullish() }),
+  customerDetail: z.object({ custOrdId: field, scheduledDeliveryDate: date.nullish() }).passthrough(),
   deliveryWindowDetail: z.object({ orderEvents: z.array(event).nullish() }).nullish(),
   deliveryDetail: z.object({
     poDetailList: z.array(po).nullish(),
     woDetail: z.object({ lineLevelDetailList: z.unknown() }).nullish().catch(null),
-  }),
+  }).passthrough(),
   deliveryNoteList: z.unknown().optional(),
-  actionTask: z.object({ reschedule: z.object({ newDeliveryDate: date.nullish() }).nullish() }).nullish(),
-});
+  actionTask: z.object({ reschedule: z.object({ newDeliveryDate: date.nullish() }).nullish() }).passthrough().nullish(),
+}).passthrough();
 const batch = z.array(
   z
     .object({
@@ -60,6 +61,9 @@ const batch = z.array(
 );
 
 export type DmpLine = {
+  status?: string;
+  cancelled?: boolean;
+  links?: Relationship[];
   id: string;
   number: string;
   sku: string;
@@ -69,6 +73,8 @@ export type DmpLine = {
   quantity: number;
 };
 export type Delivery = {
+  notes?: string[];
+  links?: Relationship[];
   id: string;
   order: string;
   day: string;
@@ -83,7 +89,7 @@ export type Delivery = {
 };
 export type SyncTask = Lookup & { reason: string };
 export type JobResult = SyncTask & { deliveries: Delivery[] };
-export type Seed = { order: string; id?: string; msn?: string; day?: string; reason: string };
+export type Seed = { sku?: string; serial?: string; lpn?: string; order: string; id?: string; msn?: string; day?: string; reason: string };
 export type SyncPlan = {
   pacing?: Pace;
   today: string;
@@ -143,7 +149,7 @@ function eventTime(value: string) {
     +m[5],
   );
 }
-function normalize(r: z.infer<typeof record>): Delivery {
+function normalize(r: z.infer<typeof record>, includeNotes: boolean): Delivery {
   const events = (r.deliveryWindowDetail?.orderEvents ?? []).map((e) => ({
     code: e.orderEventCode,
     description: e.orderEventDescription,
@@ -156,6 +162,8 @@ function normalize(r: z.infer<typeof record>): Delivery {
   const outcome = last?.description || "Unknown";
   const lines = (r.deliveryDetail.poDetailList ?? []).flatMap((p) =>
     p.lineLevelDetailList.map((l) => ({
+      ...merchandise(l),
+      links: relationships(p, l),
       id: l.lineReferenceId,
       number: l.lineNbr,
       model: l.modelNbr,
@@ -169,6 +177,11 @@ function normalize(r: z.infer<typeof record>): Delivery {
   const scheduled = r.customerDetail.scheduledDeliveryDate || r.deliveryDate;
   return {
     id: r.referenceId,
+    links: relationships(r, r.customerDetail, r.deliveryDetail, r.actionTask),
+    ...(includeNotes && Array.isArray(r.deliveryNoteList) && {
+      notes: r.deliveryNoteList.flatMap(n => typeof n?.deliveryNoteText === "string"
+        ? [n.deliveryNoteText.replaceAll("\0", "")] : []),
+    }),
     order: r.customerDetail.custOrdId.toUpperCase(),
     day: r.deliveryDate,
     scheduled,
@@ -198,7 +211,7 @@ function normalize(r: z.infer<typeof record>): Delivery {
   };
 }
 
-export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
+export function parseDeliveries(body: string, lookup: Lookup, includeNotes = false): Delivery[] {
   let response: unknown;
   try {
     response = JSON.parse(body);
@@ -223,7 +236,7 @@ export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
     }
     for (const list of [group.currentOrder, group.upcomingOrders, group.completedOrders, group.unassignedOrders]) {
       for (const o of Array.isArray(list) ? list : list ? [list] : []) {
-        const d = normalize(o);
+        const d = normalize(o, includeNotes);
         if (
           (lookup.kind === "date" && d.day !== lookup.query) ||
           (lookup.kind === "order" && d.order !== lookup.query) ||
@@ -243,7 +256,7 @@ export function parseDeliveries(body: string, lookup: Lookup): Delivery[] {
 
 // Prefer the later lookup but do not erase a known serial when DMP omits it
 // on the date list. Never transfer a serial between delivery IDs.
-export function combine(old: Delivery | undefined, fresh: Delivery): Delivery {
+export function combine(old: Delivery | undefined, fresh: Delivery, sameSync = false): Delivery {
   if (!old) return fresh;
   if (old.id !== fresh.id) throw Error("Delivery identity changed.");
   if (old.order && fresh.order && old.order !== fresh.order) {
@@ -262,16 +275,28 @@ export function combine(old: Delivery | undefined, fresh: Delivery): Delivery {
         p.msn === l.msn &&
         ((l.id && p.id === l.id) || (!l.id && l.number && l.number === p.number)),
     );
-    if (matches.length !== 1 || !matches[0].serial) return l;
-    if (l.serial && matches[0].serial !== l.serial) conflict = true;
-    return { ...l, serial: l.serial || matches[0].serial };
+    if (matches.length !== 1) return l;
+    const prior = matches[0];
+    if (fresh.lines.filter(other => other.model === l.model && other.sku === l.sku &&
+      other.msn === l.msn && (l.id ? other.id === l.id : other.number === l.number)).length !== 1) return l;
+    if (l.serial && prior.serial && prior.serial !== l.serial) conflict = true;
+    // Date, order and detail projections can omit fields. Carry explicit
+    // line evidence within this sync only. Competing statuses need review.
+    if (sameSync && (prior.cancelled || l.cancelled) && prior.status && l.status &&
+        !!prior.cancelled !== !!l.cancelled) conflict = true;
+    return { ...l, serial: l.serial || prior.serial,
+      ...(sameSync && prior.cancelled && { cancelled: true }),
+      ...(sameSync && prior.status && !l.status && { status: prior.status }),
+      ...(!l.links?.length && prior.links?.length && { links: prior.links }) };
   });
-  return { ...fresh, lines, conflict };
+  return { ...fresh, lines, conflict,
+    ...(!fresh.links?.length && old.links?.length && { links: old.links }),
+    ...(sameSync && old.notes?.length && { notes: [...new Set([...old.notes,...(fresh.notes ?? [])])] }) };
 }
 
 export function collapse(results: JobResult[]) {
   const map = new Map<string, Delivery>();
-  for (const job of results) for (const d of job.deliveries) map.set(d.id, combine(map.get(d.id), d));
+  for (const job of results) for (const d of job.deliveries) map.set(d.id, combine(map.get(d.id), d, true));
   return [...map.values()];
 }
 
@@ -296,8 +321,8 @@ export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
     if (d.outcome === "Missed with attempt" && !revisit(d)) add(d.order, "Missed attempt");
   for (const seed of plan.seeds) if (seed.id && !ids.has(seed.id)) add(seed.order, "Missing from prior date");
   for (const d of deliveries)
-    if (!revisit(d) && (d.conflict || d.proposed || ["Cancelled", "Delivered with exception"].includes(d.outcome)))
-      add(d.order, d.conflict ? "Verify conflicting data" : d.outcome);
+    if (!revisit(d) && (d.conflict || d.proposed || d.lines.some(l => l.cancelled) || ["Cancelled", "Delivered with exception"].includes(d.outcome)))
+      add(d.order, d.conflict ? "Verify conflicting data" : d.lines.some(l => l.cancelled) ? "Line cancellation" : d.outcome);
   for (const seed of plan.seeds) {
     if (!parseLookup("order", seed.order)) {
       const alternate = alternateLookup(seed);
@@ -307,7 +332,7 @@ export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
     }
     const found = byOrder
       .get(seed.order)
-      ?.some((d) => (!seed.day || d.day === seed.day) && (!seed.msn || d.lines.some((l) => l.msn === seed.msn)));
+      ?.some((d) => (!seed.day || d.day === seed.day) && (!(seed.msn || seed.sku || seed.serial) || d.lines.some((l) => coversUnit(seed, l))));
     if (!found || seed.reason === "Unresolved attempt") add(seed.order, seed.reason);
   }
   return [...queue.values()];
@@ -328,6 +353,18 @@ function msnOrders(jobs: JobResult[]) {
 export function fallbackTasks(plan: SyncPlan, results: JobResult[]): SyncTask[] {
   const tasks = new Map<string, SyncTask>();
   const recovered = msnOrders(results);
+  // One hop from a tracked order. Never crawl unrelated orders or follow free text.
+  const tracked = new Set(plan.seeds.map(s => s.order));
+  const found = collapse(results);
+  const known = new Set(found.map(d => d.order));
+  for (const d of found) {
+    if (!tracked.has(d.order)) continue;
+    for (const link of [...(d.links ?? []), ...d.lines.flatMap(l => l.links ?? [])]) {
+      const q = parseLookup("order", link.order) ?? parseLookup("id", link.delivery);
+      if (!q || (q.kind === "order" ? known.has(q.query) : found.some(other => other.id === q.query))) continue;
+      tasks.set(q.kind + ":" + q.query, { ...q, reason: link.kind + " for " + d.order });
+    }
+  }
   for (const seed of plan.seeds) {
     if (parseLookup("order", seed.order)) continue;
     const alternate = alternateLookup(seed);
@@ -344,10 +381,17 @@ export function fallbackTasks(plan: SyncPlan, results: JobResult[]): SyncTask[] 
       for (const seed of plan.seeds.filter((s) => s.order === job.query)) {
         if (
           job.deliveries.some((d) =>
-            seed.id ? d.id === seed.id : !seed.msn || d.lines.some((l) => l.msn === seed.msn),
+            seed.id ? d.id === seed.id : !(seed.msn || seed.sku || seed.serial) || d.lines.some((l) => coversUnit(seed, l)),
           )
         )
           continue;
+        if (seed.serial) {
+          for (const d of job.deliveries) {
+            if (!d.lines.some(l => coversUnit({ ...seed, serial: "" }, l) && !l.serial)) continue;
+            const id = parseLookup("id", d.id);
+            if (id) tasks.set("id:" + id.query, { ...id, reason: "Verify unit serial" });
+          }
+        }
         const q = alternateLookup(seed);
         if (q) tasks.set(q.kind + ":" + q.query, { ...q, reason: "Verify missing delivery" });
       }
@@ -359,6 +403,8 @@ function decision(d: Delivery, related: Delivery[], today: string): Decision {
   const result = (flag: string, reason: string, nextDay = "") => ({ delivery: d, flag, reason, nextDay });
   if (revisit(d)) return result("Revisit", "Service only. No merchandise return inferred.");
   if (d.conflict) return result("Review", "Missing or conflicting evidence. Verify the delivery.");
+  if (d.lines.some(l => l.cancelled))
+    return result("Line cancellation", "Check the affected unit by serial. Other appliances can still be active.");
   if (d.outcome === "Cancelled")
     return result("Cancellation", "Delivery cancelled. Verify the specific item before any return action.");
   if (d.outcome === "Delivered with exception")
@@ -447,6 +493,8 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     else if (!matches.length)
       issues.push({ ...s, reason: pending.has(s.order) ? "Awaiting lookup" : "No order match" });
     else if (!items.length) issues.push({ ...s, reason: "MSN unconfirmed" });
+    else if ((s.serial || s.sku) && !items.some(d => d.lines.some(l => coversUnit(s, l))))
+      issues.push({ ...s, reason: s.serial ? "Serial unconfirmed" : "Model unconfirmed" });
     else if (s.day && !items.some((d) => d.day === s.day))
       issues.push({
         ...s,

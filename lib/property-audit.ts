@@ -195,6 +195,7 @@ async function preparation(tx: Tx, dispatch: string) {
   }) : null;
   const mars = (newer?.state as SthState | undefined)?.mars ?? sthState?.mars;
   const sources = {
+    serialCancellations: true,
     inventoryId: wms?.id ?? null,
     inventoryAt: stamp(wms?.createdAt),
     lpns: wms?.uniqueLpns ?? 0,
@@ -408,7 +409,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           auditId: run.id,
           receipts,
           deliveries: Object.fromEntries(
-            [...evidence].map(([order, rows]) => [order, rows.map((d) => ({ ...d, events: [] }))]),
+            [...evidence].map(([order, rows]) => [order, rows.map(d => ({ ...d, notes: [], events: [] }))]),
           ),
           unmatched: picks.items
             .filter((i) => !i.lpn)
@@ -423,7 +424,8 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       const lines = new Map<string, Prisma.PropertyAuditLineCreateManyInput>();
       function line(item: Identity, unit?: PropertyUnit): Prisma.PropertyAuditLineCreateManyInput {
         const current = byLpn.get(item.lpn);
-        const consistent = current && current.orderNumber === item.orderNumber && current.sku === item.sku;
+        const consistent = current && current.orderNumber === item.orderNumber && current.sku === item.sku &&
+          !(current.serialNumber && item.serialNumber && normalize(current.serialNumber) !== normalize(item.serialNumber));
         return {
           auditId: run.id,
           ...identity(item),
@@ -474,6 +476,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
             l,
             labelPlan(l, evidence.get(normalize(l.orderNumber)) ?? [], asn, sources.day, pick, previous),
           );
+          if (!l.serialNumber && l.labelSerial) l.serialNumber = l.labelSerial;
           const match = marsEvidence(l, returns.mars!.rows, candidates);
           if (match && l.labelReason !== "Check conflicting serial numbers") Object.assign(l, marsHold(match));
         }
@@ -552,6 +555,7 @@ export async function observe(input: Scan, actor: string) {
         const match = mars && marsEvidence(extra, mars.rows, []);
         if (match && facts.labelReason !== "Check conflicting serial numbers") Object.assign(facts, marsHold(match));
       }
+      if (extra && facts?.labelSerial && !extra.serialNumber) extra.serialNumber = facts.labelSerial;
       const lastDeliveryDate = (line?.labelDate ?? facts?.labelDate) || undefined;
       const unit = await tx.propertyUnit.upsert({
         where: { lpn: key },

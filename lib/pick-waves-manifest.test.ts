@@ -130,3 +130,11 @@ test("matchManifestItemsToInventory handles exact SKU, model prefix, MO Replacem
   const unmatched = result.items.find((i) => i.orderNumber === "WK45077644");
   assert.equal(unmatched?.lpn, null);
 });
+
+test("specific manifest shipment outranks WMS delivery status", () => {
+  const m = {routeCode:"SH01",stopNumber:1,serviceType:"",customerOrderNumber:"A",dwoNumber:null,
+    msnNumber:"AGSH123456",clientName:"",sku:"ITEM",description:"",qty:1,isServiceOrAccessory:false};
+  const r = {lpn:"old", status:"Placing",orderNumber:"A",trackingNumber:"AGSH000000",vendor:"",receivedDate:"",sku:"ITEM",description:""};
+  const result = matchManifestItemsToInventory([m],[r,{...r,lpn:"match",trackingNumber:m.msnNumber,status:"Delivered"}]);
+  assert.equal(result.items[0].lpn,"match");
+});

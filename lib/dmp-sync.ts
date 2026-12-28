@@ -229,7 +229,7 @@ async function check(job: DmpSyncJob, read: Reader): Promise<Check> {
     const r = await read(lookup);
     if (r.ok && r.status === 200 && typeof r.body === "string") {
       try {
-        const data = parseDeliveries(r.body, lookup);
+        const data = parseDeliveries(r.body, lookup, true);
         return { timing: timing("ok"), data, error: null };
       } catch (e) {
         if (e instanceof Error) error = e.message;

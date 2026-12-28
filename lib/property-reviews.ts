@@ -18,6 +18,7 @@ type Tx = Prisma.TransactionClient;
 type Receipt = UnitKey & { receivedDate: string | null; pending?: boolean };
 type Gap = { orderNumber: string; sku: string; route: string; description: string };
 type Sources = {
+  serialCancellations?: boolean;
   day: string;
   previousAudit?: string;
   manifestId: string;
@@ -219,7 +220,7 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
     where: {
       OR: [
         // Count decisions stay with the original audit even after another walk starts.
-        { auditId: id, OR: [{ topic: "investigation" }, { action: { in: checklistActions } }, { topic: { in: ["unit", "critical", "locate", "identity", "history", "return", "unknown", "manifest"] } }] },
+        { auditId: id, OR: [{ topic: "investigation" }, { action: { in: checklistActions } }, { topic: { in: ["unit", "critical", "locate", "identity", "history", "return", "cancelledDispatch", "unknown", "manifest"] } }] },
         {
           action: { notIn: checklistActions },
           createdAt: { lte: cutoff },
@@ -359,6 +360,11 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
           ? "Multiple LPNs match cancellation"
           : dmp.issue;
     if (physical && conflict) row.eligible = false;
+    if (sources.serialCancellations && line?.route && (dmp.canceled || dmp.cancellationReview || line.labelReason.startsWith("STH canceled"))) {
+      issue("cancelledDispatch", (row.automatic ? "DMP canceled · on manifest" : "Verify cancellation · on manifest") +
+        " · " + line.route + " · " + line.lane + " · review before Finals", "Router",
+        [id, run.dispatchDate, line.route, line.lane, u.serialNumber, dmp.canceled]);
+    }
     const match = !isSth && mars && marsEvidence(u, mars.rows, byOrder.get(u.orderNumber) ?? []);
     if (match) {
       row.marsRequest = match.request;

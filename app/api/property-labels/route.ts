@@ -21,7 +21,7 @@ const input = z.discriminatedUnion("action", [
       lane: z.string().max(12),
     }),
   }),
-  z.object({ action: z.literal("finish"), id, status: z.enum(["sent", "uncertain"]) }),
+  z.object({ action: z.literal("finish"), id, status: z.enum(["sent", "submitted", "uncertain"]) }),
 ]);
 export async function POST(request: NextRequest) {
   try {

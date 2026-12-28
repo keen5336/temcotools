@@ -19,10 +19,9 @@ export function competing(a: UnitKey, b: UnitKey) {
     a.lpn !== b.lpn &&
     a.orderNumber === b.orderNumber &&
     a.sku === b.sku &&
-    !!(
-      (a.trackingNumber && a.trackingNumber === b.trackingNumber) ||
-      (a.serialNumber && a.serialNumber === b.serialNumber)
-    )
+    (a.serialNumber && b.serialNumber
+      ? a.serialNumber.trim().toUpperCase() === b.serialNumber.trim().toUpperCase()
+      : !!a.trackingNumber && a.trackingNumber === b.trackingNumber)
   );
 }
 

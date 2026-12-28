@@ -72,7 +72,7 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
     const fallback = parseLookup("msn", msn)?.query;
     for (const value of identifiers.length ? identifiers : [fallback]) {
       if (!order && !value && !seed.id) continue;
-      const key = JSON.stringify([order, seed.id, value, seed.day]);
+      const key = JSON.stringify([order, seed.id, value, seed.day, seed.lpn]);
       if (!seeds.has(key)) seeds.set(key, { ...seed, order, ...(value ? { msn: value } : {}) });
     }
   };
@@ -107,16 +107,26 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
       }
   // A physical sighting remains relevant even if WMS reports delivery or drops the LPN.
   const units = await prisma.propertyUnit.findMany({
-    select: { orderNumber: true, trackingNumber: true }, orderBy: { lpn: "asc" },
+    select: { lpn: true, sku: true, serialNumber: true, orderNumber: true, trackingNumber: true }, orderBy: { lpn: "asc" },
   });
-  for (const unit of units)
-    add({ order: unit.orderNumber, reason: "Physical inventory" }, { tracking: unit.trackingNumber });
+  const unitRows = await prisma.wmsInventoryItem.findMany({
+    where: { lpn: { in: units.map(u => u.lpn) } },
+    select: { lpn: true, sku: true, orderNumber: true, serialNumber: true, trackingNumber: true },
+  });
+  const latest = new Map(unitRows.map(i => [i.lpn, i]));
+  for (const unit of units) {
+    const row = latest.get(unit.lpn);
+    const current = row?.orderNumber === unit.orderNumber && row.sku === unit.sku ? row : null;
+    add({ order: unit.orderNumber, reason: "Physical inventory", lpn: unit.lpn,
+      sku: unit.sku.trim().toUpperCase(), serial: (current?.serialNumber || unit.serialNumber).trim().toUpperCase() },
+      { tracking: current?.trackingNumber || unit.trackingNumber });
+  }
   const [rows, history, lastPartial] = await Promise.all([
     prisma.wmsInventoryItem.findMany({
       where: {
         OR: [{ asnOpen: true }, { reportPending: true }, { asnOnly: false, status: { not: "Delivered" } }],
       },
-      select: { orderNumber: true, trackingNumber: true, firstSeenAt: true, asnOpen: true, reportPending: true },
+      select: { orderNumber: true, trackingNumber: true, firstSeenAt: true, asnOpen: true, reportPending: true, lpn: true, sku: true, serialNumber: true },
       orderBy: [{ firstSeenAt: "desc" }, { lpn: "asc" }],
     }),
     prisma.dmpDelivery.findMany({
@@ -184,9 +194,17 @@ export async function makePlan(dispatch: unknown, mode: unknown, budget: unknown
         add(s);
   }
   const cutoff = (sync?.createdAt.getTime() ?? Date.now()) - 72 * 3600000;
+  const physicalLpns = new Set(units.map(u => u.lpn));
   const included = new Set([...seeds.values()].map((s) => s.order));
   for (const item of inventory) {
     const order = item.orderNumber.trim().toUpperCase();
+    if (item.serialNumber && !physicalLpns.has(item.lpn) &&
+        (item.asnOpen || item.reportPending || item.firstSeenAt.getTime() >= cutoff)) {
+      add({ order, lpn: item.lpn, sku: item.sku.trim().toUpperCase(), serial: item.serialNumber.trim().toUpperCase(),
+        reason: "New inventory" }, { tracking: item.trackingNumber });
+      included.add(order);
+      continue;
+    }
     if (
       !known.has(order) &&
       !included.has(order) &&

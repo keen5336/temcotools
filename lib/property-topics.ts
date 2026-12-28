@@ -1,6 +1,6 @@
-// Only discrepancies about a unit's identity or whereabouts require a count answer.
+// Dispatch conflicts require a decision even when the unit was counted.
 export function physicalTopic(topic: string) {
-  return ["critical", "locate", "identity", "history", "return", "unknown", "manifest"].includes(topic);
+  return ["critical", "locate", "identity", "history", "return", "cancelledDispatch", "unknown", "manifest"].includes(topic);
 }
 
 export const followUps = {

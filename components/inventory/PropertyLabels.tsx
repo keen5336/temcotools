@@ -8,7 +8,6 @@ import {
   drawing,
   labelNames,
   selectedData,
-  type LabelKind,
   type LabelPreview,
   type PrintSelection,
 } from "@/lib/property-label";
@@ -35,11 +34,11 @@ async function deliver(body: object, relay: boolean) {
     throw e;
   }
   try {
-    await api({ action: "finish", id: ticket.id, status: "sent" });
+    await api({ action: "finish", id: ticket.id, status: "submitted" });
   } catch {
-    throw Error("Sent, but history is unconfirmed. Check printer before reprinting.");
+    throw Error("Submitted, but history is unconfirmed. Check printer before reprinting.");
   }
-  return ticket.message + " sent to " + ticket.printer.name;
+  return ticket.message + " submitted to " + ticket.printer.name;
 }
 function Preview({ preview, selection }: { preview: LabelPreview; selection: PrintSelection }) {
   const data = selectedData(preview.data, selection);
@@ -121,7 +120,7 @@ export function usePropertyLabels(auditId?: string) {
     try {
       const plan = await api<LabelPreview>({ action: "preview", lpn: value, auditId });
       setPreview(plan);
-      setChoice({ kind: plan.operational, test: plan.hold, date: plan.data.deliveryDate, lane: plan.data.lane });
+      setChoice({ kind: plan.operational, test: false, date: plan.data.deliveryDate, lane: plan.data.lane });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -249,7 +248,6 @@ export function usePropertyLabels(auditId?: string) {
       Auto-print
     </label>
   );
-  const testRequired = !!preview && (preview.hold || choice.kind !== preview.operational);
   const invalid = choice.kind === "pick" && (!choice.date || !/^STG-\d{1,2}-[A-E]$/.test(choice.lane));
   return {
     afterScan,
@@ -260,7 +258,7 @@ export function usePropertyLabels(auditId?: string) {
     controls: (
       <div className="flex justify-between gap-2 items-center">
         {toggle}
-        {last && button(last, "View label")}
+        {last && button(last, "Print / reprint")}
       </div>
     ),
     status: notice ? (
@@ -309,72 +307,8 @@ export function usePropertyLabels(auditId?: string) {
                   </p>
                 ) : (
                   <>
-                    <label className="block">
-                      Label style
-                      <select
-                        aria-label="Label style"
-                        className="select w-full"
-                        value={choice.kind}
-                        disabled={busy}
-                        onChange={(e) => {
-                          const kind = e.target.value as LabelKind;
-                          setChoice({
-                            ...choice,
-                            kind,
-                            test: choice.test || preview.hold || kind !== preview.operational,
-                          });
-                        }}
-                      >
-                        {Object.entries(labelNames).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex gap-2 items-center">
-                      <input
-                        className="checkbox checkbox-sm"
-                        type="checkbox"
-                        checked={choice.test}
-                        disabled={testRequired || busy}
-                        onChange={(e) =>
-                          setChoice({
-                            ...choice,
-                            test: e.target.checked,
-                            date: preview.data.deliveryDate,
-                            lane: preview.data.lane,
-                          })
-                        }
-                      />
-                      Marked test print
-                    </label>
-                    {choice.test && <p className="text-xs">Samples do not change audit print decisions.</p>}
-                    {choice.test && choice.kind !== "mars" && (
-                      <label className="block">
-                        Sample delivery date
-                        <input
-                          type="date"
-                          className="input w-full"
-                          value={choice.date}
-                          disabled={busy}
-                          onChange={(e) => setChoice({ ...choice, date: e.target.value })}
-                        />
-                      </label>
-                    )}
-                    {choice.test && choice.kind === "pick" && (
-                      <label className="block">
-                        Sample lane
-                        <input
-                          className="input w-full"
-                          placeholder="STG-10-A"
-                          maxLength={12}
-                          value={choice.lane}
-                          disabled={busy}
-                          onChange={(e) => setChoice({ ...choice, lane: e.target.value.toUpperCase() })}
-                        />
-                      </label>
-                    )}
+                    <p className="font-semibold">{labelNames[choice.kind]}</p>
+                    {preview.hold && <p className="text-warning">Resolve the hold before printing.</p>}
                     {choice.kind === "mars" && (
                       <p>This prints a routing label only. MARS submission stays manual.</p>
                     )}
@@ -385,14 +319,12 @@ export function usePropertyLabels(auditId?: string) {
                     <button
                       type="button"
                       className="btn btn-primary w-full"
-                      disabled={busy || !config.printer || invalid || !preview.canPrint}
+                      disabled={busy || preview.hold || !config.printer || invalid || !preview.canPrint}
                       onClick={print}
                     >
                       {busy
                         ? "Sending…"
-                        : choice.test
-                          ? "Print test label"
-                          : preview.history
+                        : preview.history
                             ? "Reprint label"
                             : "Print label"}
                     </button>
