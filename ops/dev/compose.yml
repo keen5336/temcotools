@@ -38,6 +38,9 @@ services:
     profiles: [maintenance]
 
   app:
+    env_file:
+      - path: ../.env.openrouter
+        required: false
     image: temcotools-dev-app:${BUILD_ID:?}
     build:
       context: ../src

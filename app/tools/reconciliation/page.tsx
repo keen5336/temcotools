@@ -1,3 +1,4 @@
+import { access } from "@/lib/ai/service";
 import { checkingDeliveries } from "@/lib/property-checks";
 import AuditResults from "@/components/inventory/AuditResults";
 import NavBar from "@/components/NavBar";
@@ -98,6 +99,7 @@ export default async function Page({
           throw e;
         })
       : null;
+  const ai = data?.current && reviewManager(session.role) ? await access(session.role) : null;
   return (
     <div className="min-h-screen bg-base-200">
       <div className="print:hidden">
@@ -112,7 +114,7 @@ export default async function Page({
               Finish the count before reconciliation
             </a>
           ) : (
-            <AuditResults checking={checkingDeliveries(data.id)} initial={data} manager={reviewManager(session.role)} reconcile />
+            <AuditResults aiRevision={ai?.enabled ? ai.revision : undefined} checking={checkingDeliveries(data.id)} initial={data} manager={reviewManager(session.role)} reconcile />
           )
         ) : (
           <Counts page={page && /^\d{1,5}$/.test(page) ? Number(page) : 0} />

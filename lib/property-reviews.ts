@@ -647,6 +647,7 @@ export function reviewReport(id: string, view: "results" | "reconciliation" = "r
 export type ReviewInput = {
   view?: "reconciliation";
   findingAt?: string;
+  requireCurrent?: boolean;
   tasks?: FollowUp[];
   id: string;
   identity: string;
@@ -674,7 +675,9 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
         throw new RelayError("Finish scanning a full audit before checking off items.", 409);
       if ((!checkoff && !data.editable && !physicalTopic(topic)) || !row || row.version !== version)
         throw new RelayError("This review changed. Refresh before saving.", 409);
-      if (input.findingAt && input.findingAt !== row.finding?.at)
+      if (input.requireCurrent && (!data.current || !row.needsAnswer))
+        throw new RelayError("This item is no longer awaiting review.", 409);
+      if (input.findingAt !== undefined && input.findingAt !== (row.finding?.at ?? ""))
         throw new RelayError("Delivery evidence changed. Refresh and review it before accepting.", 409);
       if (row.lpn)
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;

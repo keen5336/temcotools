@@ -27,6 +27,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "route-recon", name: "Route Recon", href: "/tools/route-recon", description: "Organize pick lists by route and print readable item reports with scannable LPN barcodes." },
   { id: "files", name: "File Manager", href: "/admin/files", description: "Upload, download, organize, and clear shared swap-space files.", roles: ["admin"] },
   { id: "labels", name: "Configuration", href: "/configuration", description: "Connect external systems and configure label relay, printers and templates." },
+  { id: "ai-management", name: "AI Management", href: "/admin/ai", description: "Configure OpenRouter, review feature instructions and track AI spending.", roles: ["admin"] },
   { id: "api-relay-manager", name: "API Relay Management", href: "/admin/api-relays", description: "Manage allowed sites, named API operations and injection payloads.", roles: ["admin"] },
   { id: "users", name: "User Management", href: "/admin/users", description: "Manage users, roles, and access.", roles: ["admin"] },
   { id: "mcp", name: "MCP clients", href: "/configuration#mcp", description: "Authorize and manage administrator MCP connections.", roles: ["admin"] },

@@ -1,4 +1,5 @@
 "use client";
+import Investigator from "@/components/ai/Investigator";
 import FollowUps from "./FollowUps";
 import { missingTopic, type FollowUp } from "@/lib/property-topics";
 import AuditSteps from "./AuditSteps";
@@ -308,8 +309,8 @@ function Editor({
     </section>
   );
 }
-export default function AuditResults({ initial, manager, reconcile = false, checking = false }: {
-  initial: ReviewReport; manager: boolean; reconcile?: boolean; checking?: boolean;
+export default function AuditResults({ initial, manager, aiRevision, reconcile = false, checking = false }: {
+  aiRevision?: string; initial: ReviewReport; manager: boolean; reconcile?: boolean; checking?: boolean;
 }) {
   const [pending, setPending] = useState(checking);
   const [checkingNow, setCheckingNow] = useState(false);
@@ -484,6 +485,13 @@ export default function AuditResults({ initial, manager, reconcile = false, chec
           </div>
         </section>
       )}
+      {reconcile && manager && aiRevision && data.current && reconciliation.remaining > 0 && (
+        <Investigator revision={aiRevision} report={data} disabled={busy || pending || checkingNow}
+          refresh={() => update()} inspect={row => {
+            setTab("Needs review"); search(""); select(row.identity);
+            requestAnimationFrame(() => document.getElementById("review-" + row.version)?.scrollIntoView({block:"start"}));
+          }} />
+      )}
       {reconcile && data.current && reconciliation.remaining > 0 && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-primary/25 bg-base-100 p-4 no-paper">
           <div className="space-y-1 text-sm">
@@ -651,7 +659,7 @@ export default function AuditResults({ initial, manager, reconcile = false, chec
             ? "All caught up. See Answered for decisions." : "No items in this view."}
         </p>}
         {list.map((r) => (
-          <div key={r.identity}>
+          <div id={"review-" + r.version} key={r.identity}>
             <article
               className={
                 (rCritical(r) && (!reconcile || r.needsAnswer) ? "border-l-4 border-error bg-error/5 " : "") +

@@ -11,6 +11,7 @@ export default async function ConfigurationPage() {
   return <div className="min-h-screen bg-base-200"><NavBar session={session} /><main className="max-w-6xl mx-auto px-4 py-8 space-y-6">
     <div><h1 className="text-2xl font-semibold">Configuration</h1><p className="mt-2 text-base-content/65">Connect external systems and configure label delivery.</p></div>
     {session.role === "admin" && (process.env.TEMCO_DEV_MODE === "copy" || process.env.TEMCO_DEV_MODE === "live") && <DevControls mode={process.env.TEMCO_DEV_MODE} />}
+    {session.role === "admin" && <a className="btn btn-outline" href="/admin/ai">AI Management</a>}
     {session.role === "admin" && <McpConnectionsClient />}
     {process.env.TEMCO_DEV_MODE === "copy" ?
       <section id="relays" className="card bg-base-100 border border-base-300"><div className="card-body">

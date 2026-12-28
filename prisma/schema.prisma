@@ -1253,3 +1253,36 @@ model RouteArchiveDriver {
   userId   String
   updatedAt DateTime @updatedAt
 }
+
+// No credentials, raw DMP notes or customer records in AI configuration or usage.
+model AiRevision {
+  id        String @id @default(uuid())
+  site      String
+  createdAt DateTime @default(now())
+  actor     String
+  settings  Json
+  @@index([site, createdAt])
+}
+
+model AiRun {
+  id        String @id @default(uuid())
+  site      String
+  feature   String
+  revision  String
+  actorId   String
+  actor     String
+  model     String
+  effort    String
+  provider  String
+  auditId   String?
+  createdAt DateTime @default(now())
+  finishedAt DateTime?
+  status    String
+  tokens    Int @default(0)
+  cost      Float @default(0)
+  reserved  Float
+  items     Int
+  result    Json?
+  @@index([site, createdAt])
+  @@index([site, auditId, createdAt])
+}
