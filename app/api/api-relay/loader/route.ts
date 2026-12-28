@@ -23,7 +23,8 @@ export async function GET(request: NextRequest) {
     const ws = new URL("/api/api-relay/ws", base);
     ws.protocol = base.protocol === "https:" ? "wss:" : "ws:";
     if (process.env.NODE_ENV !== "production") ws.port = process.env.API_RELAY_PUBLIC_PORT || "3003";
-    const config = { name: definition.name, relayId: definition.id, relayRevision: definition.revision, pathPrefix: definition.pathPrefix, ...(legacy ? {} : { pathname }), temcoOrigin: base.origin, wsUrl: ws.href, allowedOrigins: legacy ? definition.origins : [origin], maxConcurrent: MAX_CONCURRENT, maxResponseBytes: MAX_RESPONSE_BYTES };
+    const stagingPreview = definition.id === "wms" && process.env.TEMCO_DEV_MODE === "copy";
+    const config = { stagingPreview, name: definition.name, relayId: definition.id, relayRevision: definition.revision, pathPrefix: definition.pathPrefix, ...(legacy ? {} : { pathname }), temcoOrigin: base.origin, wsUrl: ws.href, allowedOrigins: legacy ? definition.origins : [origin], maxConcurrent: MAX_CONCURRENT, maxResponseBytes: MAX_RESPONSE_BYTES };
     const debug = ["debug-policy.mjs", "debug-recorder.mjs", "debug-panel.mjs"].map(file =>
       readFileSync(join(process.cwd(), "scripts/api-relay", file), "utf8").replace(/^export /gm, "")).join("\n");
     const debugPaths = Object.values(definition.operations).map(op => op.path.split("?")[0]);
@@ -36,11 +37,11 @@ export async function GET(request: NextRequest) {
       readFileSync(join(process.cwd(), "scripts/api-relay", name + ".mjs"), "utf8")
         .replace(/^export /gm, "").replace(/^import .* from ".+";$/gm, "")).join("\n");
     const workflow = planner || (["dmp-sth", "dmp"].includes(definition.id) && process.env.TEMCO_DEV_MODE !== "live") ||
-      (process.env.TEMCO_DEV_MODE !== "copy" && definition.id === "wms")
+      definition.id === "wms"
       ? readFileSync(join(process.cwd(), "scripts/api-relay/workflow.mjs"), "utf8").replace(/^export /gm, "") +
         "\nconst temcoWorkflowCss=" + JSON.stringify(readFileSync(join(process.cwd(), "scripts/api-relay/workflow.css"), "utf8")) + ";"
       : "";
-    const checkIn = definition.id === "wms" && workflow
+    const checkIn = definition.id === "wms" && !stagingPreview && workflow
       ? readFileSync(join(process.cwd(), "scripts/api-relay/wms-checkin.mjs"), "utf8").replace(/^export /gm, "")
       : "";
     // Older WMS definitions capture native fetch for their standalone board

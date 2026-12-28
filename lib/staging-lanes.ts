@@ -1,4 +1,5 @@
-import { readBoard, boardIssues } from "./staging-board";
+import { editorPlan, manualBoardIssues, type LaneMove } from "./staging-editor";
+import { readBoard, boardIssues, type Board } from "./staging-board";
 import { approvedRoutes, recordDispatch, savedDispatch } from "./dispatch-staging";
 import { isSameWarehouseDay } from "@/lib/pick-waves-manifest-core";
 import { requireReviewedPlan, reviewId, unverifiedRoutes } from "@/lib/staging-review";
@@ -297,65 +298,81 @@ export async function getStagingLanesWorkspace(rawDate?: string) {
 }
 
 async function dispatchBoard(owner: RelayOwner, connectionId: string,
-  manifest: NonNullable<Awaited<ReturnType<typeof getManifestRoutesForDate>>>, onProgress?: (message: string) => void) {
-  const codes = manifest.routes.map(r => r.routeCode);
-  const items = codes.some(pendingTruck) ? await prisma.routeManifestItem.findMany({
+  date: string, manifest: Awaited<ReturnType<typeof getManifestRoutesForDate>>, onProgress?: (message: string) => void) {
+  const codes = manifest?.routes.map(r => r.routeCode) ?? [];
+  const items = manifest && codes.some(pendingTruck) ? await prisma.routeManifestItem.findMany({
     where: {snapshotId: manifest.id, isServiceOrAccessory: false},
     select: {routeCode: true, customerOrderNumber: true},
   }) : [];
-  return readBoard(manifest.manifestDate, codes, items,
+  const board = readBoard(date, codes, items,
     (operation, input) => {
       onProgress?.(input.columnName ? "Matching truck orders on the WMS board…" : "Reading the WMS Dispatch Board…");
       return requestViaRelay(owner, connectionId, operation, input);
     });
+  // A date can have no published board yet. Manual edits still use the live
+  // Warehouse Routes feed and must pass readback even when the board is unavailable.
+  if (manifest) return board;
+  return board.catch((): Board => ({lanes: {}, matches: [], issues: ["The Dispatch Board is unavailable for this date. Only Warehouse Routes can be checked."]}));
+}
+
+function usableManifest(snapshot: Awaited<ReturnType<typeof getManifestRoutesForDate>>) {
+  return snapshot && isSameWarehouseDay(snapshot.loadedAt) && snapshot.routes.some(r => r.routeCode.trim()) ? snapshot : null;
 }
 
 export async function buildLiveStagingPlan(options: {
+  arrange?: boolean;
   owner: RelayOwner;
   dispatchDate: string;
+  layout?: LaneMove[];
   edits?: StagingEdit[];
   connectionId?: string;
   onProgress?: (message: string) => void;
 }) {
   const manifestDate = normalizeManifestDate(options.dispatchDate);
-  const manifest = await getManifestRoutesForDate(manifestDate);
-  if (!manifest || !isSameWarehouseDay(manifest.loadedAt)) {
+  const editor = options.layout !== undefined;
+  const manifest = usableManifest(await getManifestRoutesForDate(manifestDate));
+  if (!manifest && (!editor || options.arrange))
     throw new StagingLaneValidationError(`Load the Route Manifest for ${manifestDate} today in Route Planner, then check again.`);
-  }
-  if (!manifest.routes.some(route => route.routeCode.trim())) {
-    throw new StagingLaneValidationError("This manifest has no active routes. Check the selection in Route Planner.");
-  }
   const state = await ensureStagingLaneState();
   const saved = await savedDispatch(prisma, manifestDate);
   if (!options.owner.sessionId) throw new RelayError("Sign in again before using the WMS relay.", 401);
   const conn = await resolveWmsConnection(options.owner, options.connectionId);
-  const wmsRoutes = await readWarehouseRoutes(options.owner, conn.id);
+  const wmsRoutes = (await readWarehouseRoutes(options.owner, conn.id)).sort((a, b) => a.routeNumber.localeCompare(b.routeNumber, "en", { numeric: true }));
   if (!wmsRoutes.length || new Set(wmsRoutes.map(row => row.routeNumber)).size !== wmsRoutes.length ||
       new Set(wmsRoutes.map(row => row.uid)).size !== wmsRoutes.length) {
     throw new StagingLaneValidationError("WMS returned empty or duplicate routes. Check Warehouse Routes and refresh.");
   }
 
-  const board = await dispatchBoard(options.owner, conn.id, manifest, options.onProgress);
-  const resolved = manifest.routes.map(r => ({
+  const board = await dispatchBoard(options.owner, conn.id, manifestDate, manifest, options.onProgress);
+  const resolved = (manifest?.routes ?? []).map(r => ({
     ...r, routeCode: board.matches.find(m => m.truck === r.routeCode)?.code ?? r.routeCode,
   }));
   const roster = new Set(resolved.map(r => r.routeCode));
   const partial = Object.keys(board.lanes).some(code => !roster.has(code)) ||
     resolved.some(r => board.lanes[r.routeCode] === undefined || !wmsRoutes.some(w => w.routeNumber === r.routeCode));
-  const plan = computeStagingPlan({
-    previous: saved.assignments, edits: options.edits, rules: state.lanes, config: state.config,
+  const inputs = {
+    previous: manifest ? saved.assignments : [], rules: state.lanes, config: state.config,
     manifestRoutes: resolved, wmsRoutes, partial,
-  });
+  };
+  const plan = editor ? editorPlan(inputs, options.layout!, options.arrange) :
+    computeStagingPlan({...inputs, edits: options.edits});
   for (const link of plan.links) {
     const match = board.matches.find(m => m.code === link.routeCode);
     if (match) link.truck = match.truck;
   }
-  const issues = boardIssues(plan, board, wmsRoutes);
-  const needsSave = saved.manifestId !== manifest.id || !!plan.removed.length ||
-    plan.links.some(l => l.previousCode !== l.routeCode || l.previousLane !== l.lane);
+  const issues = manifest ? boardIssues(plan, board, wmsRoutes) : [...board.issues, ...manualBoardIssues(plan.assignments, board.lanes)];
+  const needsSave = !!manifest && (saved.manifestId !== manifest.id || !!plan.removed.length ||
+    plan.links.some(l => l.previousCode !== l.routeCode || l.previousLane !== l.lane) ||
+    (editor && saved.assignments.some(r => !r.exact)));
+  // The visual editor submits explicit destinations against the exact WMS snapshot
+  // the operator saw. Re-reading must never silently rebase a drag onto newer data.
+  const token = editor
+    ? reviewId(JSON.stringify(["layout", manifestDate, conn.id, saved.revision, board, state.config, wmsRoutes]),
+        manifest?.id ?? "", state.lanes, editorPlan(inputs, []))
+    : reviewId(JSON.stringify([conn.id, saved.revision, board, issues]), manifest!.id, state.lanes, plan);
   return {
     dispatchDate: manifestDate,
-    manifest: {
+    manifest: manifest && {
       id: manifest.id,
       manifestDate: manifest.manifestDate,
       revision: manifest.revision,
@@ -369,7 +386,7 @@ export async function buildLiveStagingPlan(options: {
     edits: options.edits ?? [],
     previewOnly: process.env.TEMCO_DEV_MODE === "copy",
     savedRevision: saved.revision, needsSave, board, issues,
-    reviewId: reviewId(JSON.stringify([conn.id, saved.revision, board, issues]), manifest.id, state.lanes, plan),
+    reviewId: token,
     plan,
   };
 }
@@ -377,6 +394,7 @@ export async function buildLiveStagingPlan(options: {
 export async function applyStagingPlanToWms(options: {
   owner: RelayOwner;
   dispatchDate: string;
+  layout?: LaneMove[];
   edits?: StagingEdit[];
   connectionId?: string;
   reviewId: string;
@@ -384,13 +402,13 @@ export async function applyStagingPlanToWms(options: {
   onProgress?: (message: string) => void;
 }) {
   options.signal?.throwIfAborted();
-  options.onProgress?.("Rechecking the manifest, locks and WMS lanes…");
+  options.onProgress?.("Checking for changes in WMS…");
   const built = await buildLiveStagingPlan(options);
   if (built.previewOnly) throw new StagingLaneValidationError("Dev Copy can preview staging only.");
-  requireReviewedPlan(options.reviewId, built.reviewId, built.plan);
+  requireReviewedPlan(options.reviewId, built.reviewId, built.plan, options.layout !== undefined);
   // The remote read can take long enough to cross midnight or receive a new revision.
-  const latest = await getManifestRoutesForDate(built.dispatchDate);
-  if (!latest || latest.id !== built.manifest.id || !isSameWarehouseDay(latest.loadedAt)) {
+  const latest = usableManifest(await getManifestRoutesForDate(built.dispatchDate));
+  if (latest?.id !== built.manifest?.id) {
     throw new StagingLaneValidationError("The manifest changed or expired. Check the date and review again.");
   }
 
@@ -474,8 +492,8 @@ export async function applyStagingPlanToWms(options: {
   try {
     const current = await fetchWmsWarehouseRoutes(options.owner, built.connectionId);
     options.onProgress?.("Checking the Dispatch Board for " + built.dispatchDate + "…");
-    board = await dispatchBoard(options.owner, built.connectionId, latest, options.onProgress);
-    issues = boardIssues(built.plan, board, current);
+    board = await dispatchBoard(options.owner, built.connectionId, built.dispatchDate, latest, options.onProgress);
+    issues = latest ? boardIssues(built.plan, board, current) : [...board.issues, ...manualBoardIssues(built.plan.assignments, board.lanes)];
     if (JSON.stringify(board.matches) !== JSON.stringify(built.board.matches))
       verificationError = "Truck assignments changed during staging. Review the board again.";
     const mismatches = unverifiedRoutes(built.plan, current);
@@ -483,13 +501,13 @@ export async function applyStagingPlanToWms(options: {
   } catch (error) {
     verificationError = "Could not verify the saved lanes. " + (error instanceof Error ? error.message : "Check the WMS connection.");
   }
-  if (!verificationError && built.needsSave) {
+  if (!verificationError && built.needsSave && latest) {
     try {
       await prisma.$transaction(async tx => {
         const active = await tx.routeManifestSnapshot.findFirst({
           where: { manifestDate: built.dispatchDate }, orderBy: { revision: "desc" }, select: { id: true },
         });
-        if (active?.id !== built.manifest.id) throw new StagingLaneValidationError("Manifest changed.");
+        if (active?.id !== latest.id) throw new StagingLaneValidationError("Manifest changed.");
         await recordDispatch(tx, built.dispatchDate, active.id, built.plan, built.savedRevision, options.owner.userId);
       }, { isolationLevel: "Serializable" });
     } catch {

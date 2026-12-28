@@ -22,11 +22,11 @@ export function reviewId(connectionId: string, manifestId: string, lanes: Stagin
   return createHash("sha256").update(JSON.stringify([connectionId, manifestId, lanes, plan])).digest("hex");
 }
 
-export function requireReviewedPlan(expected: string, actual: string, plan: StagingPlanResult) {
+export function requireReviewedPlan(expected: string, actual: string, plan: StagingPlanResult, editor = false) {
   if (!expected || expected !== actual) {
     throw new StagingLaneValidationError("The staging plan changed. Review the latest assignments before approving.");
   }
-  if (plan.warnings.length || !plan.summary.activeManifestRoutes) {
+  if (plan.warnings.length || (!editor && !plan.summary.activeManifestRoutes)) {
     throw new StagingLaneValidationError("Resolve the staging warnings and review the plan again.");
   }
 }

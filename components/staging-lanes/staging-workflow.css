@@ -48,3 +48,24 @@
 .temco-flow .sl-slot[data-drop=true] {outline:3px dashed var(--brand);outline-offset:1px}
 .temco-flow .sl-guidance {font-weight:650;font-size:14px;min-height:1.5em}
 .temco-flow [data-trucks=true] .sl-slot {min-height:72px;align-content:center}
+
+.temco-flow .sl-editor {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;font-size:14px}
+.temco-flow .sl-tray {display:flex;flex-wrap:wrap;gap:5px;max-height:154px;overflow:auto;border:1px dashed var(--control);border-radius:8px;background:var(--paper);padding:7px}
+.temco-flow .sl-editor .sl-park {font-size:12px;max-width:105px;padding:4px 8px;line-height:1.25;white-space:normal;border-style:dashed;color:var(--sub)}
+.temco-flow .sl-editor .sl-park:disabled {opacity:1;cursor:default;background:transparent}
+.temco-flow .sl-editor .sl-cell {min-height:72px;display:flex;flex-direction:column;border-radius:5px;border:1px solid var(--line);background:var(--surface)}
+.temco-flow .sl-editor .sl-cell:has(.sl-route) {background:var(--edge)}
+.temco-flow .sl-editor .sl-destination {flex:1;min-height:0;padding:0 2px;line-height:16px;font-size:11px;color:var(--sub);background:transparent;border:0;opacity:1}
+.temco-flow .sl-editor .sl-cell:has(.sl-route) .sl-destination {flex:0}
+.temco-flow .sl-editor .sl-destination:disabled {cursor:default}
+.temco-flow .sl-editor .sl-route {display:grid;align-content:center;flex:1;gap:2px;line-height:1.15;padding:3px 1px;font-size:14px;border-radius:4px;cursor:grab;user-select:none;white-space:normal;overflow-wrap:anywhere}
+.temco-flow .sl-editor .sl-route small {font-size:10px;font-weight:600}
+.temco-flow .sl-editor .sl-tray .sl-route,.temco-flow .sl-editor > .tf-row .sl-route {flex:0 0 auto;min-width:68px;min-height:42px;padding:5px 8px}
+.temco-flow .sl-route[data-manifest=true] {background:var(--tint);border-color:var(--brand);color:var(--accent-ink)}
+.temco-flow .sl-route[data-changed=true] {box-shadow:inset 0 -3px var(--caution)}
+.temco-flow .sl-editor [data-drop=true],.temco-flow .sl-editor .sl-route[aria-pressed=true] {outline:3px solid var(--brand);outline-offset:1px}
+.temco-flow .sl-editor .sl-floor {min-width:960px}
+.temco-flow .sl-editor .sl-bay {min-width:0}
+.temco-flow .sl-board {gap:12px;padding:16px}
+.temco-flow .sl-toolbar {position:sticky;top:0;z-index:2;background:var(--surface);padding:5px 0}
+.temco-flow .sl-board summary {cursor:pointer;font-weight:650}

@@ -23,7 +23,7 @@ export default function WarehouseFloor({ lanes, renderLane, renderDoor, zones, o
           return (
             <div className="sl-bay" key={door} style={{gridColumn: door > 8 ? 17-door : 18-door}}>
               <strong>{door}</strong>
-              {slots.length > 0 && (onZone
+              {slots.length > 0 && (zones || onZone) && (onZone
                 ? <select className="sl-zone" data-zone={zone} aria-label={"Zone for door " + door} value={zone}
                     onChange={e => onZone(door, e.target.value as DoorZone)}>
                     <option value="employee">Emp</option>

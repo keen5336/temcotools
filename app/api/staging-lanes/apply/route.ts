@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { parseLayout } from "@/lib/staging-editor";
 import { parseStagingEdits } from "@/lib/staging-lanes-core";
 import { getSession } from "@/lib/auth";
 import { RelayError } from "@/lib/api-relay/model";
@@ -53,6 +54,7 @@ export async function POST(req: NextRequest) {
     const options = {
       owner: { userId: session.userId, sessionId: session.apiRelaySessionId },
       dispatchDate: body.dispatchDate,
+      layout: parseLayout(body.layout),
       edits: parseStagingEdits(body.edits),
       reviewId: body.reviewId,
       connectionId: typeof body.connectionId === "string" ? body.connectionId : undefined,

@@ -6,7 +6,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const dmp = sth || config.relayId === "dmp";
   const planner = config.relayId === "routeplanner";
   const drawer = ui.actions.firstElementChild;
-  const standalone = dmp || (planner && !drawer);
+  const preview = config.relayId === "wms" && config.stagingPreview;
+  const standalone = preview || dmp || (planner && !drawer);
   const toggle = standalone ? document.createElement("button") : ui.controls.lastElementChild;
   if (!standalone && (!drawer || !toggle?.textContent.startsWith("Actions"))) return;
   const buttons = drawer ? [...drawer.querySelectorAll("button")] : [];
@@ -15,8 +16,8 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const blockers = find("Scan Blockers");
   const sync = find("Sync");
   const boardDate = drawer?.querySelector("input");
-  const output = dmp || planner ? document.createElement("div") : drawer.lastElementChild;
-  if (!output || !dmp && !planner && (
+  const output = preview || dmp || planner ? document.createElement("div") : drawer.lastElementChild;
+  if (!output || !standalone && !planner && (
     !checkout || !blockers || !sync || !boardDate || !find("Set Staging Lanes") || buttons.length !== 4)) return;
   const make = (tag, cls = "", text = "") => {
     const el = document.createElement(tag);
@@ -125,7 +126,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       },
     }) : null;
   dialog.oncancel = event => { if (close.hidden) event.preventDefault(); };
-  const entries = dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : {
+  const entries = preview ? { staging: "Set Staging Lanes" } : dmp ? { morning: sth ? "Sync STH/MARS" : "Morning sync", date: sth ? "One date · STH/MARS" : "Sync one date", ...(sth ? {mars: "Sync MARS only", order: "Look up customer order"} : {}) } : {
     staging: "Set Staging Lanes", inventory: "Update WMS Inventory", wave: "Create Pick Wave",
     ...(scanDrivers ? { checkin: "Check In Drivers" } : {}),
     blockers: "Scan Blockers", checkout: "Check Out Ready Drivers",
@@ -140,7 +141,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   const titles = {
     morning: syncSteps, date: syncSteps, order: syncSteps,
     mars: ["DMP connection", "Review plan", "Sync returns", "Result"],
-    staging: ["Dispatch date", "Manifest", "Review lanes", "WMS result"],
+    staging: preview ? ["Dispatch date", "Preview lanes"] : ["Dispatch date", "Arrange lanes", "Save to WMS"],
     inventory: ["WMS connection", "Update inventory", "Result"],
     wave: ["Dispatch date", "Manifest & inventory", "Review & create", "Result"],
     checkin: ["Dispatch date", "Check eligibility", "Confirm drivers", "Result"],
@@ -179,7 +180,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
       order: "Enter the customer order number in TemcoTools to see work orders, delivery windows and item details.",
       morning: sth ? "Read the Shakopee schedules, then check missing work orders from the manifest, physical inventory and incoming stock by customer order. Finish with all Shakopee MARS returns." : "Refresh inventory and load the manifest first. Review the dates and follow-up checks in TemcoTools before starting. An unfinished sync opens where you left off.",
       date: sth ? "Get the Shakopee Ship to Home schedule and item details for one day, plus all Shakopee MARS returns. Only TemcoTools saves results." : "Check deliveries for one day and review any follow-ups. This saves delivery history in TemcoTools without changing DMP or inventory.",
-      staging: "We’ll compare today’s manifest for this date with the WMS Dispatch Board automatically. Review the lanes before approving changes.",
+      staging: preview ? "Preview WMS lanes in Dev Copy. Saving is disabled." : "Open the current WMS lanes. Drag routes by hand or use Auto-arrange with a fresh manifest, then select Save to WMS.",
       inventory: "Review the WMS connection in TemcoTools, then choose Update Inventory. Keep both windows open while WMS prepares the report.",
       wave: "Use the latest manifest for this dispatch date and today’s inventory. Review the sources before creating the wave.",
       checkin: "Check in drivers who have arrived, then scan for blockers. Clearing blockers and checking out are separate actions.",
@@ -198,7 +199,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   }
   function update() {
     const text = output.textContent;
-    const busy = dmp ? Boolean(popup && !popup.closed) : checkout.disabled || checkInBusy;
+    const busy = dmp ? Boolean(popup && !popup.closed) : !!checkout?.disabled || checkInBusy;
     nextBoard.hidden = !scanDrivers || !["checkin", "blockers"].includes(active);
     toCheckIn.hidden = !scanDrivers || active !== "blockers";
     toCheckIn.disabled = nextBoard.disabled = busy;
@@ -224,7 +225,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
         pairing || ui.status.textContent !== "Connect this signed-in tab to your Temco account."
           ? ui.status.textContent : "Connect this WMS tab to Temco to continue.";
       confirm.textContent = !connected ? "Connect WMS" : inventory ? "Review inventory update →" :
-        active === "wave" ? "Check manifest & inventory →" : "Check manifest →";
+        active === "wave" ? "Check manifest & inventory →" : "Open lanes →";
       confirm.disabled = pairing;
       const done = /^(Verified |Inventory updated|Pick wave created)/.test(text);
       progress(done ? titles[active].length : inventory && connected ? 1 : 0);
@@ -303,6 +304,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
     }
     if (event.data.type === "temco-staging-lanes-applied" && active === "staging" && event.data.date) {
       date.value = event.data.date;
+      if (event.data.ok && typeof event.data.summary === "string") output.textContent = event.data.summary;
     }
     if (event.data.type === "temco-workflow-complete" && ["wave","inventory"].includes(event.data.action) && usesTemco(active)) {
       select(event.data.action);
@@ -317,7 +319,7 @@ export function mountTemcoWorkflow(ui, config, css, getConnectionId) {
   select(dmp ? "morning" : "staging");
   const observer = new MutationObserver(update);
   observer.observe(output, { childList:true, subtree:true, characterData:true });
-  if (!dmp) observer.observe(checkout, { attributes:true, attributeFilter:["disabled"] });
+  if (checkout) observer.observe(checkout, { attributes:true, attributeFilter:["disabled"] });
   observer.observe(ui.status, { childList:true });
   observer.observe(ui.controls.firstElementChild, { attributes:true, attributeFilter:["disabled"] });
   return () => {

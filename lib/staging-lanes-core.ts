@@ -91,6 +91,7 @@ export function parseStagingEdits(raw: unknown) {
 }
 
 export type DispatchLane = {
+  exact?: boolean;
   manual?: boolean;
   routeId: string;
   truck: string | null;
@@ -561,8 +562,47 @@ export function computeStagingPlan(options: {
   }
 
   // 4. Build collision-safe WMS edit operations (clear inactive -> clear swap collisions -> assign targets)
+  const wmsOperations = stagingOperations(wmsRoutes, assignments, targetLaneByRoute, partial);
+
+  const changedCount = assignments.filter((a) => a.status === "assign" || a.status === "move" || a.status === "clear").length;
+  const unchangedCount = assignments.filter((a) => a.status === "unchanged").length;
+
+  const links = assignments.flatMap(row => {
+    const route = byCode.get(row.routeCode);
+    const routeId = route?.routeId?.trim();
+    if (!routeId || !row.targetLane) return [];
+    const old = prior.get(routeId);
+    const truckNo = route?.resourceKey?.match(/3PLShakopee_(\d+)/i)?.[1];
+    const truck = pendingTruck(row.routeCode) ? row.routeCode : truckNo ? "TRUCK-" + truckNo : null;
+    return [{ routeId, truck: old?.truck ?? truck, routeCode: row.routeCode, lane: row.targetLane,
+      manual: (edited.has(row.routeCode) ||
+        (!!old?.manual && old.routeCode === row.routeCode && old.lane === row.targetLane)),
+      previousLane: old?.lane ?? null, previousCode: old?.routeCode ?? null }];
+  });
+  return {
+    pending, links, removed: previous.filter(r => !routeIds.has(r.routeId)),
+    doorZones: config.doorZones ?? {},
+    openLaneOrder,
+    assignments,
+    wmsOperations,
+    warnings,
+    summary: {
+      activeManifestRoutes: manifestByRoute.size,
+      lockedCount: assignments.filter(r => r.locked).length,
+      dynamicAssignedCount,
+      clearedCount,
+      changedCount,
+      unchangedCount,
+      overflowCount,
+    },
+  };
+}
+
+export function stagingOperations(wmsRoutes: readonly WmsWarehouseRoute[], assignments: StagingAssignmentRow[],
+  targetLaneByRoute: Map<string, string | null>, partial = false) {
+  const wmsByRoute = new Map(wmsRoutes.map(r => [r.routeNumber, r]));
   const wmsOperations: WmsRouteEditOp[] = [];
-  if (hasWmsContext) {
+  if (wmsRoutes.length) {
     const makeOp = (wms: WmsWarehouseRoute, phase: WmsRouteEditOp["phase"], stagingLocation: string): WmsRouteEditOp => ({
       phase,
       uid: wms.uid,
@@ -631,36 +671,5 @@ export function computeStagingPlan(options: {
     }
   }
 
-  const changedCount = assignments.filter((a) => a.status === "assign" || a.status === "move" || a.status === "clear").length;
-  const unchangedCount = assignments.filter((a) => a.status === "unchanged").length;
-
-  const links = assignments.flatMap(row => {
-    const route = byCode.get(row.routeCode);
-    const routeId = route?.routeId?.trim();
-    if (!routeId || !row.targetLane) return [];
-    const old = prior.get(routeId);
-    const truckNo = route?.resourceKey?.match(/3PLShakopee_(\d+)/i)?.[1];
-    const truck = pendingTruck(row.routeCode) ? row.routeCode : truckNo ? "TRUCK-" + truckNo : null;
-    return [{ routeId, truck: old?.truck ?? truck, routeCode: row.routeCode, lane: row.targetLane,
-      manual: (edited.has(row.routeCode) ||
-        (!!old?.manual && old.routeCode === row.routeCode && old.lane === row.targetLane)),
-      previousLane: old?.lane ?? null, previousCode: old?.routeCode ?? null }];
-  });
-  return {
-    pending, links, removed: previous.filter(r => !routeIds.has(r.routeId)),
-    doorZones: config.doorZones ?? {},
-    openLaneOrder,
-    assignments,
-    wmsOperations,
-    warnings,
-    summary: {
-      activeManifestRoutes: manifestByRoute.size,
-      lockedCount: assignments.filter(r => r.locked).length,
-      dynamicAssignedCount,
-      clearedCount,
-      changedCount,
-      unchangedCount,
-      overflowCount,
-    },
-  };
+  return wmsOperations;
 }

@@ -1,7 +1,8 @@
 import type { Prisma } from "@prisma/client";
 import type { ManifestRouteSummary } from "./manifests-core";
 import { isSameWarehouseDay } from "./pick-waves-manifest-core";
-import { computeStagingPlan, pendingTruck, stagingConfig, StagingLaneValidationError, type DispatchLane, type StagingEdit, type StagingPlanResult } from "./staging-lanes-core";
+import { dispatchLayout } from "./staging-editor";
+import { pendingTruck, stagingConfig, StagingLaneValidationError, type DispatchLane, type StagingEdit, type StagingPlanResult } from "./staging-lanes-core";
 import { requireReviewedPlan, reviewId } from "./staging-review";
 
 type Tx = Prisma.TransactionClient;
@@ -35,10 +36,10 @@ export async function dispatchPlan(tx: Tx, dispatchDate: string, manifest: Sourc
   const raw = Array.isArray(manifest.routesJson) ? manifest.routesJson as ManifestRouteSummary[] : [];
   const routes = approvedRoutes(raw, manifest.id, saved);
   const aliases = Object.fromEntries(routes.flatMap((r,i) => r.routeCode !== raw[i].routeCode ? [[raw[i].routeCode, r.routeCode]] : [])) as Record<string,string>;
-  const plan = computeStagingPlan({
+  const plan = dispatchLayout({
     config: stagingConfig(config), rules, edits, previous: saved.assignments,
     manifestRoutes: routes,
-  });
+  }, saved.manifestId === manifest.id);
   const current = saved.manifestId === manifest.id && !plan.removed.length && !plan.warnings.length &&
     plan.links.every(l => l.lane === l.previousLane && l.routeCode === l.previousCode);
   return {
@@ -69,7 +70,7 @@ export async function recordDispatch(tx: Tx, dispatchDate: string, manifestId: s
   const result = await tx.dispatchStaging.createMany({
     data: [{
       dispatchDate, revision, manifestId, savedBy: userId,
-      assignments: plan.links.map(({ routeId, routeCode, truck, lane, manual = false }) => ({ routeId, routeCode, truck, lane, manual })),
+      assignments: plan.links.map(({ routeId, routeCode, truck, lane, manual = false, exact = false }) => ({ routeId, routeCode, truck, lane, manual, exact })),
     }],
     skipDuplicates: true,
   });

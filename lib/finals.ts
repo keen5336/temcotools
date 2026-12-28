@@ -9,7 +9,8 @@ import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { normalizeManifestDate, type ManifestRouteSummary } from "@/lib/manifests-core";
 import { listManifestDates } from "@/lib/manifests";
 import { formatWmsDispatchDate, parseWmsRoutesPayload } from "@/lib/pick-waves-wms";
-import { computeStagingPlan, pendingTruck, parseWmsWarehouseRoutesPayload } from "@/lib/staging-lanes-core";
+import { dispatchLayout } from "./staging-editor";
+import { pendingTruck, parseWmsWarehouseRoutesPayload } from "@/lib/staging-lanes-core";
 import { ensureStagingLaneState } from "@/lib/staging-lanes";
 import {
   buildFinalsItemsFromManifest,
@@ -216,11 +217,11 @@ async function resolveLaneMapForManifest(options: {
   // 2. Fill any routes not yet mapped using saved Staging Lanes configuration & locks
   const { config, lanes: rules } = await ensureStagingLaneState();
   const routes = approvedRoutes(options.manifestRoutes, options.manifestId, saved);
-  const plan = computeStagingPlan({
+  const plan = dispatchLayout({
     rules,
     config,
     previous: saved.assignments, manifestRoutes: routes,
-  });
+  }, saved.manifestId === options.manifestId);
   if (local && plan.warnings.length) throw new FinalsError(plan.warnings[0], 409);
   for (const assignment of plan.assignments) {
     const code = assignment.routeCode.trim().toUpperCase();

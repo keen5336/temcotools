@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db/warehouse";
 import { saveTruckPlan } from "@/lib/dispatch-staging";
 import { normalizeManifestDate } from "@/lib/manifests-core";
+import { parseLayout } from "@/lib/staging-editor";
 import { parseStagingEdits } from "@/lib/staging-lanes-core";
 import { getSession } from "@/lib/auth";
 import { RelayError } from "@/lib/api-relay/model";
@@ -24,6 +25,8 @@ export async function POST(req: NextRequest) {
     const result = await buildLiveStagingPlan({
       owner: { userId: session.userId, sessionId: session.apiRelaySessionId ?? "" },
       dispatchDate: body.dispatchDate,
+      layout: parseLayout(body.layout),
+      arrange: body.arrange === true,
       edits: parseStagingEdits(body.edits),
       connectionId: typeof body.connectionId === "string" ? body.connectionId : undefined,
     });
