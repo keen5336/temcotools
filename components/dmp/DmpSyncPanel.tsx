@@ -6,7 +6,7 @@ import { dmpProgress, type DmpLaunch } from "@/lib/dmp-relay";
 import { lookupNames, parseLookup, type Lookup } from "@/lib/dmp-core";
 import type { SyncPlan, SyncProgress, SyncReport } from "@/lib/dmp-deliveries";
 
-type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number; targetedDates: number };
+type Preview = Omit<SyncPlan, "seeds"> & { digest: string; orders: number; physicalOrders: number; targetedDates: number };
 function notify(launch: DmpLaunch | null, state: Parameters<typeof dmpProgress>[1], run?: SyncProgress) {
   if (launch && window.opener && !window.opener.closed)
     window.opener.postMessage(dmpProgress(launch, state, run), launch.openerOrigin);
@@ -277,7 +277,8 @@ export default function DmpSyncPanel({ initialDispatch, launch, today, connectio
                 </div>
                 {plan.mode === "morning" && (
                   <p>
-                    {plan.orders} candidate orders from manifests, physical inventory, WMS and prior deliveries. Inventory
+                    {plan.orders} candidate orders from manifests, physical inventory, WMS and prior deliveries. Each of the {plan.physicalOrders} valid physical inventory orders gets a separate
+                    history and notes check, even if it appears in a date search. Inventory
                     sync · {plan.inventoryAt ? stamp(plan.inventoryAt) + " CT" : "none recorded"}.
                   </p>
                 )}
@@ -462,7 +463,8 @@ function Results({
   const rows = report.decisions.filter(
     ({ delivery: d, flag: f }) =>
       (!flag || flag === f) &&
-      [d.order, d.id, d.day, ...d.lines.flatMap((l) => [l.msn, l.model, l.sku, l.serial])]
+      [d.order, d.id, d.day, ...(d.returnChecks ?? []).map(r => r.request),
+        ...d.lines.flatMap((l) => [l.msn, l.model, l.sku, l.serial, l.relatedUnit?.request, ...(l.returnChecks?.map(r => r.request) ?? [])])]
         .join(" ")
         .includes(query.trim().toUpperCase()),
   );
@@ -477,6 +479,7 @@ function Results({
       <p className="text-xs">
         Inventory checkpoint · {report.inventoryAt ? stamp(report.inventoryAt) + " CT" : "none"} · Dates{" "}
         {run.dates.join(", ")}
+        {report.marsAt && <> · MARS export {stamp(report.marsAt)} CT</>}
       </p>
       {run.phase !== "complete" && (
         <p className="alert alert-warning">
@@ -566,7 +569,7 @@ function Results({
       </div>
       <input
         className="input w-full"
-        placeholder="Order, MSN, delivery ID, date, model, SKU or serial"
+        placeholder="Order, MSN, delivery ID, date, model, SKU, serial or MARS request"
         aria-label="Filter deliveries"
         value={query}
         onChange={(e) => {
@@ -591,18 +594,41 @@ function Results({
                   {l.quantity} × {l.model} · SKU {l.sku || "—"} · MSN {l.msn || "—"} · Serial{" "}
                   {l.serial || "—"}{l.status && " · " + l.status}
                   {l.cancelled && <strong className="text-error"> · Cancelled line</strong>}
+                  {l.returnChecks?.map(r => <span key={r.request} className="block font-medium">
+                    MARS #{r.request} · {r.state} {r.status} {r.reason}
+                  </span>)}
+                  {l.relatedUnit && <span className="block font-medium">
+                    {l.relatedUnit.kind} · Delivery #{l.relatedUnit.delivery} · MSN {l.relatedUnit.msn} · Serial {l.relatedUnit.serial}
+                  </span>}
                   {l.links?.map((link, n) => <span className="block font-medium" key={n}>
                     {[link.kind, link.order, link.delivery, link.line, link.serial].filter(Boolean).join(" · ")}
                   </span>)}
                 </p>
               ))}
+              {d.originalMsn && <p>Original MSN {d.originalMsn}</p>}
+              {d.returnChecks?.filter(r => !d.lines.some(l => l.model === r.model && l.serial === r.serial))
+                .map(r => <p className="text-xs" key={[r.request,r.serial].join("/")}>
+                  Order note outside these lines · MARS #{r.request} · {r.model} · Serial {r.serial} · {r.state}
+                </p>)}
               {d.links?.map((link, i) => <p className="font-medium" key={i}>
                 {[link.kind, link.order, link.delivery, link.line, link.serial].filter(Boolean).join(" · ")}
               </p>)}
               {!!d.reviewSignals?.length && <p>Review · {d.reviewSignals.join(", ")}</p>}
               {!!d.notes?.length && <details>
                 <summary className="cursor-pointer font-medium">Delivery notes ({d.notes.length})</summary>
-                {d.notes.map((note, i) => <p className="whitespace-pre-wrap py-2" key={i}>{note}</p>)}
+                {d.notes.map((note, i) => {
+                  const meta = d.noteMetadata?.[i];
+                  return <div key={i} className="border-t border-base-300 py-2">
+                    {meta && <p className="text-xs opacity-75">{[
+                      meta.label, meta.deliveryNoteType, meta.createTimeStamp,
+                      meta.lastUpdTimeStamp && meta.lastUpdTimeStamp !== meta.createTimeStamp && "Updated " + meta.lastUpdTimeStamp,
+                      meta.companyName, meta.lastUpdUserId, meta.poNumber && "PO " + meta.poNumber,
+                      meta.workOrderNo && "Work order " + meta.workOrderNo,
+                      meta.lineNumber && [meta.lineType, "Line " + meta.lineNumber].filter(Boolean).join(" "),
+                    ].filter(Boolean).join(" · ")}</p>}
+                    <p className="whitespace-pre-wrap">{note}</p>
+                  </div>;
+                })}
               </details>}
               {d.events.map((e, i) => (
                 <div key={i} className="text-xs">

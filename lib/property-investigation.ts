@@ -1,3 +1,4 @@
+import { linkReturns } from "./dmp-returns";
 import type { ResultRow } from "./property-reviews";
 import { applianceEvidence } from "./property-evidence";
 import { parseDeliveries, revisit, type Delivery } from "./dmp-deliveries";
@@ -28,6 +29,8 @@ function scanDay(at?: string) {
 // replacement or delivery, so a completed revisit alone cannot clear a unit.
 export function applianceFinding(row: ResultRow, deliveries: Delivery[], today: string): Finding {
   const evidence = applianceEvidence(row, deliveries, today);
+  if (evidence.returnRequests.length)
+    return hold("Verify DMP return #" + evidence.returnRequests.join(", #") + " against MARS before resolving.");
   if (evidence.canceled || evidence.cancellationReview)
     return hold("Verify cancellation, serial and MARS disposition before resolving.");
   const { latest, history, matches } = evidence;
@@ -226,7 +229,7 @@ export async function investigate(
           for (const r of group)
             add(r, details.get(r.identity) ?? hold("No unique Shakopee work order. Verify in STH."));
         } else {
-          const deliveries = parseDeliveries(await read.appliance(order), { kind: "order", query: order });
+          const deliveries = linkReturns(parseDeliveries(await read.appliance(order), { kind: "order", query: order }, true));
           for (const r of group) add(r, applianceFinding(r, deliveries, today));
         }
         continue;

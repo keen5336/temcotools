@@ -1,3 +1,4 @@
+import { returnHoldPrefix } from "./property-mars";
 import { applianceEvidence } from "./property-evidence";
 import { type Delivery } from "./dmp-deliveries";
 import type { AsnUnit } from "./wms-receiving";
@@ -31,6 +32,8 @@ export function labelPlan(
   const evidence = applianceEvidence({ ...item, serialNumber: serial }, deliveries, today);
   const { appointment, canceled, candidates, history, uncertain } = evidence;
   const labelSerial = serial;
+  if (evidence.returnRequests.length && canceled)
+    return hold(returnHoldPrefix + "Verify DMP request #" + evidence.returnRequests.join(", #") + " against MARS");
   if (canceled)
     return { labelKind: "mars", labelDate: "", labelSerial, labelReason: "DMP cancellation · send to MARS" };
   if (evidence.cancellationReview) return hold("Verify cancellation against the unit serial");

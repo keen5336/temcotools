@@ -1,3 +1,4 @@
+import { linkReturns } from "./dmp-returns";
 import { receipt } from "./property-receipt";
 import { Prisma, type PropertyUnit } from "@prisma/client";
 import { createHash } from "node:crypto";
@@ -306,9 +307,10 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
       const lanes = new Map(sources.assignments.map(a => [normalize(a.routeCode), a.targetLane ?? ""]));
       const orderHistory = new Map<string, string[]>();
       const evidence = new Map<string, Delivery[]>();
-      for (const d of deliveries) {
-        const key = normalize(d.orderNumber);
-        evidence.set(key, [...(evidence.get(key) ?? []), d.observation as Delivery]);
+      const enriched = linkReturns(deliveries.map(d => d.observation as Delivery), returns.mars!.rows);
+      for (const d of enriched) {
+        const key = normalize(d.order);
+        evidence.set(key, [...(evidence.get(key) ?? []), d]);
         orderHistory.set(key, [...(orderHistory.get(key) ?? []), d.day + " · " + (d.outcome || "Check DMP")]);
       }
       const run = await tx.propertyAudit.create({
@@ -409,7 +411,7 @@ export async function beginAudit(dispatch: string, digest: string, actor: string
           auditId: run.id,
           receipts,
           deliveries: Object.fromEntries(
-            [...evidence].map(([order, rows]) => [order, rows.map(d => ({ ...d, notes: [], events: [] }))]),
+            [...evidence].map(([order, rows]) => [order, rows.map(d => ({ ...d, notes: [], noteMetadata: [], events: [] }))]),
           ),
           unmatched: picks.items
             .filter((i) => !i.lpn)

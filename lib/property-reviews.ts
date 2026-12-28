@@ -366,13 +366,20 @@ export async function report(tx: Tx, id: string, view: "results" | "reconciliati
         [id, run.dispatchDate, line.route, line.lane, u.serialNumber, dmp.canceled]);
     }
     const match = !isSth && mars && marsEvidence(u, mars.rows, byOrder.get(u.orderNumber) ?? []);
+    const outstanding = dmp.returnRequests.filter(request => !match || !match.request.split(", ").includes(request));
+    if (outstanding.length) {
+      row.automatic = false;
+      row.eligible = false;
+      row.detail = "Verify DMP return #" + outstanding.join(", #") + " against MARS";
+      issue("return", row.detail, "Warehouse", [id, outstanding, u.serialNumber]);
+    }
     if (match) {
       row.marsRequest = match.request;
       row.automatic = false;
       row.eligible = false;
       row.detail = match.detail;
       const verify = conflict || !!ambiguous || match.kind === "review" || !!row.date || !!line?.route;
-      if (verify || (row.observed && match.kind === "departed")) {
+      if (!outstanding.length && (verify || (row.observed && match.kind === "departed"))) {
         issue("return", verify ? "Check MARS match and delivery" : "Scanned here · MARS reports departure",
           "Warehouse", [id, match.detail, row.observed, row.date, row.route, conflict]);
       }

@@ -1,3 +1,5 @@
+import { linkReturns, mergeNotes, readNotes, type NoteMetadata, type ReturnCheck, type UnitLink } from "./dmp-returns";
+import type { MarsReturn } from "./mars/sync";
 import { exceptionEvidence, reviewSignals, type ExceptionEvidence } from "./dmp-exceptions";
 import type { Pace, PacingStats } from "./dmp-pacing";
 import { z } from "zod";
@@ -61,6 +63,8 @@ const batch = z.array(
 );
 
 export type DmpLine = {
+  relatedUnit?: UnitLink;
+  returnChecks?: ReturnCheck[];
   status?: string;
   cancelled?: boolean;
   links?: Relationship[];
@@ -74,6 +78,9 @@ export type DmpLine = {
 };
 export type Delivery = {
   notes?: string[];
+  noteMetadata?: NoteMetadata[];
+  originalMsn?: string;
+  returnChecks?: ReturnCheck[];
   links?: Relationship[];
   id: string;
   order: string;
@@ -123,6 +130,7 @@ export type SyncProgress = {
 };
 export type Decision = { delivery: Delivery; flag: string; nextDay: string; reason: string };
 export type SyncReport = {
+  marsAt?: string;
   decisions: Decision[];
   issues: (Seed & { dmpDays?: string[] })[];
   recovered: { source: string; msn: string; order: string }[];
@@ -178,9 +186,9 @@ function normalize(r: z.infer<typeof record>, includeNotes: boolean): Delivery {
   return {
     id: r.referenceId,
     links: relationships(r, r.customerDetail, r.deliveryDetail, r.actionTask),
-    ...(includeNotes && Array.isArray(r.deliveryNoteList) && {
-      notes: r.deliveryNoteList.flatMap(n => typeof n?.deliveryNoteText === "string"
-        ? [n.deliveryNoteText.replaceAll("\0", "")] : []),
+    ...(includeNotes && Array.isArray(r.deliveryNoteList) && readNotes(r.deliveryNoteList)),
+    ...(typeof r.originalMSN === "string" && parseLookup("msn", r.originalMSN) && {
+      originalMsn: r.originalMSN.trim().toUpperCase(),
     }),
     order: r.customerDetail.custOrdId.toUpperCase(),
     day: r.deliveryDate,
@@ -291,7 +299,8 @@ export function combine(old: Delivery | undefined, fresh: Delivery, sameSync = f
   });
   return { ...fresh, lines, conflict,
     ...(!fresh.links?.length && old.links?.length && { links: old.links }),
-    ...(sameSync && old.notes?.length && { notes: [...new Set([...old.notes,...(fresh.notes ?? [])])] }) };
+    ...(sameSync && old.originalMsn && !fresh.originalMsn && { originalMsn: old.originalMsn }),
+    ...(sameSync && old.notes?.length && mergeNotes(old, fresh)) };
 }
 
 export function collapse(results: JobResult[]) {
@@ -328,6 +337,11 @@ export function followUps(plan: SyncPlan, results: JobResult[]): SyncTask[] {
       const alternate = alternateLookup(seed);
       if (alternate)
         queue.set(alternate.kind + ":" + alternate.query, { ...alternate, reason: "Invalid order number" });
+      continue;
+    }
+    // The day projection can match every serial but still omit the order notes.
+    if (plan.mode === "morning" && seed.reason === "Physical inventory") {
+      add(seed.order, "Physical inventory");
       continue;
     }
     const found = byOrder
@@ -442,8 +456,9 @@ function decision(d: Delivery, related: Delivery[], today: string): Decision {
   return result("Scheduled", "No completed delivery recorded.");
 }
 
-export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) {
-  const deliveries = collapse(jobs);
+export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[], mars?: MarsReturn[]) {
+  const deliveries = linkReturns(collapse(jobs), mars);
+  const checkedOrders = new Set(jobs.filter(j => j.kind === "order" && j.deliveries.length).map(j => j.query));
   const byOrder = new Map<string, Delivery[]>();
   for (const d of deliveries) {
     if (!byOrder.has(d.order)) byOrder.set(d.order, []);
@@ -495,6 +510,8 @@ export function report(plan: SyncPlan, jobs: JobResult[], deferred: SyncTask[]) 
     else if (!items.length) issues.push({ ...s, reason: "MSN unconfirmed" });
     else if ((s.serial || s.sku) && !items.some(d => d.lines.some(l => coversUnit(s, l))))
       issues.push({ ...s, reason: s.serial ? "Serial unconfirmed" : "Model unconfirmed" });
+    else if (plan.mode === "morning" && s.reason === "Physical inventory" && !checkedOrders.has(order))
+      issues.push({ ...s, reason: pending.has(order) ? "Awaiting order details" : "Order details unavailable" });
     else if (s.day && !items.some((d) => d.day === s.day))
       issues.push({
         ...s,

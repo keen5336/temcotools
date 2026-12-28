@@ -223,6 +223,8 @@ export function preview(plan: SyncPlan) {
   const { seeds, ...summary } = plan;
   return {
     ...summary,
+    physicalOrders: new Set(seeds.filter(s => s.reason === "Physical inventory" &&
+      parseLookup("order", s.order)).map(s => s.order)).size,
     orders: new Set(seeds.map((s) => s.order)).size,
     targetedDates: new Set(
       seeds.filter((s) => s.day && s.day >= plan.today && !plan.dates.includes(s.day) &&

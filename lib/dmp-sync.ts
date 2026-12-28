@@ -1,3 +1,4 @@
+import { reviewMars } from "./property-mars";
 import { Prisma, type DmpSyncJob } from "@prisma/client";
 import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
@@ -128,8 +129,10 @@ export async function readReport(id: string): Promise<SyncReport> {
   if (!run || (!run.finishedAt && run.phase !== "review")) throw new RelayError("Report unavailable.", 404);
   const plan = run.plan as SyncPlan;
   const deferred = run.deferred as SyncTask[];
+  const mars = await reviewMars(prisma, new Date(0), run.finishedAt ?? new Date());
   return {
-    ...report(plan, results(run.jobs), deferred),
+    ...report(plan, results(run.jobs), deferred, mars?.rows),
+    marsAt: mars?.at,
     inventoryAt: plan.inventoryAt,
     deferred,
     jobs: run.jobs.map((j) => ({

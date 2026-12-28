@@ -4,6 +4,7 @@ import { prisma } from "./db/warehouse";
 import { RelayError } from "./api-relay/model";
 import { parseLookup } from "./dmp-core";
 import { warehouseCalendarDay } from "./pick-waves-manifest-core";
+import { linkReturns } from "./dmp-returns";
 import type { Delivery } from "./dmp-deliveries";
 import type { AsnUnit } from "./wms-receiving";
 import { applyDirective, competing } from "./property-directives";
@@ -54,12 +55,12 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
         item,
         isSthUnit(item)
           ? []
-          : (
+          : linkReturns((
               await tx.dmpDelivery.findMany({
                 where: { orderNumber: item.orderNumber },
                 select: { observation: true },
               })
-            ).map((r) => r.observation as Delivery),
+            ).map((r) => r.observation as Delivery)),
         row?.asn as AsnUnit | null,
         today,
       );

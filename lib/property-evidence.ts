@@ -17,6 +17,12 @@ export function applianceEvidence(u: UnitKey, deliveries: Delivery[], day: strin
     msn = norm(u.trackingNumber),
     serial = norm(u.serialNumber);
   const history = deliveries.filter((d) => order && norm(d.order) === order);
+  // A return note can appear on the replacement delivery too. Never match
+  // it by the surrounding delivery, order, shared MSN or model alone.
+  const returnRequests = [...new Set(history.flatMap(d => (d.returnChecks ?? [])
+    .filter(r => serial && r.serial === serial && (r.model === sku || d.lines.some(l =>
+      l.serial === serial && l.sku === sku && l.model === r.model)))
+    .map(r => r.request)))];
   const candidates = history.flatMap((d) =>
     d.lines.flatMap((line) => {
       if (
@@ -72,7 +78,7 @@ export function applianceEvidence(u: UnitKey, deliveries: Delivery[], day: strin
   );
   const prior = matches.find((c) => c.d.outcome.startsWith("Delivered"));
   const exchange =
-    matches.some(c => c.line.links?.length || c.d.links?.length) || !!prior &&
+    matches.some(c => c.line.relatedUnit || c.line.links?.length || c.d.links?.length) || !!prior &&
     history.some(
       (d) =>
         d.lines.some((l) => norm(l.model) === "REVISIT") || candidates.some((c) => c.d === d && c.mismatch),
@@ -90,6 +96,7 @@ export function applianceEvidence(u: UnitKey, deliveries: Delivery[], day: strin
               ? "Verify canceled order against unit"
               : "No matching DMP delivery");
   return {
+    returnRequests,
     canceled,
     cancellationReview: !canceled && (cancellationConflict || cancels.length > 0),
     appointment,
