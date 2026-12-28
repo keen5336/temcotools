@@ -15,8 +15,17 @@ export default function WarehouseReview({ lanes, rows, byLane, busy, onMove }: {
   const [moving, setMoving] = useState("");
   const [hover, setHover] = useState("");
   const [notice, setNotice] = useState("");
+  // Undo, Clear board and Auto-arrange can replace the layout mid-selection.
+  const [previousRows, setPreviousRows] = useState(rows);
+  if (previousRows !== rows) {
+    setPreviousRows(rows);
+    setMoving("");
+    setHover("");
+    setNotice("");
+  }
   const selected = rows.find(r => r.routeCode === moving);
   const unassigned = rows.filter(r => !r.targetLane);
+  const manifest = unassigned.filter(r => r.onManifest);
   const outside = rows.filter(r => r.targetLane && !lanes.some(l => l.lane === r.targetLane));
   // Reserve the same space in every bay, even when several routes claim one slot.
   const capacity = Math.max(2, ...lanes.map(l => byLane.get(l.lane)?.length ?? 0));
@@ -79,10 +88,16 @@ export default function WarehouseReview({ lanes, rows, byLane, busy, onMove }: {
         : "Drag or tap a route, then choose a slot. Occupied slots swap.")}</span>
     </div>
     <div className="sl-tray" {...dropProps(null)}>
-      <button type="button" className="sl-park" disabled={busy || !selected?.targetLane} onClick={() => move(null)}>
-        {selected?.targetLane ? "Unassign " + moving : "Drop here to unassign"}
-      </button>
-      {unassigned.map(route)}
+      <div className="sl-tray-row">
+        <button type="button" className="sl-park" disabled={busy || !selected?.targetLane} onClick={() => move(null)}>
+          {selected?.targetLane ? "Unassign " + moving : "Drop here to unassign"}
+        </button>
+        {unassigned.filter(r => !r.onManifest).map(route)}
+      </div>
+      {!!manifest.length && <div className="sl-tray-row sl-manifest" role="group" aria-label="Unassigned manifest routes">
+        <strong>Manifest ({manifest.length})</strong>
+        {manifest.map(route)}
+      </div>}
     </div>
     {!!outside.length && <div className="tf-row"><strong>Other WMS locations</strong>{outside.map(route)}</div>}
     <WarehouseFloor lanes={lanes} renderLane={lane => {

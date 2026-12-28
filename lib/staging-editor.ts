@@ -27,6 +27,11 @@ export function moveRoute(rows: StagingAssignmentRow[], code: string, lane: stri
     r === occupants[0] ? {...r, targetLane: source.targetLane} : r);
 }
 
+// Keep the reviewed baseline so Undo and Save use the same diff as individual moves.
+export function clearBoard(rows: StagingAssignmentRow[]) {
+  return rows.map(r => r.targetLane ? {...r, targetLane: null} : r);
+}
+
 export function layoutChanges(rows: StagingAssignmentRow[]) {
   return rows.filter(r => r.currentLane !== r.targetLane)
     .map(r => ({routeCode: r.routeCode, lane: r.targetLane}));

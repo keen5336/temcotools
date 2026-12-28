@@ -1,6 +1,6 @@
 "use client";
 
-import { layoutChanges, type LaneMove } from "@/lib/staging-editor";
+import { clearBoard, layoutChanges, type LaneMove } from "@/lib/staging-editor";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { buildLiveStagingPlan, applyStagingPlanToWms } from "@/lib/staging-lanes";
@@ -137,6 +137,11 @@ export default function StagingLanesApplyClient({
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  function editLayout(next: StagingAssignmentRow[]) {
+    setHistory(h => [...h, {rows: next, warnings: []}]);
+    setError("");
+  }
+
   async function arrange() {
     if (!plan?.manifest || pending.current || receipt) return;
     pending.current = true;
@@ -212,7 +217,7 @@ export default function StagingLanesApplyClient({
               <p className="tf-muted" role="status">{receipt
                 ? (edits.length ? edits.length + " WMS routes updated" : "No WMS routes changed") + (receipt.manifest ? " · Layout saved in TemcoTools" : "")
                 : dirty ? edits.length + " WMS changes · " + edits.filter(r => !r.targetLane).length + " clears" + (local ? " · " + local + " local only" : "")
-                : draft ? "Auto-arrange found no changes to make." : "Warehouse Routes · Saving changes the live WMS settings."}</p>
+                : draft ? "No changes to the current layout." : "Warehouse Routes · Saving changes the live WMS settings."}</p>
             </div>
             {receipt ? <div className="tf-row">
               <button onClick={load}>Edit lanes</button>
@@ -220,6 +225,8 @@ export default function StagingLanesApplyClient({
             </div> : <div className="tf-row">
               {draft && <button disabled={!!busy} onClick={() => { setHistory(h => h.slice(0,-1)); setError(""); }}>Undo</button>}
               {history.length > 1 && <button disabled={!!busy} onClick={() => { setHistory([]); setError(""); }}>Reset</button>}
+              <button disabled={!!busy || !byLane.size} onClick={() => editLayout(clearBoard(rows))}
+                title="Move all routes to Unassigned in this preview">Clear board</button>
               <button disabled={!!busy || !plan.manifest} onClick={arrange}>Auto-arrange</button>
               <button className="tf-primary" disabled={!!busy || plan.previewOnly || !!collisions.length || (!dirty && !plan.needsSave)}
                 onClick={save}>{edits.length || (!dirty && !plan.needsSave) ? "Save to WMS" : local ? "Save local lanes only" : "Use current WMS lanes"}</button>
@@ -240,7 +247,7 @@ export default function StagingLanesApplyClient({
               <b>{lane.replace(/^STG-/, "")}</b> {occupants.map(r => r.routeCode).join(" + ")}
             </span>)}
           </div>}
-          {!receipt && !!missing.length && <p className="tf-notice">{missing.length} manifest routes still need a lane. Unassigned routes will still need lanes before the audit or Finals.</p>}
+          {!receipt && !!missing.length && <p className="tf-notice">{missing.length} manifest {missing.length === 1 ? "route needs" : "routes need"} a lane before the audit or Finals.</p>}
           {!receipt && !!localOnly.length && <p className="tf-notice">No WMS route match for {localOnly.map(r => r.routeCode).join(", ")}. These lanes stay in TemcoTools. Refresh after publication.</p>}
           {dirty && <details><summary>View {changed.length} {changed.length === 1 ? "change" : "changes"} before saving</summary>
             {changed.map(r => <p key={r.routeCode}>{r.routeCode} · {r.currentLane || "Unassigned"} → {r.targetLane || "Unassigned"}{!r.wmsUid && " · Local only"}</p>)}
@@ -248,7 +255,7 @@ export default function StagingLanesApplyClient({
           </details>}
           {!receipt && !!warnings.length && !collisions.length && <div className="tf-notice">{warnings.map(w => <p key={w}>{w}</p>)}</div>}
           <WarehouseReview key={plan.reviewId + "-" + !!receipt} lanes={plan.lanes} rows={rows} byLane={byLane} busy={!!busy || !!receipt}
-            onMove={next => { setHistory(h => [...h, {rows: next, warnings: []}]); setError(""); }}/>
+            onMove={editLayout}/>
           {!!issues.length && <details open={!!receipt}>
             <summary>Dispatch Board · {issues.length} checks outstanding{dirty && " before changes"}</summary>
             {issues.map(issue => <p key={issue}>{issue}</p>)}

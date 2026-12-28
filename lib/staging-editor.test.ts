@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dispatchLayout, editorPlan, layoutChanges, manualBoardIssues, moveRoute, parseLayout } from "./staging-editor";
+import { clearBoard, dispatchLayout, editorPlan, layoutChanges, manualBoardIssues, moveRoute, parseLayout } from "./staging-editor";
 import { parseWmsWarehouseRoutesPayload, stagingConfig } from "./staging-lanes-core";
 import { requireReviewedPlan, unverifiedRoutes } from "./staging-review";
 
@@ -113,4 +113,35 @@ test("no phantom locked driver in local plans, no assignment to a vacant reserve
   const override=moveRoute(proposed.assignments,"SH02","STG-12-A");
   assert.equal(editorPlan(input,layoutChanges(override)).assignments.find(r=>r.routeCode==="SH02")?.targetLane,"STG-12-A");
   assert.equal(input.rules[3].lockedRoute,"SH35");
+});
+
+test("Clear board parks every route without losing the reviewed layout or clearing already empty WMS records", () => {
+  for (const input of [manual, manifest]) {
+    const original = editorPlan(input, []).assignments;
+    const draft = moveRoute(original, "SH02", "STG-11-A");
+    const cleared = clearBoard(draft);
+    assert.ok(cleared.every(r => r.targetLane === null));
+    assert.equal(draft[2].targetLane, "STG-11-A");
+    assert.deepEqual(cleared.map(r => [r.routeCode, r.currentLane, r.onManifest]),
+      original.map(r => [r.routeCode, r.currentLane, r.onManifest]));
+    const saved = editorPlan(input, layoutChanges(cleared));
+    assert.deepEqual(saved.wmsOperations.map(o => [o.routeNumber, o.stagingLocation, o.deluxingLocation]),
+      [["SH01","","KEEP"], ["SH21","","KEEP"], ["SH04","","KEEP"]]);
+    assert.ok(saved.links.every(link => link.lane === ""));
+    assert.doesNotThrow(() => requireReviewedPlan("id","id",saved,true));
+  }
+});
+
+test("Clear board includes both occupants, other WMS locations and local trucks", () => {
+  const input = {...manifest,
+    manifestRoutes:[...manifest.manifestRoutes,{routeCode:"TRUCK-10",routeId:"10",driverName:null,totalDistance:null}],
+    previous:[{routeCode:"TRUCK-10",routeId:"10",truck:"TRUCK-10",lane:"STG-9-A"}],
+    wmsRoutes:wmsRoutes.map(w => w.routeNumber === "SH04" ? {...w, stagingLocation:"OTHER"} : w)};
+  const rows = editorPlan(input, []).assignments;
+  assert.equal(rows.filter(r => r.targetLane === "STG-9-A").length,2);
+  const saved = editorPlan(input,layoutChanges(clearBoard(rows)));
+  assert.equal(saved.warnings.length,0);
+  assert.ok(saved.assignments.every(r => r.targetLane === null));
+  assert.equal(saved.wmsOperations.length,3);
+  assert.ok(saved.wmsOperations.every(o => o.stagingLocation === "" && o.routeNumber !== "TRUCK-10"));
 });
