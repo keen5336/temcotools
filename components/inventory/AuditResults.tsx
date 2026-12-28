@@ -485,13 +485,6 @@ export default function AuditResults({ initial, manager, aiRevision, reconcile =
           </div>
         </section>
       )}
-      {reconcile && manager && aiRevision && data.current && reconciliation.remaining > 0 && (
-        <Investigator revision={aiRevision} report={data} disabled={busy || pending || checkingNow}
-          refresh={() => update()} inspect={row => {
-            setTab("Needs review"); search(""); select(row.identity);
-            requestAnimationFrame(() => document.getElementById("review-" + row.version)?.scrollIntoView({block:"start"}));
-          }} />
-      )}
       {reconcile && data.current && reconciliation.remaining > 0 && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-primary/25 bg-base-100 p-4 no-paper">
           <div className="space-y-1 text-sm">
@@ -751,6 +744,10 @@ export default function AuditResults({ initial, manager, aiRevision, reconcile =
             </article>
             {selected === r.identity && (
               <div className="no-paper px-3 pb-3">
+                {reconcile && manager && aiRevision && data.current && r.needsAnswer && (
+                  <Investigator key={JSON.stringify([aiRevision,r.version,r.finding?.at])}
+                    id={data.id} row={r} revision={aiRevision} disabled={busy || pending || checkingNow} refresh={() => update()} />
+                )}
                 <Editor
                   key={r.version}
                   r={r}

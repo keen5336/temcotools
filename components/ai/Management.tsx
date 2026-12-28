@@ -172,12 +172,12 @@ export default function Management({ initial }: { initial: Dashboard }) {
             </label>
           </div>
           <p className="text-sm">
-            Uses the audit snapshot and saved delivery checks. A manager or administrator must approve each change.
+            Reviews one selected unit using connected order lookups, saved scans and the latest MARS sync. A person must approve every change.
           </p>
           {controls(true)}
           <div className="flex flex-wrap items-center gap-5">
             <label className="flex gap-2 items-center">
-              Per batch (USD)
+              Per recommendation (USD)
               <input
                 className="input input-bordered w-28"
                 type="number"
@@ -207,7 +207,7 @@ export default function Management({ initial }: { initial: Dashboard }) {
             />
           </label>
           <p className="text-sm">
-            These instructions go to OpenRouter with every batch of up to 16 items. Use general guidance only. Keep
+            These instructions go to OpenRouter with each recommendation. Use general guidance only. Keep
             names, identifiers, notes and secrets out.
           </p>
         </section>

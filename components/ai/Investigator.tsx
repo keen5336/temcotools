@@ -1,222 +1,168 @@
 "use client";
-import { useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { approve, investigate } from "@/app/admin/ai/actions";
-import type { Advice, Choice } from "@/lib/ai/policy";
-import type { ReviewReport, ResultRow } from "@/lib/property-reviews";
+import type { Advice } from "@/lib/ai/policy";
+import type { ResultRow } from "@/lib/property-reviews";
 
-type Draft = Advice & { run: string; model: string; selected: boolean };
+const choices = {
+  dock: "Send to Worklist for a dock check",
+  resolve: "Resolve after verifying delivery",
+  review: "Keep open for review",
+};
+type Recommendation = Advice & { run: string; at: string; model: string };
 export default function Investigator({
-  report,
+  id,
+  row,
   revision,
   disabled,
   refresh,
-  inspect,
 }: {
-  report: ReviewReport;
+  id: string;
+  row: ResultRow;
   revision: string;
   disabled: boolean;
   refresh: () => Promise<void>;
-  inspect: (row: ResultRow) => void;
 }) {
-  const [items, set] = useState<Draft[]>([]),
-    [busy, wait] = useState(""),
-    [error, warn] = useState(""),
-    [status, tell] = useState(""),
-    [open, show] = useState(false);
-  const stop = useRef(false);
-  const rows = new Map(report.rows.filter((r) => r.needsAnswer).map((r) => [r.version, r]));
-  const drafts = items.flatMap((i) => {
-    const row = rows.get(i.version);
-    return row && (row.finding?.at ?? "") === i.findingAt ? [{ ...i, row }] : [];
-  });
-  const selected = drafts.filter((i) => i.selected);
-  const blocked = !!busy || disabled;
-  const edit = (version: string, patch: Partial<Draft>) =>
-    set((prev) => prev.map((i) => (i.version === version ? { ...i, ...patch } : i)));
-  async function load(run: boolean) {
+  const [item, set] = useState<Recommendation | null>(null);
+  const [note, edit] = useState(""),
+    [busy, wait] = useState("Checking saved recommendation…"),
+    [error, warn] = useState("");
+  const { identity, version } = row;
+  const findingAt = row.finding?.at ?? "";
+  useEffect(() => {
+    let active = true;
+    investigate(id, revision, { mode: "saved", identity, version, findingAt })
+      .then((r) => {
+        if (!active) return;
+        if (r.ok) {
+          set(r.value);
+          edit(r.value?.explanation ?? "");
+        } else warn(r.error);
+      })
+      .catch(() => {
+        if (active) warn("Could not load saved advice. Reopen the item.");
+      })
+      .finally(() => {
+        if (active) wait("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, revision, identity, version, findingAt]);
+  async function run() {
+    if (
+      item &&
+      note !== item.explanation &&
+      !window.confirm("Replace your edited note with a new recommendation?")
+    )
+      return;
+    wait("Checking order records and preparing a recommendation…");
     warn("");
-    tell("");
-    show(true);
-    stop.current = false;
     try {
-      let count = 0;
-      do {
-        wait(run ? "Investigating batch " + ++count + "…" : "Loading…");
-        const r = await investigate(report.id, revision, run);
-        if (!r.ok) {
-          warn(r.error);
-          break;
-        }
-        const { items, remaining } = r.value;
-        set((old) =>
-          items.map(
-            (i) => old.find((d) => d.version === i.version && d.run === i.run) ?? { ...i, selected: false },
-          ),
-        );
-        tell(items.length + " recommendations · " + remaining + " left to investigate");
-        if (!run || !remaining || stop.current) break;
-      } while (true);
+      const r = await investigate(id, revision, {
+        mode: "run",
+        identity,
+        version,
+        findingAt,
+        replaceRun: item?.run,
+      });
+      if (!r.ok) {
+        warn(r.error);
+        return;
+      }
+      set(r.value);
+      edit(r.value?.explanation ?? "");
     } catch {
-      warn("Connection interrupted. Load saved recommendations to check progress.");
+      warn("Connection interrupted. Reopen this item to check for a saved result.");
     } finally {
       wait("");
     }
   }
-  async function apply(list: typeof drafts) {
-    const docks = list.filter((i) => i.choice === "dock").length;
+  async function apply() {
     if (
-      !list.length ||
-      list.some((i) => i.choice === "review" || !i.explanation.trim()) ||
+      !item ||
+      item.choice === "review" ||
+      !note.trim() ||
       !window.confirm(
-        "Send " +
-          docks +
-          " to Worklist for a dock check and resolve " +
-          (list.length - docks) +
-          "? Your decision and notes will be recorded.",
+        choices[item.choice] +
+          " for " +
+          (row.lpn || row.orderNumber || "this item") +
+          "? Your decision and note will be recorded.",
       )
     )
       return;
+    wait("Recording your decision…");
     warn("");
-    tell("");
-    let done = 0;
     try {
-      for (const i of list) {
-        wait("Saving " + (done + 1) + " of " + list.length + "…");
-        const result = await approve(report.id, revision, {
-          run: i.run,
-          identity: i.row.identity,
-          version: i.version,
-          choice: i.choice,
-          note: i.explanation,
-        });
-        if (!result.ok) {
-          warn(result.error);
-          break;
-        }
-        done++;
+      const r = await approve(id, revision, { run: item.run, identity, version, choice: item.choice, note });
+      if (!r.ok) {
+        warn(r.error);
+        return;
       }
-    } catch {
-      warn("Connection interrupted. Check the refreshed results before continuing.");
-    } finally {
-      tell(done + " decisions saved.");
       await refresh();
+    } catch {
+      warn("Connection interrupted. Refresh reconciliation before trying again.");
+    } finally {
       wait("");
     }
   }
   return (
-    <section className="rounded-xl border border-primary/30 bg-base-100 p-4 no-paper space-y-3">
-      <div className="flex flex-wrap gap-3 items-center justify-between">
+    <fieldset
+      disabled={disabled || !!busy}
+      className="rounded-xl border border-primary/30 bg-base-200 p-4 space-y-3 mb-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-bold">Reconciliation Investigator</h2>
-          <p className="text-sm">AI reviews saved evidence. You decide what to send to Worklist or resolve.</p>
-        </div>
-        <div className="flex gap-2 flex-wrap">
-          <button
-            className="btn btn-sm btn-ghost"
-            disabled={blocked}
-            onClick={() => (open ? show(false) : load(false))}
-          >
-            {open ? "Collapse" : "View saved"}
-          </button>
-          <button className="btn btn-sm btn-primary" disabled={blocked} onClick={() => load(true)}>
-            Investigate outstanding items
-          </button>
-        </div>
-      </div>
-      {open && (
-        <>
-          <p className="text-sm opacity-75">
-            Uses the audit snapshot and saved delivery checks. Only structured facts and note signals go to
-            OpenRouter. Unchanged results are reused.
+          <h3 className="font-bold text-base">AI recommendation</h3>
+          <p>
+            Check this order in connected WMS and {row.kind === "STH" ? "Ship to Home" : "DMP"} tabs, plus saved
+            scans and MARS. No changes until you confirm.
           </p>
-          <div role="status" className="flex flex-wrap gap-2 items-center text-sm">
-            {busy || status}
-            {busy.startsWith("Investigating") && (
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  stop.current = true;
-                  tell("Stopping after this batch.");
-                }}
-              >
-                Stop after batch
-              </button>
-            )}
-            {selected.length > 0 && (
-              <button
-                className="btn btn-sm btn-primary ml-auto"
-                disabled={blocked || selected.some((i) => !i.explanation.trim())}
-                onClick={() => apply(selected)}
-              >
-                Approve selected ({selected.length})
-              </button>
-            )}
-          </div>
-          {error && (
-            <p role="alert" className="alert alert-error">
-              {error}
-            </p>
-          )}
-          <div className="max-h-[65vh] overflow-auto divide-y divide-base-300">
-            {drafts.map((i) => (
-              <fieldset key={i.run + i.version} disabled={blocked} className="py-4 grid md:grid-cols-2 gap-3">
-                <div className="space-y-2 text-sm break-words">
-                  <b>
-                    {i.row.orderNumber || "Unknown order"} · {i.row.sku} · {i.row.lpn || "No LPN"}
-                  </b>
-                  <p>{i.row.issues.find((a) => a.topic === i.topic)?.reason}</p>
-                  <p>{i.evidence.join(" · ")}</p>
-                  {i.row.finding && <p>{i.row.finding.note}</p>}
-                  <button className="link" onClick={() => inspect(i.row)}>
-                    Review item in detail
-                  </button>
-                </div>
-                <div className="space-y-2">
-                  <div className="text-xs opacity-75">Suggested by {i.model}</div>
-                  <select
-                    className="select select-sm select-bordered w-full"
-                    aria-label="Proposed action"
-                    value={i.choice}
-                    onChange={(e) => edit(i.version, { choice: e.target.value as Choice, selected: false })}
-                  >
-                    <option value="review">Leave open for review</option>
-                    <option value="dock">Send to Worklist · Dock check</option>
-                    {i.mayResolve && <option value="resolve">Resolve after verifying delivery</option>}
-                  </select>
-                  <textarea
-                    className="textarea textarea-bordered w-full"
-                    rows={3}
-                    aria-label="Review note"
-                    value={i.explanation}
-                    maxLength={800}
-                    onChange={(e) => edit(i.version, { explanation: e.target.value })}
-                  />
-                  {i.choice !== "review" && (
-                    <div className="flex items-center gap-3 justify-between">
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={i.selected}
-                          className="checkbox checkbox-sm"
-                          onChange={(e) => edit(i.version, { selected: e.target.checked })}
-                        />
-                        Select
-                      </label>
-                      <button
-                        className="btn btn-sm btn-outline"
-                        disabled={!i.explanation.trim()}
-                        onClick={() => apply([i])}
-                      >
-                        Approve this item
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </fieldset>
-            ))}
-          </div>
-        </>
+        </div>
+        <button className="btn btn-primary btn-sm" onClick={run}>
+          {item ? "Check again" : "Get recommendation"}
+        </button>
+      </div>
+      {busy && <p role="status">{busy}</p>}
+      {error && (
+        <p role="alert" className="alert alert-error">
+          {error}
+        </p>
       )}
-    </section>
+      {item && (
+        <div className="space-y-2 border-t border-base-300 pt-3">
+          <div className="text-xs opacity-70">
+            {item.model} · {new Date(item.at).toLocaleString("en-US", { timeZone: "America/Chicago" })} CT
+          </div>
+          <p className="font-semibold text-base">{choices[item.choice]}</p>
+          <p>{item.explanation}</p>
+          <ul className="grid gap-1 sm:grid-cols-2">
+            {item.evidence.map((v, i) => (
+              <li className="break-words" key={i}>
+                · {v}
+              </li>
+            ))}
+          </ul>
+          {item.choice !== "review" && (
+            <>
+              <label className="block">
+                Decision note
+                <textarea
+                  value={note}
+                  onChange={(e) => edit(e.target.value)}
+                  maxLength={800}
+                  rows={2}
+                  className="textarea textarea-bordered w-full mt-1"
+                />
+              </label>
+              <button className="btn btn-sm btn-outline" disabled={!note.trim() || !!error} onClick={apply}>
+                {item.choice === "resolve" ? "Confirm resolution" : "Confirm dock check"}
+              </button>
+            </>
+          )}
+          <p className="text-xs opacity-75">Use the regular review options below to choose a different action.</p>
+        </div>
+      )}
+    </fieldset>
   );
 }

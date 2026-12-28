@@ -10,8 +10,8 @@ import { marsEvidence, reviewMars } from "./property-mars";
 type Tx = Prisma.TransactionClient;
 const sleep = () => new Promise<void>((resolve) => setTimeout(resolve, 350));
 
-async function connectedReader(owner: RelayOwner): Promise<Reader> {
-  const connections = await relayConnections(owner);
+export async function connectedReader(owner: RelayOwner, available?: Awaited<ReturnType<typeof relayConnections>>): Promise<Reader> {
+  const connections = available ?? await relayConnections(owner);
   function connection(source: string) {
     const c = connections.find((c) => c.relayId === source && c.ready && !c.sleeping);
     if (!c) throw new SourceUnavailable();

@@ -2,11 +2,11 @@
 
 import { z } from "zod";
 import { requireAdmin, requireManager } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { orderContext } from "@/lib/ai/order";
 import { reviewReport, recordReview } from "@/lib/property-reviews";
-import type { Delivery } from "@/lib/dmp-deliveries";
+
 import { access, dashboard, execute, lastRecommendations, save } from "@/lib/ai/service";
-import { batchSize, facts, sample } from "@/lib/ai/investigator";
+import { sample } from "@/lib/ai/investigator";
 import { AiError, policy } from "@/lib/ai/policy";
 
 async function safe<T>(work: () => Promise<T>) {
@@ -42,37 +42,35 @@ async function allowed(role: string, revision: string) {
   if (!config.enabled || config.revision !== revision)
     throw new AiError("Investigator unavailable or settings changed. Refresh the page.");
 }
-export async function investigate(id: string, revision: string, run: boolean) {
+
+const request = z.strictObject({
+  identity: z.string().min(1).max(2000),
+  version: z.string().length(64),
+  findingAt: z.string().max(50),
+  mode: z.enum(["saved", "run"]),
+  replaceRun: z.string().uuid().optional(),
+});
+export async function investigate(id: string, revision: string, input: unknown) {
   const actor = await requireManager();
   return safe(async () => {
     await allowed(actor.role, revision);
+    const target = request.parse(input);
     const report = await reviewReport(key.parse(id), "reconciliation");
-    if (!report.current || !report.available) throw new AiError("Choose today’s latest completed count.");
-    const open = report.rows.filter((r) => r.needsAnswer);
-    const valid = new Map(open.map((r) => [r.version, r.finding?.at ?? ""]));
-    const items = (await lastRecommendations(id, revision)).filter((i) => valid.get(i.version) === i.findingAt);
-    const done = new Set(items.map((i) => i.version));
-    const queue = open.filter((r) => !done.has(r.version));
-    if (run === true && queue.length) {
-      const snap = await prisma.propertyReviewSnapshot.findUniqueOrThrow({
-        where: { auditId: id },
-        select: { deliveries: true },
-      });
-      const history = (snap.deliveries ?? {}) as Record<string, Delivery[]>;
-      const inputs = queue
-        .slice(0, batchSize)
-        .map((r, i) =>
-          facts(
-            r,
-            r.kind === "Appliance" && Array.isArray(history[r.orderNumber]) ? history[r.orderNumber] : [],
-            report.day,
-            i,
-          ),
-        );
-      const result = await execute(actor, id, inputs, revision);
-      items.push(...result.items.map((i) => ({ ...i, run: result.run, model: result.model })));
-    }
-    return { items, remaining: open.length - items.length };
+    const row = report.rows.find((r) => r.identity === target.identity && r.version === target.version);
+    if (!report.current || !report.available || !row?.needsAnswer || target.findingAt !== (row.finding?.at ?? ""))
+      throw new AiError("This discrepancy changed. Refresh reconciliation before continuing.");
+    const saved = (await lastRecommendations(id, revision)).find(
+      (a) => a.version === row.version && a.findingAt === target.findingAt,
+    );
+    if (target.mode === "saved") return saved ?? null;
+    if (saved?.run !== target.replaceRun)
+      throw new AiError("A newer recommendation is available. Reopen this item.");
+    const owner = actor.apiRelaySessionId
+      ? { userId: actor.userId, sessionId: actor.apiRelaySessionId }
+      : undefined;
+    const context = await orderContext(report, row, owner);
+    const result = await execute(actor, id, [context], revision, undefined, target.replaceRun);
+    return { ...result.items[0], run: result.run, model: result.model, at: result.at };
   });
 }
 const approval = z.strictObject({
@@ -95,8 +93,16 @@ export async function approve(id: string, revision: string, input: unknown) {
     const suggestion = (await lastRecommendations(key.parse(id), revision)).find(
       (a) => a.version === action.version && a.run === action.run,
     );
-    if (!suggestion || (action.choice === "resolve" && !suggestion.mayResolve))
+    if (
+      !suggestion ||
+      suggestion.choice !== action.choice ||
+      (action.choice === "resolve" && !suggestion.mayResolve)
+    )
       throw new AiError("This recommendation is unavailable. Refresh before continuing.");
+    if (action.choice === "resolve" && Date.now() - Date.parse(suggestion.at) > 300000)
+      throw new AiError(
+        "Refresh the recommendation before resolving. Delivery evidence is over five minutes old.",
+      );
     await recordReview(
       {
         view: "reconciliation",

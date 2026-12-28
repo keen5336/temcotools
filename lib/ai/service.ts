@@ -83,16 +83,16 @@ export async function access(role: string) {
 }
 export async function lastRecommendations(auditId: string, revision: string, db: Reader = prisma) {
   const rows = await db.aiRun.findMany({
-    where: { site, auditId, revision, status: "Complete" },
+    where: { site, auditId, revision, status: "Complete", feature: "Order recommendation" },
     orderBy: { createdAt: "desc" },
-    select: { id: true, model: true, result: true },
+    select: { id: true, model: true, result: true, createdAt: true },
   });
   const seen = new Set<string>();
   return rows.flatMap((r) =>
     (r.result as Advice[]).flatMap((a) => {
       if (seen.has(a.version + "|" + a.findingAt)) return [];
       seen.add(a.version + "|" + a.findingAt);
-      return [{ ...a, run: r.id, model: r.model }];
+      return [{ ...a, run: r.id, model: r.model, at: r.createdAt.toISOString() }];
     }),
   );
 }
@@ -103,7 +103,9 @@ export async function execute(
   inputs: Input[],
   revision: string,
   gateway = { models, complete, hasKey },
+  replaceRun?: string,
 ) {
+  if (inputs.length !== 1) throw new AiError("Choose a single item to investigate.");
   if (!gateway.hasKey()) throw new AiError("OpenRouter is not configured.");
   const config = await current();
   if (config.revision !== revision) throw new AiError("AI settings changed. Refresh first.");
@@ -133,13 +135,16 @@ export async function execute(
       throw new AiError("An investigation is already running. Refresh in a minute.");
     if (auditId) {
       const cached = await lastRecommendations(auditId, revision, tx);
-      if (inputs.some((i) => cached.some((a) => a.version === i.version && a.findingAt === i.findingAt)))
+      if (
+        cached.find((a) => a.version === inputs[0].version && a.findingAt === inputs[0].findingAt)?.run !==
+        replaceRun
+      )
         throw new AiError("Another reviewer finished these items. Load saved recommendations.");
     }
     return tx.aiRun.create({
       data: {
         site,
-        feature: auditId ? "Reconciliation" : "Connection test",
+        feature: auditId ? "Order recommendation" : "Connection test",
         actor: actor.displayName,
         actorId: actor.userId,
         revision,
@@ -168,7 +173,7 @@ export async function execute(
         result: items,
       },
     });
-    return { items, run: run.id, model: route.id, cost: bill.cost };
+    return { items, run: run.id, model: route.id, cost: bill.cost, at: run.createdAt.toISOString() };
   } catch (e) {
     await prisma.aiRun.updateMany({
       where: { id: run.id, status: "Running" },

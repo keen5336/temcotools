@@ -679,6 +679,11 @@ export async function recordReview(input: ReviewInput, actor: { id: string; role
         throw new RelayError("This item is no longer awaiting review.", 409);
       if (input.findingAt !== undefined && input.findingAt !== (row.finding?.at ?? ""))
         throw new RelayError("Delivery evidence changed. Refresh and review it before accepting.", 409);
+      if (input.requireCurrent && choice==="resolve") {
+        const {validateChecks}=await import("./property-checks");
+        const [check]=await validateChecks(tx,data,[{identity,version,lpn:row.lpn,action:"candidate",note:""}],new Date());
+        if (check?.action!=="candidate")throw new RelayError("Warehouse evidence changed. Check the unit again.",409);
+      }
       if (row.lpn)
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${row.lpn}, 7124))`;
       const issue = row.issues.find((i) => i.topic === topic);

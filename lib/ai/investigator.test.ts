@@ -145,12 +145,59 @@ test(
     const read = () => reviewReport(id, "reconciliation");
     const report = await read();
     const row = report.rows.find((r) => r.lpn === "LP1")!;
-    const input = facts(row, [], report.day, 0);
+    const { orderContext } = await import("./order");
+    const input = await orderContext(report, row);
+    assert.equal(input.evidence.order.warehouse.live, false);
+    assert.equal(input.evidence.mayResolve, false);
+    const delivery = {
+      day: "2026-01-01",
+      scheduled: "2026-01-01",
+      order: "TEST1",
+      id: "PRIVATE",
+      notes: ["PRIVATE"],
+      events: [],
+      reviewSignals: ["location problem", "PRIVATE"],
+      outcome: "Missed with attempt",
+      lines: [
+        { model: "TEST", quantity: 1, serial: "TEST123" },
+        { model: "TEST", quantity: 1, serial: "PRIVATE" },
+      ],
+    } as unknown as Delivery;
+    const fresh = await orderContext(report, row, undefined, async () => ({
+      appliance: [delivery],
+      wms: [
+        {
+          lpn: "LP1",
+          orderNumber: "TEST1",
+          sku: "TEST",
+          trackingNumber: "MS1",
+          status: "Delivered",
+          receivedDate: "",
+          description: "PRIVATE",
+          vendor: "PRIVATE",
+        },
+      ],
+    }));
+    assert.equal(fresh.evidence.order.warehouse.selectedLabelFound, true);
+    assert.deepEqual(
+      fresh.evidence.order.delivery.attempts[0].matchingModel.map((l) => l.serial),
+      ["same", "different"],
+    );
+    assert.equal(fresh.evidence.mayResolve, false);
+    assert.doesNotMatch(JSON.stringify(fresh.evidence), /PRIVATE|TEST123|TEST1|LP1|MS1|Delivered/);
+    assert.deepEqual(fresh.evidence.noteSignals, ["location problem"]);
+    const shipment = await orderContext(report, { ...row, kind: "STH" }, undefined, async () => ({ sth: [] }));
+    assert.equal(shipment.evidence.order.delivery.source, "Ship to Home");
+    assert.equal(shipment.evidence.order.delivery.found, 0);
+    await assert.rejects(execute(actor, id, [input, input], "base", mock), /single item/);
     const result = await execute(actor, id, [input], "base", mock);
     assert.equal(result.items[0].choice, "review");
     assert.equal((await lastRecommendations(id, "base"))[0].version, row.version);
     assert.equal((await read()).reconciliation.remaining, report.reconciliation.remaining);
     await assert.rejects(execute(actor, id, [input], "base", mock), /Another reviewer/);
+    const rechecked = await execute(actor, id, [fresh], "base", mock, result.run);
+    assert.equal((await lastRecommendations(id, "base"))[0].run, rechecked.run);
+    await assert.rejects(execute(actor, id, [fresh], "base", mock, result.run), /Another reviewer/);
     const reviewer = { id: "test", name: "Test", role: "manager" };
     const command = {
       id,
