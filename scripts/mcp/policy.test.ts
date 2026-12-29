@@ -72,7 +72,7 @@ test("job roles can be set independently and warehouse progress is read-only", (
   const update = (jobRole: string) => action("users.update").schema.safeParse({
     params: { id: "fixture" }, body: { expectedAuthVersion: 1, jobRole },
   }).success;
-  assert.ok(update("warehouse") && update("office") && update("unassigned"));
+  assert.ok(update("warehouse") && update("office") && update("driver_manager") && update("unassigned"));
   assert.ok(!update("admin"));
   const summary = action("progress.today");
   assert.equal(summary.mode, "read");

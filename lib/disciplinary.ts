@@ -64,7 +64,7 @@ export type Employee = {
 };
 export type Review = {
   id: string;
-  incident: Incident;
+  incidents: Incident[];
   state: "Draft" | "Ready" | "Handled" | "Dismissed";
   revision: number;
   draft: Draft;
@@ -72,7 +72,11 @@ export type Review = {
   updatedAt: string;
   updatedBy: string;
 };
-export type Board = { employees: Employee[]; cases: Review[] };
+export type Board = {
+  employees: Employee[];
+  cases: Review[];
+  alerts: Incident[];
+};
 export function pointsFor(p: PointHistory | null) {
   return (p?.events ?? [])
     .flatMap((e) => {
@@ -228,5 +232,63 @@ export function newDraft(e: Employee, i: Incident): Draft {
       ) ?? "",
     details: info?.details ?? "",
     action: actions[info?.label.toLowerCase() ?? ""] ?? "",
+  };
+}
+
+export function incidentDate(e: Employee, i: Incident) {
+  return i.source === "Safety"
+    ? i.date
+    : (e.points?.events.find((r) => r.key === i.key)?.date ?? "");
+}
+export function byNewest(e: Employee, items: Incident[]) {
+  const stamp = (i: Incident) =>
+    incidentDate(e, i) + (i.source === "Safety" ? i.time : "");
+  return items
+    .slice()
+    .sort(
+      (a, b) =>
+        stamp(b).localeCompare(stamp(a)) ||
+        incidentKey(a).localeCompare(incidentKey(b)),
+    );
+}
+export function bundleDraft(e: Employee, items: Incident[]): Draft {
+  const incidents = byNewest(e, items);
+  const first = newDraft(e, incidents[0]);
+  if (incidents.length === 1) return first;
+  const attendance = incidents[0].source === "Attendance";
+  const rows = attendanceReview(e).later;
+  const groups = new Map<string, string[]>();
+  const actions = new Set<string>();
+  for (const i of incidents) {
+    const row =
+      i.source === "Attendance" ? rows.find((p) => p.key === i.key) : null;
+    const label = i.source === "Safety" ? i.behavior : row?.kind;
+    if (!label) continue;
+    const date =
+      i.source === "Safety"
+        ? i.date + " " + i.time + " ET · " + i.vehicle
+        : row!.date + " (+" + row!.value! / 100 + ")";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label)!.push(date);
+    const action = newDraft(e, i).action;
+    if (action) actions.add(action);
+  }
+  return {
+    ...first,
+    area: attendance
+      ? "ATTENDANCE"
+      : incidents.some(
+            (i) => i.source === "Safety" && /smoking/i.test(i.behavior),
+          )
+        ? ""
+        : safetyArea,
+    details: [
+      attendance ? "Paycom attendance entries" : "Samsara alerts",
+      ...Array.from(
+        groups,
+        ([heading, dates]) => heading + " — " + dates.join(", "),
+      ),
+    ].join("\n"),
+    action: [...actions].join(" "),
   };
 }

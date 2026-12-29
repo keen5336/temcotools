@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import {
   attendanceReview,
+  bundleDraft,
+  safetyArea,
   levels,
   newDraft,
   incidentInfo,
@@ -138,7 +140,7 @@ test(
       };
       const save = {
         op: "save",
-        incident,
+        incidents: [incident],
         revision: 0,
         state: "Ready",
         version: e.version,
@@ -151,7 +153,9 @@ test(
       );
       assert.equal((await send(save)).status, 200);
       assert.equal((await send(save)).status, 409);
-      const c = (await board()).cases.find((c) => c.incident.code === code)!;
+      const c = (await board()).cases.find(
+        (c) => c.incidents[0].code === code,
+      )!;
       const fill = { op: "fill", id: c.id, revision: 1 };
       assert.deepEqual(Object.keys(await (await send(fill)).json()).sort(), [
         "action",
@@ -186,12 +190,126 @@ test(
           .status,
         400,
       );
+      const prior = { ...incident, key: "1".repeat(64) };
+      const groupedDraft = {
+        ...bundleDraft(e, [prior, incident]),
+        department: "Warehouse",
+        level: levels[0],
+        verified: true,
+      };
+      assert.match(groupedDraft.details, /2026-12-20.+2026-12-01/);
+      const grouped = {
+        ...save,
+        caseId: c.id,
+        revision: 1,
+        incidents: [prior, incident],
+        draft: groupedDraft,
+      };
+      assert.equal(
+        (await send({ ...grouped, incidents: [incident, incident] })).status,
+        400,
+      );
+      assert.equal(
+        (await send({ ...grouped, incidents: [incident, alert] })).status,
+        400,
+      );
+      assert.equal(
+        (
+          await send({
+            ...grouped,
+            incidents: [incident, { ...prior, code: "ELSE" }],
+          })
+        ).status,
+        400,
+      );
+      assert.equal((await send({ ...save, incidents: [prior] })).status, 409);
+      assert.equal((await send(grouped)).status, 200);
+      assert.equal((await send(grouped)).status, 409);
+      assert.equal((await send(fill)).status, 409);
+      const single = (await board()).cases.filter((v) => v.id === c.id);
+      assert.equal(single.length, 1);
+      assert.equal(single[0].incidents.length, 2);
+      const combined = await (await send({ ...fill, revision: 2 })).json();
+      assert.equal(combined.date, "2026-12-20");
+      assert.equal(combined.details, groupedDraft.details);
+      await prisma.user.update({
+        where: { id: userId },
+        data: { role: "user", jobRole: "driver_manager" },
+      });
+      assert.equal((await send()).status, 200);
+      const nextAlert = { ...alert, date: "2026-12-21" };
+      assert.equal(
+        (await send({ op: "import", rows: [nextAlert] })).status,
+        200,
+      );
+      const alerts = (await board()).alerts.filter((i) => i.code === code);
+      assert.equal(alerts.length, 2);
+      const safetyCase = {
+        ...save,
+        incidents: alerts,
+        draft: { ...draft, area: safetyArea },
+      };
+      const prepared = await (await send(safetyCase)).json();
+      assert.ok(prepared.caseId);
+      const relay = { op: "fill", id: prepared.caseId, revision: 1 };
+      assert.equal((await send(relay)).status, 200);
+      assert.equal(
+        (
+          await send({
+            ...safetyCase,
+            revision: 1,
+            caseId: prepared.caseId,
+            incidents: [alerts[0]],
+            state: "Handled",
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (await board()).alerts.filter((i) => i.code === code).length,
+        1,
+      );
+      assert.equal((await send(relay)).status, 409);
+      const { GET: warningLookup } = await import(
+        "../../app/api/admin/employee-warnings/route"
+      );
+      assert.equal(
+        (
+          await withApplicationSession(
+            async () => ({
+              userId,
+              username: userId,
+              role: "user",
+              jobRole: "driver_manager",
+              displayName: "Test",
+              isActive: true,
+            }),
+            () =>
+              warningLookup(
+                new NextRequest(
+                  "https://temco.test/api/admin/employee-warnings",
+                ),
+              ),
+          )
+        ).status,
+        403,
+      );
+      await prisma.user.update({
+        where: { id: userId },
+        data: { jobRole: "unassigned" },
+      });
+      assert.equal((await send({ ...fill, revision: 2 })).status, 403);
+      await prisma.user.update({
+        where: { id: userId },
+        data: { role: "admin" },
+      });
       await prisma.paycomPointHistory.update({
         where: { employeeCode: code },
         data: { total: 0 },
       });
       assert.equal((await send(fill)).status, 409);
-      assert.equal((await send({ ...save, revision: 1 })).status, 409);
+      assert.equal((await send({ ...fill, revision: 2 })).status, 409);
+      assert.equal((await send({ ...grouped, revision: 2 })).status, 409);
       process.env.TEMCO_DEV_MODE = "copy";
       assert.equal((await send()).status, 403);
       delete process.env.TEMCO_DEV_MODE;

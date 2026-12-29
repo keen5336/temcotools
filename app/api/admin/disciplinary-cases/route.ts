@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { relayUser, relayBody, relayReply } from "@/lib/api-relay/http";
-import { currentRelayAdmin } from "@/lib/api-relay/definitions";
+import { canReviewCases } from "@/lib/job-role";
 import { RelayError } from "@/lib/api-relay/model";
 import {
   draftSchema,
@@ -13,6 +13,8 @@ import {
   safety,
   site,
   type Employee,
+  byNewest,
+  type Review,
   type Incident,
 } from "@/lib/disciplinary";
 import type { PointHistory } from "@/lib/employee-points";
@@ -26,7 +28,8 @@ const requestBody = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("save"),
-    incident: eventSchema,
+    incidents: z.array(eventSchema).min(1).max(1000),
+    caseId: version.optional(),
     draft: draftSchema,
     state: z.enum(["Draft", "Ready", "Handled", "Dismissed"]),
     version,
@@ -78,19 +81,50 @@ async function roster() {
 async function handle(req: NextRequest) {
   try {
     const { user } = await relayUser(req, req.method !== "GET");
-    await currentRelayAdmin(user.id);
+    const actor = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { isActive: true, role: true, jobRole: true },
+    });
+    if (!actor || !canReviewCases(actor))
+      throw new RelayError("Case review access required.", 403);
     if (process.env.TEMCO_DEV_MODE)
       throw new RelayError("Production only.", 403);
     const rows = await roster();
-    if (req.method === "GET")
+    if (req.method === "GET") {
+      const cases = new Map<string, Review>(),
+        alerts: Incident[] = [];
+      for (const c of await prisma.disciplinaryCase.findMany({
+        orderBy: { updatedAt: "desc" },
+      })) {
+        const i = eventSchema.parse(c.incident);
+        if (!c.caseId) {
+          if (i.source === "Safety") alerts.push(i);
+          continue;
+        }
+        const existing = cases.get(c.caseId);
+        if (existing) {
+          existing.incidents.push(i);
+          continue;
+        }
+        cases.set(c.caseId, {
+          id: c.caseId,
+          incidents: [i],
+          state: c.state as Review["state"],
+          draft: draftSchema.parse(c.draft),
+          revision: c.revision,
+          updatedAt: c.updatedAt.toISOString(),
+          updatedBy: c.updatedBy,
+          evidenceVersion: c.evidenceVersion,
+        });
+      }
       return relayReply({
         employees: [...rows.values()].sort((a, b) =>
           a.name.localeCompare(b.name),
         ),
-        cases: await prisma.disciplinaryCase.findMany({
-          orderBy: { updatedAt: "desc" },
-        }),
+        cases: [...cases.values()],
+        alerts,
       });
+    }
     const data = requestBody.parse(await relayBody(req));
     if (data.op === "import") {
       const items = data.rows.map((incident) => {
@@ -114,17 +148,26 @@ async function handle(req: NextRequest) {
       return relayReply({ count: result.count });
     }
     if (data.op === "fill") {
-      const c = await prisma.disciplinaryCase.findUnique({
-        where: { id: data.id },
+      const members = await prisma.disciplinaryCase.findMany({
+        where: { caseId: data.id },
       });
-      if (!c || c.state !== "Ready" || c.revision !== data.revision)
+      const c = members[0];
+      if (
+        !c ||
+        members.some((r) => r.state !== "Ready" || r.revision !== data.revision)
+      )
         throw new RelayError("Reopen the reviewed draft.", 409);
       const e = rows.get(c.employeeCode),
-        incident = eventSchema.parse(c.incident),
         draft = draftSchema.parse(c.draft);
-      const info = e && incidentInfo(e, incident);
-      if (!e || e.version !== c.evidenceVersion || !draft.verified || !info)
+      const incidents = members.map((m) => eventSchema.parse(m.incident));
+      if (
+        !e ||
+        e.version !== c.evidenceVersion ||
+        !draft.verified ||
+        incidents.some((i) => i.code !== e.code || !incidentInfo(e, i))
+      )
         throw new RelayError("Evidence changed. Review the case again.", 409);
+      const info = incidentInfo(e, byNewest(e, incidents)[0])!;
       return relayReply({
         code: e.code,
         site,
@@ -136,49 +179,112 @@ async function handle(req: NextRequest) {
         action: draft.action,
       });
     }
-    const { incident, state, draft, revision } = data;
-    const e = rows.get(incident.code);
+    const { incidents, state, draft, revision } = data;
+    const { code, source } = incidents[0],
+      e = rows.get(code);
+    const ids = incidents.map(id);
+    if (
+      incidents.some((i) => i.code !== code || i.source !== source) ||
+      new Set(ids).size !== ids.length
+    )
+      throw new RelayError(
+        "Select distinct incidents for one employee and area.",
+      );
     if (!e || e.version !== data.version)
       throw new RelayError("Records changed. Refresh and review again.", 409);
     if (
       state === "Ready" &&
-      (!incidentInfo(e, incident) ||
-        !draft.verified ||
+      (!draft.verified ||
         !draft.details ||
         !draft.action ||
         !draft.level ||
         !draft.area ||
         !draft.department ||
-        (incident.source === "Attendance") !== (draft.area === "ATTENDANCE"))
+        (source === "Attendance") !== (draft.area === "ATTENDANCE") ||
+        incidents.some((i) => !incidentInfo(e, i)))
     )
-      throw new RelayError(
-        "Check the incident, department, area, level, details, action and verification.",
-      );
-    const item = {
-      employeeCode: e.code,
-      source: incident.source,
-      incident,
-      state,
-      draft,
-      evidenceVersion: e.version,
-      updatedBy: user.id,
-    };
-    const result =
-      revision === 0
-        ? await prisma.disciplinaryCase.createMany({
-            data: [{ id: id(incident), ...item }],
-            skipDuplicates: true,
-          })
-        : await prisma.disciplinaryCase.updateMany({
-            where: { id: id(incident), revision },
-            data: { ...item, revision: { increment: 1 } },
-          });
-    if (!result.count)
-      throw new RelayError(
-        "Another reviewer saved this incident. Reload to see their changes.",
+      throw new RelayError("Check all incidents and verify the form fields.");
+    const caseId = data.caseId ?? randomBytes(32).toString("hex");
+    const conflict = () =>
+      new RelayError(
+        "Case changed or already assigned. Refresh before continuing.",
         409,
       );
-    return relayReply({ ok: true });
+    await prisma.$transaction(async (tx) => {
+      // Serialize membership changes, including first saves without existing incident rows.
+      await tx.$executeRaw`LOCK TABLE "DisciplinaryCase" IN SHARE ROW EXCLUSIVE MODE`;
+      const found = await tx.disciplinaryCase.findMany({
+        where: { OR: [{ employeeCode: code, source }, { caseId }] },
+      });
+      const current = found.filter((c) => c.caseId === caseId);
+      if (
+        !!data.caseId !== !!current.length ||
+        (!current.length && revision !== 0) ||
+        current.some(
+          (c) =>
+            c.employeeCode !== code ||
+            c.source !== source ||
+            c.revision !== revision,
+        )
+      )
+        throw conflict();
+      if (
+        (state === "Draft" || state === "Ready") &&
+        found.some(
+          (c) =>
+            c.caseId &&
+            c.caseId !== caseId &&
+            ["Draft", "Ready"].includes(c.state),
+        )
+      )
+        throw new RelayError(
+          "Finish the existing case for this area first.",
+          409,
+        );
+      const item = {
+        employeeCode: code,
+        source,
+        caseId,
+        state,
+        draft,
+        evidenceVersion: e.version,
+        updatedBy: user.id,
+        revision: revision + 1,
+      };
+      const known = new Map(found.map((c) => [c.id, c]));
+      const create = incidents.flatMap((incident, n) => {
+        const existing = known.get(ids[n]);
+        if (existing?.caseId && existing.caseId !== caseId) throw conflict();
+        if (source === "Safety" && !existing)
+          throw new RelayError("Import the alert first.");
+        if (
+          existing &&
+          incident.source === "Safety" &&
+          JSON.stringify(safety.parse(existing.incident)) !==
+            JSON.stringify(incident)
+        )
+          throw conflict();
+        if (!existing && !incidentInfo(e, incident))
+          throw new RelayError("Select an eligible incident.");
+        return existing ? [] : [{ ...item, id: ids[n], incident }];
+      });
+      await tx.disciplinaryCase.updateMany({
+        where: { caseId, id: { notIn: ids } },
+        data: {
+          caseId: null,
+          state: "Draft",
+          draft: {},
+          updatedBy: user.id,
+          revision: { increment: 1 },
+        },
+      });
+      await tx.disciplinaryCase.updateMany({
+        where: { id: { in: ids } },
+        data: item,
+      });
+      if (create.length) await tx.disciplinaryCase.createMany({ data: create });
+    });
+    return relayReply({ ok: true, caseId });
   } catch (err) {
     if (err instanceof RelayError)
       return relayReply({ error: err.message }, err.status);

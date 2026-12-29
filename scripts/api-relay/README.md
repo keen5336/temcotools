@@ -317,16 +317,23 @@ the same tab. Keep the tab open through final verification.
 
 ### Disciplinary cases and Form 195
 
-Production administrators open Employee Warnings → Review disciplinary cases.
+In production, admins and employees assigned the Driver Manager job role
+open Disciplinary Cases from the account menu. User access is sufficient.
+Paycom imports and Employee Warnings remain admin-only. Select an employee,
+then Attendance or Safety. Check the incidents that belong together and
+prepare one form. The most recent selected date supplies Date of Instance.
+Review the generated details for all included dates. Each area supports one
+open case at a time. Unchecked incidents remain available for later review.
+History shows saved cases and prior forms.
 The review uses saved Paycom records. The date on a form separates earlier
 points from later exceptions. A first review starts at coaching and later
-groups move at most one step. The admin chooses the actual level. Confirm
+groups move at most one step. The reviewer chooses the actual level. Confirm
 excused time, prior communication and any reset before preparing paperwork.
 
 Use Add safety alerts to preview a Samsara Safety Events by Driver PDF locally
 or add a manual entry. Check Eastern times and employee codes. Remove rows
-you do not want to import. Same employee, minute, vehicle and behavior share
-one case. Reimporting preserves saved drafts and their original review status.
+you do not want to import. Same employee, minute, vehicle and behavior identify
+one alert. Reimporting preserves saved drafts and their original review status.
 Check the current Samsara status and video separately. No PDF is saved.
 
 Save a draft or verify the fields and mark it ready. Open the signed-in

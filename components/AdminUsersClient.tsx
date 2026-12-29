@@ -1,6 +1,6 @@
 "use client";
 
-import { jobRoles, type JobRole } from "@/lib/job-role";
+import { jobRoleLabel, jobRoles, type JobRole } from "@/lib/job-role";
 import Link from "next/link";
 import UserDevices from "@/components/admin-UserDevices";
 import { useCallback, useEffect, useState } from "react";
@@ -26,8 +26,9 @@ function JobRoleField({ value, onChange }: { value: JobRole; onChange: (value: J
       <span className="label-text text-xs font-medium">Job role</span>
       <select className="select select-bordered select-sm w-full mt-1" value={value}
         onChange={(event) => onChange(event.target.value as JobRole)}>
-        {jobRoles.map((role) => <option key={role} value={role}>{role[0].toUpperCase() + role.slice(1)}</option>)}
+        {jobRoles.map((role) => <option key={role} value={role}>{jobRoleLabel(role)}</option>)}
       </select>
+      {value === "driver_manager" && <span className="text-xs">Can view confidential case history, manage cases and fill Form 195.</span>}
     </label>
   );
 }
@@ -489,7 +490,7 @@ export default function AdminUsersClient() {
                         <span className="badge badge-sm badge-error badge-outline">inactive</span>
                       )}
                     </td>
-                    <td className="capitalize">{user.jobRole}</td>
+                    <td>{jobRoleLabel(user.jobRole)}</td>
                     <td className="text-xs">
                       {user.passwordEnrolledAt ? (
                         <span className="text-success font-medium">Password set</span>
