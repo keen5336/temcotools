@@ -1,3 +1,4 @@
+import { parseLookup } from "./dmp-core";
 import { returnHoldPrefix } from "./property-mars";
 import { applianceEvidence } from "./property-evidence";
 import { type Delivery } from "./dmp-deliveries";
@@ -6,6 +7,20 @@ import type { PropertyAuditLine } from "@prisma/client";
 
 type Identity = Pick<PropertyAuditLine, "lpn" | "orderNumber" | "sku" | "trackingNumber" | "serialNumber">;
 const norm = (s?: string | null) => (s || "").trim().toUpperCase();
+type ReceivingUnit = Pick<AsnUnit, "lpn" | "orderNumber" | "sku" | "serialNumber" | "appointmentDate">;
+function matchesAsn(item: Identity, asn: ReceivingUnit | null): asn is ReceivingUnit {
+  return !!asn && norm(asn.lpn) === norm(item.lpn) && norm(asn.orderNumber) === norm(item.orderNumber)
+    && norm(asn.sku) === norm(item.sku);
+}
+
+// The receiving appointment is evidence about the original sticker only.
+// Never substitute it for the current delivery date.
+export function receivingLabelDate(item: Identity, asn: ReceivingUnit | null) {
+  if (!matchesAsn(item, asn)) return null;
+  if (item.serialNumber && asn.serialNumber && norm(item.serialNumber) !== norm(asn.serialNumber)) return null;
+  return parseLookup("date", asn.appointmentDate)?.query ?? null;
+}
+
 export function labelPlan(
   item: Identity,
   deliveries: Delivery[],
@@ -16,10 +31,7 @@ export function labelPlan(
 ) {
   const sku = norm(item.sku),
     order = norm(item.orderNumber);
-  const asnSerial =
-    asn && norm(asn.lpn) === norm(item.lpn) && norm(asn.orderNumber) === order && norm(asn.sku) === sku
-      ? norm(asn.serialNumber)
-      : "";
+  const asnSerial = matchesAsn(item, asn) ? norm(asn.serialNumber) : "";
   const serial = norm(item.serialNumber) || asnSerial;
   const hold = (labelReason: string) => ({
     labelReason,

@@ -378,10 +378,12 @@ function Prepare({ tomorrow, today, blocked }: { tomorrow: string; today: string
 }
 
 export function AuditHome({
+  overview,
   initial,
   tomorrow,
   manager,
 }: {
+  overview: boolean;
   initial: Home;
   tomorrow: string;
   manager: boolean;
@@ -393,6 +395,11 @@ export function AuditHome({
   const open = initial.runs.find((r) => r.active);
   const recovered = initial.runs.find((r) => r.mode !== "cancelled");
   const stale = !!open && warehouseCalendarDay(new Date(open.startedAt)) !== initial.today;
+  const scanUrl = mobile && !overview && open?.mode === "walk" && !stale ? link(open.id) : "";
+  useEffect(() => {
+    if (scanUrl) window.location.replace(scanUrl);
+  }, [scanUrl]);
+  if (scanUrl) return <p role="status">Opening scanner…</p>;
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -576,17 +583,21 @@ function warning(l: Line) {
 }
 
 export function AuditWalk({
+  today,
+  previewOnly,
   initial,
   operator,
   finish,
 }: {
+  today: string;
+  previewOnly: boolean;
   initial: Walk;
   operator: string;
   finish: boolean;
 }) {
   const { mobile } = useExperience();
   const [run, setRun] = useState(initial);
-  const labels = usePropertyLabels(run.id);
+  const labels = usePropertyLabels(run.id, previewOnly);
   const [filter, setFilter] = useState("All"),
     [query, search] = useState("");
   const [feedback, setFeedback] = useState<ScannerFeedback | null>(null);
@@ -624,7 +635,7 @@ export function AuditWalk({
   const extra = run.lines.filter((l) => !baseline && !l.expected && seen.has(l.lpn));
   const picks = run.lines.filter((l) => l.route);
   const auditDay = warehouseCalendarDay(new Date(run.startedAt));
-  const stale = auditDay !== warehouseCalendarDay();
+  const stale = auditDay !== today;
   const tabs: Record<string, Line[]> = {
     All: run.lines,
     Seen: run.lines.filter((l) => seen.has(l.lpn)),
@@ -678,7 +689,7 @@ export function AuditWalk({
           ? l.labelReason
           : r.duplicate
             ? "Already counted"
-            : issue || (l.expected ? "Verified" : "Unexpected unit recorded"),
+            : issue || (l.expected ? "Scan saved" : "Unexpected unit recorded"),
       detail: l
         ? [
             l.orderNumber,
@@ -726,7 +737,7 @@ export function AuditWalk({
     <div className="space-y-5">
       <header className="flex flex-wrap justify-between gap-3 items-center">
         <div>
-          <a className="link text-sm" href={path}>
+          <a className="link text-sm" href={path + "?overview=1"}>
             ← All audits
           </a>
           <h1 className="text-2xl font-bold mt-1">
@@ -755,6 +766,33 @@ export function AuditWalk({
             Prepare another audit
           </a>
         </p>
+      )}
+      {mobile && open && stale && !resumeEarlier && (
+        <button
+          className="btn btn-outline w-full"
+          onClick={() => setResumeEarlier(true)}
+        >
+          Add scans to earlier audit · {auditDay}
+        </button>
+      )}
+      {mobile && open && (!stale || resumeEarlier) && (
+        labels.loading ? <p role="status">Opening scanner…</p> : <ScannerCapture
+          autoActivate={!finish || resumeEarlier}
+          title={stale ? "Earlier audit · " + auditDay : "Inventory Audit"}
+          onFinish={requestFinish}
+          description="Scan each unit. Check suggested lanes before moving items."
+          targets={targets}
+          startLabel="Resume scanning"
+          manualPlaceholder="LPN, serial, MSN or order"
+          action="Verify"
+          count={seen.size}
+          countLabel="units seen"
+          onScan={scan}
+          enabled={!busy && !closing && !labels.opened}
+          result={labels.status}
+          controls={labels.controls}
+          feedback={feedback}
+        />
       )}
       {run.mode === "walk" && <AuditSteps stage={open ? (closing ? 2 : 1) : 3} />}
       {open && (
@@ -964,34 +1002,6 @@ export function AuditWalk({
           </p>
           {labels.status}
         </section>
-      )}
-      {mobile && open && stale && !resumeEarlier && (
-        <button
-          className="btn btn-outline w-full"
-          onClick={() => {
-            if (confirm("Add scans to the audit that started on " + auditDay + "?")) setResumeEarlier(true);
-          }}
-        >
-          Resume earlier audit · {auditDay}
-        </button>
-      )}
-      {mobile && open && (!stale || resumeEarlier) && (
-        <ScannerCapture
-          title="Inventory Audit"
-          onFinish={requestFinish}
-          description="Scan each unit. Check suggested lanes before moving items."
-          targets={targets}
-          startLabel="Scan inventory"
-          manualPlaceholder="LPN, serial, MSN or order"
-          action="Verify"
-          count={seen.size}
-          countLabel="units seen"
-          onScan={scan}
-          enabled={!busy && !closing && !labels.opened}
-          result={labels.status}
-          controls={labels.controls}
-          feedback={feedback}
-        />
       )}
       {!!unknown.length && (
         <details className={panel} open>

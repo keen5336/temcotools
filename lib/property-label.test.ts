@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Delivery } from "./dmp-deliveries";
-import { labelPlan } from "./property-label-plan";
+import { labelPlan, receivingLabelDate } from "./property-label-plan";
 import { drawing, renderPropertyLabel } from "./property-label";
 
 const today = "2026-12-18",
@@ -129,4 +129,14 @@ test("six identical washers on one MSN, only the cancelled serial goes to MARS",
   assert.equal(labelPlan({...item,serialNumber:""},[{...delivery,lines}],null,today,pick).labelKind,"hold");
   assert.equal(labelPlan(item,[{...delivery,outcome:"Missed with attempt"}],null,today,pick).labelKind,"pick");
   assert.equal(labelPlan(item,[delivery],null,today,undefined,dispatch).labelKind,"");
+});
+
+test("use only the original appointment of the matching receiving unit", () => {
+  const asn = { ...item, appointmentDate: "2026-12-30" };
+  assert.equal(receivingLabelDate(item, asn), "2026-12-30");
+  assert.equal(receivingLabelDate(item, null), null);
+  for (const key of ["lpn", "orderNumber", "sku", "serialNumber"]) {
+    assert.equal(receivingLabelDate({ ...item, [key]: "OTHER" }, asn), null);
+  }
+  assert.equal(receivingLabelDate(item, { ...asn, appointmentDate: "2026-02-30" }), null);
 });

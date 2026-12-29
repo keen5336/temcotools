@@ -9,7 +9,7 @@ import type { Delivery } from "./dmp-deliveries";
 import type { AsnUnit } from "./wms-receiving";
 import { applyDirective, competing } from "./property-directives";
 import { isSthUnit } from "./property-sth";
-import { labelPlan } from "./property-label-plan";
+import { labelPlan, receivingLabelDate } from "./property-label-plan";
 import {
   drawing,
   labelNames,
@@ -101,15 +101,25 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
         : facts.labelKind === "standard"
           ? "standard"
           : null;
-  if (
-    !hold &&
-    !suggested &&
-    active &&
-    data.deliveryDate &&
-    last && (last.deliveryDate !== data.deliveryDate || last.kind !== "standard")
-  ) {
-    suggested = "standard";
-    reason = "Update the delivery or routing label";
+  // A scan is evidence of an appointment, not a print. Compare the target
+  // with the latest real label, falling back to the matching receiving sticker.
+  // Without either baseline, retain the audit's new/changed date decision.
+  if (active && !hold && data.deliveryDate && (!suggested || suggested === "standard")) {
+    if (last) {
+      if (last.kind !== "standard" || last.deliveryDate !== data.deliveryDate) {
+        suggested = "standard";
+        reason = "Update the delivery or routing label";
+      }
+    } else {
+      const original = receivingLabelDate(data, row?.asn as AsnUnit | null);
+      if (original) {
+        const changed = original !== data.deliveryDate;
+        suggested = changed ? "standard" : null;
+        reason = changed
+          ? "Original appointment " + original + " · deliver " + data.deliveryDate
+          : "Receiving label matches " + data.deliveryDate;
+      }
+    }
   }
   let history = "";
   if (last) {
@@ -122,10 +132,14 @@ async function plan(tx: Tx, req: LabelRequest, operator: string): Promise<LabelP
       " CT";
     // Submission history is independent of last seen date. A new count
     // always gets its own pick. Reprints count just like automatic jobs.
-    if (issued(last.status) && suggested && last.kind === suggested &&
-        (suggested === "mars" || (suggested === "standard" && last.deliveryDate === data.deliveryDate))) {
+    const sameStandard = (!suggested || suggested === "standard") && last.kind === "standard" &&
+      !!data.deliveryDate && last.deliveryDate === data.deliveryDate;
+    const sameMars = suggested === "mars" && last.kind === "mars";
+    if (!hold && (sameStandard || (sameMars && issued(last.status)))) {
       suggested = null;
-      reason = "Label already submitted";
+      reason = issued(last.status)
+        ? "Label already submitted"
+        : "Print unconfirmed · check the label before reprinting";
     }
   }
   try {

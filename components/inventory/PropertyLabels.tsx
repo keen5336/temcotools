@@ -86,7 +86,7 @@ function Preview({ preview, selection }: { preview: LabelPreview; selection: Pri
     </svg>
   );
 }
-export function usePropertyLabels(auditId?: string) {
+export function usePropertyLabels(auditId?: string, previewOnly = false) {
   const config = useLabelConfiguration("property");
   const [auto, setAuto] = useState(true);
   useEffect(() => {
@@ -178,6 +178,18 @@ export function usePropertyLabels(auditId?: string) {
       setNotice("No label needed");
       return;
     }
+    if (auto && previewOnly) {
+      setNotice("Checking label…");
+      try {
+        const plan = await api<LabelPreview>({ action: "preview", lpn: value, auditId });
+        setNotice(plan.suggested
+          ? "Dev only · would print " + labelNames[plan.suggested] + " · " + plan.reason
+          : plan.reason || "No label needed");
+      } catch (e) {
+        setNotice("Scan saved · " + (e as Error).message);
+      }
+      return;
+    }
     if (!auto || !config.printer) {
       setNotice((reason ? reason + " · " : "") + (!auto ? "Auto-print off" : "Choose a printer to print"));
       return;
@@ -251,15 +263,19 @@ export function usePropertyLabels(auditId?: string) {
   const invalid = choice.kind === "pick" && (!choice.date || !/^STG-\d{1,2}-[A-E]$/.test(choice.lane));
   return {
     afterScan,
+    loading: !previewOnly && auto && config.loading,
     button,
     opened: !!lpn,
     settings,
     toggle,
     controls: (
-      <div className="flex justify-between gap-2 items-center">
-        {toggle}
-        {last && button(last, "Print / reprint")}
-      </div>
+      <>
+        {auto && !previewOnly && !config.printer && settings}
+        <div className="flex justify-between gap-2 items-center">
+          {toggle}
+          {last && button(last, "Print / reprint")}
+        </div>
+      </>
     ),
     status: notice ? (
       <p className="text-sm font-semibold break-words" role="status">

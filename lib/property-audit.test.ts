@@ -553,11 +553,18 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     await assert.rejects(record("LPN2"));
     assert.equal((await auditDetail(id)).lines.find((l) => l.lpn === "LPN2")?.note, "Check route");
     assert.ok((await auditHome()).units.find((u) => u.lpn === "LPN2")?.unverifiedSince);
+    const asn = { lpn: "LPN2", orderNumber: "ORDER2", sku: "ITEM2", serialNumber: "1234562", appointmentDate: dispatch };
+    await prisma.wmsInventoryItem.update({ where: { lpn: "LPN2" }, data: { asn } });
     const again = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
     assert.equal((await auditDetail(again)).lines.filter((l) => l.expected).length, 3);
     assert.equal((await previewPropertyLabel({ lpn: auto.lpn, auditId: again }, actor)).suggested, "pick");
     const observationId = randomUUID();
-    await observe({ value: "LPN2", operationId: observationId, source: "manual", id: again }, actor);
+    const firstDated = await observe({ value: "LPN2", operationId: observationId, source: "manual", id: again }, actor);
+    // First DMP date is already on the receiving sticker. No replacement is needed.
+    assert.equal(firstDated.line?.labelKind, "standard");
+    const unchanged = await reservePropertyLabel({ lpn: "LPN2", auditId: again, observationId }, actor, { printerId });
+    assert.equal(unchanged.id, undefined);
+    assert.match(unchanged.message, /Receiving label matches/);
     assert.equal(
       (await prisma.propertyUnit.findUniqueOrThrow({ where: { lpn: "LPN2" } })).lastDeliveryDate,
       dispatch,
@@ -623,17 +630,27 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal((await auditDetail(imported.id)).lines[0].receivedDate, "2026-11-01");
     const moved = { ...delivery, day: "2099-01-01", scheduled: "2099-01-01" };
     await prisma.dmpDelivery.update({ where: { referenceId: "d" }, data: { observation: moved, day: moved.day } });
+    // The last scan already saw the new appointment, but no replacement was printed.
+    await prisma.propertyUnit.update({ where: { lpn: "LPN2" }, data: { lastDeliveryDate: moved.day } });
     const movedAudit = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
     const change = { lpn: "LPN2", auditId: movedAudit, observationId: randomUUID() };
     await observe(
       { value: change.lpn, operationId: change.observationId, source: "manual", id: movedAudit },
       actor,
     );
+    const relabel = await previewPropertyLabel(change, actor);
+    assert.equal(relabel.suggested, "standard");
+    assert.equal(relabel.data.deliveryDate, moved.day);
+    assert.ok(relabel.reason.includes(dispatch));
+    assert.equal(relabel.history, "");
     const replacement = await reservePropertyLabel(change, actor, { printerId });
     assert.ok(replacement.id);
     assert.equal(replacement.message, "Standard");
     await finishPropertyLabel(replacement.id, actor, "uncertain");
     const manualPreview = await previewPropertyLabel(change, actor);
+    assert.equal(manualPreview.suggested, null);
+    assert.match(manualPreview.reason, /unconfirmed/);
+    assert.equal((await reservePropertyLabel(change, actor, { printerId })).id, undefined);
     const retry = await reservePropertyLabel({lpn:change.lpn, auditId:movedAudit},actor,{
       printerId,revision:manualPreview.revision,selection:{kind:"standard",test:false,date:"",lane:""}
     });
@@ -641,10 +658,19 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.ok(!retry.zpl?.includes("TEST PRINT"));
     await finishPropertyLabel(retry.id,actor,"submitted");
     assert.equal((await previewPropertyLabel(change, actor)).suggested,null);
+    assert.equal((await reservePropertyLabel(change, actor, { printerId })).message, "Label already submitted");
     await finishAudit(movedAudit, actor, 1, "");
     assert.equal((await jobs()).length,2);
     assert.equal((await claim()).state,"Resolved");
     assert.equal((await jobs()).find(t=>t.topic==="replacement")!.state,"Open");
+    // A real reprint remains the baseline in a later audit, even when the ASN is older.
+    const followingAudit = await beginAudit(dispatch, (await previewAudit(dispatch)).digest, actor);
+    const following = { lpn: "LPN2", auditId: followingAudit, observationId: randomUUID() };
+    await observe({ value: following.lpn, operationId: following.observationId, source: "scanner", id: followingAudit }, actor);
+    const same = await reservePropertyLabel(following, actor, { printerId });
+    assert.equal(same.id, undefined);
+    assert.equal(same.message, "Label already submitted");
+    await finishAudit(followingAudit, actor, 1, "");
     const cancelled = { ...delivery, outcome: "Cancelled" };
     await prisma.dmpDelivery.update({
       where: { referenceId: "d" },
