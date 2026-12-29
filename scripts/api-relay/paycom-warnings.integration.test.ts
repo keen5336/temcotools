@@ -15,7 +15,6 @@ Which Company Policy?*: private
 DATE OF INSTANCE (OCCURANCE)*: 1/30/2026
 DETAILS*: private`;
   const expected = {
-    disciplineType: "WRITTEN FINAL",
     area: "ATTENDANCE",
     department: "Warehouse",
     formDate: "2026-03-31",
@@ -39,14 +38,9 @@ test("read fields independently, preserving wrapped choices without subsequent n
     "A",
   );
   assert.equal(fields.area, area);
-  assert.equal(fields.disciplineType, "");
+  assert.ok(!("disciplineType" in fields));
   assert.equal(fields.formDate, null);
   assert.equal(fields.verifiedCode, false);
-  assert.equal(
-    warningFields("DISCIPLINE TYPE*:\nCOACHING / DOCUMENT\nAREA*:\nWhich Company Policy?*: private", "A")
-      .disciplineType,
-    "COACHING / DOCUMENT",
-  );
   assert.equal(warningFields("AREA*:\nWhich Company Policy?*: private", "A").area, "");
   assert.equal(warningFields("", "A").hasText, false);
 });
@@ -61,7 +55,7 @@ test("PDF positions reconstruct split and out-of-order fields", () => {
     item("DISCIPLINE TYPE*:", 40, 240),
   ]);
   const data = warningFields(lines, "EE");
-  assert.equal(data.disciplineType, "WRITTEN");
+  assert.ok(!("disciplineType" in data));
   assert.equal(data.area, "ATTENDANCE");
 });
 
@@ -84,7 +78,7 @@ test("check all active lists, download changed and unsaved files, hash unversion
     progress: () => {},
     extract: async () => {
       extracted++;
-      return warningFields("DISCIPLINE TYPE*: WARNING\nAREA*: ATTENDANCE", "EE01");
+      return warningFields("AREA*: ATTENDANCE", "EE01");
     },
   };
   const first = await scanWarnings({ ...options, rows: [] });
@@ -160,7 +154,6 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     revision: "a".repeat(64),
     employeeName: "Sample, Test",
     employeeCode: "EE01",
-    disciplineType: "WRITTEN WARNING",
     area: "ATTENDANCE",
     department: "Warehouse",
     formDate: "2026-01-03",
@@ -183,12 +176,18 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     assert.equal((await send("POST", { rows: [{ ...initial, formDate: "2026-02-30" }] })).status, 400);
     for (const count of [1, 0])
       assert.deepEqual(await (await send("POST", { rows: [initial] })).json(), { count });
+    // Old tabs may still send a value. Neither the lookup nor the database keeps it.
+    for (const disciplineType of ["", "WRITTEN"]) {
+      assert.deepEqual(await (await send("POST", { rows: [{ ...initial, disciplineType }] })).json(), {
+        count: 0,
+      });
+    }
     assert.deepEqual(
       (await (await send("GET")).json()).rows.find((r: typeof row) => r.id === row.id),
       row,
     );
     assert.equal((await send("POST", { rows: [{ ...initial, instanceDate: null }] })).status, 409);
-    const next = { ...row, revision: "b".repeat(64), disciplineType: "WRITTEN FINAL" };
+    const next = { ...row, revision: "b".repeat(64), area: "SAFETY" };
     for (const count of [1, 0])
       assert.deepEqual(
         await (await send("POST", { rows: [{ ...next, previousRevision: row.revision }] })).json(),
@@ -201,6 +200,23 @@ test("only active admins can save or read minimal warnings, replay is idempotent
       409,
     );
     assert.deepEqual(await prisma.employeeWarning.findMany({ where: { id: row.id } }), [next]);
+    const minimal = {
+      id: row.id,
+      employeeCode: row.employeeCode,
+      employeeName: row.employeeName,
+      area: "Attendance",
+      revision: "d".repeat(64),
+      previousRevision: next.revision,
+    };
+    assert.equal((await send("POST", { rows: [{ ...minimal, area: " " }] })).status, 400);
+    assert.deepEqual(await (await send("POST", { rows: [minimal] })).json(), { count: 1 });
+    assert.deepEqual(await prisma.employeeWarning.findUnique({ where: { id: row.id } }), {
+      ...row,
+      revision: minimal.revision,
+      department: null,
+      formDate: null,
+      instanceDate: null,
+    });
     await prisma.user.update({ where: { id: userId }, data: { role: "manager" } });
     for (const method of ["GET", "POST", "DELETE"] as const)
       assert.equal((await send(method, method === "GET" ? undefined : { id: row.id })).status, 403);

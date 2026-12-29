@@ -13,8 +13,7 @@ async function request(method = "GET", data?: object) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (response.status === 400)
-    throw Error("Check the discipline type, area, department and dates on the selected rows.");
+  if (response.status === 400) throw Error("Check the area, department and dates on the selected rows.");
   if (response.status === 409) throw Error("A saved warning changed during review. Scan again.");
   if (!response.ok)
     throw Error("Could not access Employee Warnings. Check your administrator session and the entered fields.");
@@ -162,7 +161,6 @@ export default function EmployeeWarnings() {
               previousRevision,
               employeeCode,
               employeeName,
-              disciplineType,
               area,
               department,
               formDate,
@@ -173,7 +171,6 @@ export default function EmployeeWarnings() {
               previousRevision,
               employeeCode,
               employeeName,
-              disciplineType,
               area,
               department: department?.trim() || null,
               formDate,
@@ -185,7 +182,9 @@ export default function EmployeeWarnings() {
         const ids = new Set(payload.map((r) => r.id));
         setDrafts((all) => all.filter((r) => !ids.has(r.id)));
         setRows((await request()).rows);
-        say(saved + " saved · " + (Math.min(i + 100, chosen.length) - saved) + " already saved");
+        say(
+          saved + " saved to the admin lookup · " + (Math.min(i + 100, chosen.length) - saved) + " already saved",
+        );
       }
     } catch (e) {
       warn((e as Error).message + " Refresh to verify before trying again.");
@@ -208,20 +207,20 @@ export default function EmployeeWarnings() {
     }
   }
   const matches = rows.filter((r) =>
-    [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]
+    [r.employeeCode, r.employeeName, r.area, r.department, r.formDate, r.instanceDate]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
-  const employees = new Map<string, { name: string; warnings: Saved[]; types: Map<string, number> }>();
+  const employees = new Map<string, { name: string; warnings: Saved[]; areas: Map<string, number> }>();
   for (const row of matches) {
     const group = employees.get(row.employeeCode) ?? {
       name: row.employeeName,
       warnings: [] as Saved[],
-      types: new Map<string, number>(),
+      areas: new Map<string, number>(),
     };
     group.warnings.push(row);
-    group.types.set(row.disciplineType, (group.types.get(row.disciplineType) ?? 0) + 1);
+    group.areas.set(row.area, (group.areas.get(row.area) ?? 0) + 1);
     employees.set(row.employeeCode, group);
   }
   return (
@@ -264,9 +263,11 @@ export default function EmployeeWarnings() {
             )}
           </div>
           <p className="text-sm">
-            Active employees only. Each scan checks for new and updated warnings. PDFs stay in your browser. Only
-            verified rows you select will be saved.
+            PDFs stay in your browser. Save selected adds verified rows to the TemcoTools admin lookup.
           </p>
+          <a className="link link-primary inline-block" href="#saved-warnings">
+            View saved warnings ({rows.length})
+          </a>
         </div>
       )}
       {!!issues.length && (
@@ -288,9 +289,7 @@ export default function EmployeeWarnings() {
       {!!drafts.length && (
         <fieldset disabled={busy} className="bg-base-100 p-5 rounded-box space-y-4">
           <h2 className="text-lg font-bold">Review warnings ({drafts.length})</h2>
-          <p className="text-sm">
-            Confirm each employee, discipline type and area in Paycom. Correct any errors before checking the row.
-          </p>
+          <p className="text-sm">Verify each employee and Area in Paycom. Department and dates are optional.</p>
           {drafts.map((d, i) => (
             <div key={d.id} className="border-t border-base-300 pt-3 space-y-2">
               <div className="font-semibold">
@@ -302,7 +301,7 @@ export default function EmployeeWarnings() {
                   .filter((r) => r.id === d.id)
                   .map((r) => (
                     <p key={r.id} className="text-sm">
-                      Previously saved · {r.disciplineType} · {r.area}
+                      Previously saved · {r.area}
                     </p>
                   ))}
               <div className="text-sm">
@@ -311,26 +310,15 @@ export default function EmployeeWarnings() {
               </div>
               {!d.hasText ? (
                 <p className="text-warning text-sm">
-                  No readable PDF text. Enter the fields manually from Paycom or leave this warning unchecked.
+                  No readable PDF text. Enter Area from Paycom to verify this warning.
                 </p>
               ) : (
-                (!d.disciplineType || !d.area) && (
-                  <p className="text-warning text-sm">
-                    Some form labels were missing or unreadable. Check the missing fields in Paycom.
-                  </p>
+                d.area.trim().length < 2 && (
+                  <p className="text-warning text-sm">Enter Area from Paycom to verify this warning.</p>
                 )
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                <label>
-                  Discipline Type
-                  <input
-                    className="input w-full"
-                    maxLength={240}
-                    value={d.disciplineType}
-                    onChange={(e) => edit(d.id, { disciplineType: e.target.value, checked: false })}
-                  />
-                </label>
-                <label className="sm:col-span-2">
+                <label className="sm:col-span-3">
                   Area
                   <textarea
                     className="textarea w-full min-h-10"
@@ -372,7 +360,7 @@ export default function EmployeeWarnings() {
                     type="checkbox"
                     className="checkbox checkbox-primary"
                     checked={d.checked}
-                    disabled={d.disciplineType.trim().length < 2 || d.area.trim().length < 2}
+                    disabled={d.area.trim().length < 2}
                     onChange={(e) => edit(d.id, { checked: e.target.checked })}
                   />
                   Verified
@@ -397,7 +385,7 @@ export default function EmployeeWarnings() {
           </div>
         </fieldset>
       )}
-      <section className="rounded-box bg-base-100 p-4">
+      <section id="saved-warnings" className="rounded-box bg-base-100 p-4 scroll-mt-4">
         <div className="flex gap-4 flex-wrap items-center justify-between mb-4">
           <h2 className="font-bold text-xl">Saved warnings ({matches.length})</h2>
           <input
@@ -405,7 +393,7 @@ export default function EmployeeWarnings() {
             className="input"
             autoComplete="off"
             aria-label="Search saved warnings"
-            placeholder="Employee, type, area, department or date"
+            placeholder="Employee, area, department or date"
             value={query}
             onChange={(e) => search(e.target.value)}
           />
@@ -418,9 +406,9 @@ export default function EmployeeWarnings() {
                 {group.warnings.length === 1 ? "warning" : "warnings"}
               </span>
               <span className="flex flex-wrap gap-2 mt-2">
-                {Array.from(group.types, ([type, count]) => (
-                  <span key={type} className="badge badge-outline h-auto text-xs py-1">
-                    {type} × {count}
+                {Array.from(group.areas, ([area, count]) => (
+                  <span key={area} className="badge badge-outline h-auto whitespace-normal text-xs py-1">
+                    {area} × {count}
                   </span>
                 ))}
               </span>
@@ -432,7 +420,6 @@ export default function EmployeeWarnings() {
                     <th>Form Date</th>
                     <th>Date of Instance</th>
                     <th>EE Department</th>
-                    <th>Discipline Type</th>
                     <th>Area</th>
                     <th />
                   </tr>
@@ -445,7 +432,6 @@ export default function EmployeeWarnings() {
                         <td className="whitespace-nowrap">{r.formDate || "—"}</td>
                         <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
                         <td>{r.department || "—"}</td>
-                        <td>{r.disciplineType}</td>
                         <td>{r.area}</td>
                         <td>
                           <button

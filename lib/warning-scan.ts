@@ -5,7 +5,6 @@ export type Saved = {
   revision: string;
   employeeName: string;
   employeeCode: string;
-  disciplineType: string;
   area: string;
   department: string | null;
   formDate: string | null;
