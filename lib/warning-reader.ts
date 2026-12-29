@@ -105,7 +105,7 @@ type PDF = {
 async function moduleAt(path: string) {
   return import(/* webpackIgnore: true */ /* turbopackIgnore: true */ path);
 }
-export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
+async function readLines(pdf: ArrayBuffer, employeeCode?: string) {
   const reader: PDF = await moduleAt("/warning-reader/pdf.min.mjs");
   reader.GlobalWorkerOptions.workerSrc = "/warning-reader/pdf.worker.min.mjs";
   const task = reader.getDocument({
@@ -120,13 +120,15 @@ export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
   try {
     const doc = await task.promise;
     const pages: string[] = [];
-    for (let i = 1; i <= Math.min(3, doc.numPages); i++) {
+    if (!employeeCode && doc.numPages > 100) throw Error("Select a shorter safety report.");
+    for (let i = 1; i <= Math.min(employeeCode ? 3 : 100, doc.numPages); i++) {
       const page = await doc.getPage(i);
       pages.push(warningLines((await page.getTextContent()).items));
+      if (!employeeCode) continue;
       const fields = warningFields(pages.join("\n"), employeeCode);
-      if (fields.disciplineType && fields.area && fields.instanceDate && fields.verifiedCode) return fields;
+      if (fields.disciplineType && fields.area && fields.instanceDate && fields.verifiedCode) break;
     }
-    return warningFields(pages.join("\n"), employeeCode);
+    return pages.join("\n");
   } finally {
     await task.destroy();
   }
@@ -136,4 +138,13 @@ export async function warningKey(code: string, documentId: string) {
   const data = new TextEncoder().encode("paycom-warning/" + code + "/" + documentId);
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
+  return warningFields(await readLines(pdf, employeeCode), employeeCode);
+}
+
+export async function readSafety(file: File) {
+  if (file.size > 10_000_000) throw Error("Select a PDF up to 10 MB.");
+  return readLines(await file.arrayBuffer());
 }

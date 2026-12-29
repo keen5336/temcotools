@@ -314,3 +314,26 @@ Stop lets in-flight requests finish. A pending request marker in tab session
 storage prevents automatic replay after a lost reply. If WMS has not advanced
 after three minutes, verify the route directly in WMS and scan again from
 the same tab. Keep the tab open through final verification.
+
+### Disciplinary cases and Form 195
+
+Production administrators open Employee Warnings → Review disciplinary cases.
+The review uses saved Paycom records. The date on a form separates earlier
+points from later exceptions. A first review starts at coaching and later
+groups move at most one step. The admin chooses the actual level. Confirm
+excused time, prior communication and any reset before preparing paperwork.
+
+Use Add safety alerts to preview a Samsara Safety Events by Driver PDF locally
+or add a manual entry. Check Eastern times and employee codes. Remove rows
+you do not want to import. Same employee, minute, vehicle and behavior share
+one case. Reimporting preserves saved drafts and their original review status.
+Check the current Samsara status and video separately. No PDF is saved.
+
+Save a draft or verify the fields and mark it ready. Open the signed-in
+https://forms.temco.ai/form/195/submit-form page, run Connect Temco,
+choose the case and click Fill. The five-minute popup uses a single
+origin-bound handoff. There is no general Forms API, recording or submission.
+Review all fields on the form, including dates, employee, department and
+contacts. Collect commitments and signatures manually. Return to the case
+to mark it handled. Refresh Paycom separately to bring back the signed form.
+If the form or directory changes, check the entries manually before retrying.

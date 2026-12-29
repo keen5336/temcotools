@@ -18,6 +18,13 @@ export async function GET(request: NextRequest) {
     const definitions = withPaycom(await manifestSites(), true);
     const origin = request.nextUrl.searchParams.get("origin");
     const pathname = request.nextUrl.searchParams.get("pathname");
+    if (origin === "https://forms.temco.ai") {
+      if (process.env.TEMCO_DEV_MODE || pathname !== "/form/195/submit-form") throw new Error("Unsupported form.");
+      const local = readFileSync(join(process.cwd(), "scripts/api-relay/disciplinary.mjs"), "utf8").replace(/^export /gm, "");
+      return new Response(`(()=>{
+${local}
+startDAF(${JSON.stringify(relayAppOrigin(request))});})();`, { headers });
+    }
     const legacy = origin === null && pathname === null;
     const definition = legacy ? definitions.find(row => row.id === "dmp" && row.enabled) : resolveRelayDefinition(definitions, origin || "", pathname || "");
     if (!definition) throw new Error("This API relay is disabled.");

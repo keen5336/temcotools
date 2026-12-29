@@ -1311,3 +1311,20 @@ model PaycomPointHistory {
   total        Int? // hundredths of a point, null when Paycom returned no table
   events       Json
 }
+
+// One current review per employee and incident. Only approved fields leave the admin UI.
+model DisciplinaryCase {
+  id String @id
+  employeeCode String
+  source String
+  incident Json
+  state String
+  draft Json
+  evidenceVersion String
+  revision Int @default(1)
+  updatedBy String
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@index([employeeCode])
+}

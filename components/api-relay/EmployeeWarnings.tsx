@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   canVerifyWarning,
@@ -321,6 +322,7 @@ export default function EmployeeWarnings() {
       <div>
         <div className="text-sm font-semibold text-primary">Administrator</div>
         <h1 className="text-3xl font-bold">Employee Warnings</h1>
+        <Link className="btn btn-primary btn-sm mt-3" href="/admin/disciplinary-cases">Review disciplinary cases</Link>
       </div>
       {report && (
         <PointsReview

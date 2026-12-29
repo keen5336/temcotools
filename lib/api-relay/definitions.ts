@@ -50,6 +50,7 @@ export async function saveRelayDefinition(userId: string, input: unknown) {
   if (!parsed.success) throw new RelayError(parsed.error.issues[0]?.message || "Invalid relay definition.");
   const { expectedRevision, operationId, ...raw } = parsed.data;
   const fields = validateRelayFields(raw);
+  if (fields.origins.includes("https://forms.temco.ai")) throw new RelayError("Form 195 is reserved for admin case review.");
   if (fields.id === paycomRecorder.id || fields.origins.includes(paycomRecorder.origins[0]))
     throw new RelayError("Paycom is reserved for attendance recording.");
   const contentHash = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
