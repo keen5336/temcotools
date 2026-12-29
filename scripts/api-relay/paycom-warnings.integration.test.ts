@@ -1,3 +1,4 @@
+import { scanWarnings, ScanInterrupted } from "../../lib/warning-scan";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
@@ -23,6 +24,75 @@ test("warning extraction is confined to the labeled type and area", async () => 
   assert.notEqual(await warningKey("EE01", "1"), await warningKey("EE01", "2"));
 });
 
+test("check all active lists, download changed and unsaved files, hash unversioned files", async () => {
+  const people = ["EE01", "EE02", "EE03"].map((code) => ({ code, name: "Sample" }));
+  let revision = "v1",
+    extracted = 0,
+    reads = 0;
+  const ask = async (message: object) => {
+    const { type, code } = message as { type: string; code: string };
+    if (type === "roster") return { people };
+    if (code === "EE02") throw Error("Unavailable");
+    if (type === "list") return { documents: [{ id: "1", stamp: code === "EE01" ? revision : null }] };
+    reads++;
+    return { pdf: new ArrayBuffer(20) };
+  };
+  const options = {
+    ask,
+    stopped: () => false,
+    progress: () => {},
+    extract: async () => {
+      extracted++;
+      return { verifiedCode: true, warningType: "WARNING", category: "ATTENDANCE" };
+    },
+  };
+  const first = await scanWarnings({ ...options, rows: [] });
+  assert.equal(first.checked, 2);
+  assert.equal(first.issues.length, 1);
+  assert.equal(first.drafts.length, 2);
+  assert.notEqual(first.drafts[0].id, first.drafts[1].id);
+  assert.ok(first.drafts.every((r) => !r.checked && r.previousRevision === null));
+  const rows = first.drafts;
+  const again = await scanWarnings({ ...options, rows });
+  assert.equal(again.unchanged, 2);
+  assert.equal(again.drafts.length, 0);
+  assert.equal(reads, 3);
+  assert.equal(extracted, 2);
+  revision = "v2";
+  const update = await scanWarnings({ ...options, rows });
+  assert.equal(update.drafts.length, 1);
+  assert.equal(update.drafts[0].previousRevision, rows[0].revision);
+  assert.notEqual(update.drafts[0].revision, rows[0].revision);
+  assert.equal(update.drafts[0].checked, false);
+  assert.equal(extracted, 3);
+});
+
+test("stop and access interruption preserve completed drafts and stop further reads", async () => {
+  for (const expired of [false, true]) {
+    let reads = 0;
+    const result = await scanWarnings({
+      rows: [],
+      progress: () => {},
+      stopped: () => !expired && reads === 1,
+      extract: async () => {
+        reads++;
+        return null;
+      },
+      ask: async (message) => {
+        const { type } = message as { type: string };
+        if (type === "roster") return { people: [{ name: "Sample", code: "EE01" }] };
+        if (type === "list") return { documents: ["1", "2", "3"].map((id) => ({ id, stamp: "v1" })) };
+        if (reads) throw new ScanInterrupted("expired");
+        return { pdf: new ArrayBuffer(20) };
+      },
+    });
+    assert.equal(result.interruption, expired ? "expired" : "");
+    assert.equal(result.drafts.length, 1);
+    assert.equal(result.checked, 0);
+    assert.equal(result.drafts[0].checked, false);
+  }
+});
+
 const url = process.env.API_RELAY_TEST_DATABASE_URL;
 test("only active admins can save or read minimal warnings, replay is idempotent", { skip: !url }, async () => {
   assert.equal(url, "postgresql://postgres@127.0.0.1:55475/relay_qa");
@@ -46,11 +116,13 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     );
   const row = {
     id: await warningKey("EE01", "1"),
+    revision: "a".repeat(64),
     employeeName: "Sample, Test",
     employeeCode: "EE01",
     warningType: "WRITTEN WARNING",
     category: "ATTENDANCE",
   };
+  const initial = { ...row, previousRevision: null };
   try {
     await prisma.user.create({
       data: {
@@ -62,13 +134,27 @@ test("only active admins can save or read minimal warnings, replay is idempotent
         isActive: true,
       },
     });
-    assert.equal((await send("POST", { rows: [row] }, "https://other.invalid")).status, 403);
-    assert.equal((await send("POST", { rows: [{ ...row, notes: "not allowed" }] })).status, 400);
-    for (const count of [1, 0]) assert.deepEqual(await (await send("POST", { rows: [row] })).json(), { count });
+    assert.equal((await send("POST", { rows: [initial] }, "https://other.invalid")).status, 403);
+    assert.equal((await send("POST", { rows: [{ ...initial, notes: "not allowed" }] })).status, 400);
+    for (const count of [1, 0])
+      assert.deepEqual(await (await send("POST", { rows: [initial] })).json(), { count });
     assert.deepEqual(
       (await (await send("GET")).json()).rows.find((r: typeof row) => r.id === row.id),
       row,
     );
+    const next = { ...row, revision: "b".repeat(64), warningType: "WRITTEN FINAL" };
+    for (const count of [1, 0])
+      assert.deepEqual(
+        await (await send("POST", { rows: [{ ...next, previousRevision: row.revision }] })).json(),
+        { count },
+      );
+    assert.equal((await send("POST", { rows: [initial] })).status, 409);
+    assert.equal(
+      (await send("POST", { rows: [{ ...next, revision: "c".repeat(64), previousRevision: row.revision }] }))
+        .status,
+      409,
+    );
+    assert.deepEqual(await prisma.employeeWarning.findMany({ where: { id: row.id } }), [next]);
     await prisma.user.update({ where: { id: userId }, data: { role: "manager" } });
     for (const method of ["GET", "POST", "DELETE"] as const)
       assert.equal((await send(method, method === "GET" ? undefined : { id: row.id })).status, 403);

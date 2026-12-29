@@ -15,6 +15,8 @@ const label = z
 const record = z
   .object({
     id,
+    revision: id,
+    previousRevision: id.nullable(),
     employeeCode: z.string().regex(/^[A-Z0-9_-]{1,24}$/),
     employeeName: z
       .string()
@@ -49,7 +51,31 @@ async function handle(request: NextRequest) {
       .safeParse(body);
     if (!parsed.success)
       return relayReply({ error: "Check the employee, type and category. Use short labels only." }, 400);
-    const { count } = await prisma.employeeWarning.createMany({ data: parsed.data.rows, skipDuplicates: true });
+    // Never let a second reviewer overwrite an intervening save or restore a deleted warning.
+    const count = await prisma.$transaction(async (tx) => {
+      let changed = 0;
+      for (const { previousRevision, ...row } of parsed.data.rows) {
+        const result =
+          previousRevision === null
+            ? await tx.employeeWarning.createMany({ data: [row], skipDuplicates: true })
+            : await tx.employeeWarning.updateMany({
+                where: { id: row.id, employeeCode: row.employeeCode, revision: previousRevision },
+                data: row,
+              });
+        if (result.count === 0) {
+          const current = await tx.employeeWarning.findUnique({ where: { id: row.id } });
+          if (
+            current?.revision !== row.revision ||
+            current.employeeCode !== row.employeeCode ||
+            current.warningType !== row.warningType ||
+            current.category !== row.category
+          )
+            throw new RelayError("The saved warning changed. Refresh and scan again.", 409);
+        }
+        changed += result.count;
+      }
+      return changed;
+    });
     return relayReply({ count });
   } catch (error) {
     return error instanceof RelayError

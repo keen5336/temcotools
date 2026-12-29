@@ -246,17 +246,25 @@ request structure and timing are available in saved recordings.
 ### Employee Warnings
 
 Pair on the Paycom dashboard as a Temco administrator. Choose **Employee
-Warnings** and leave the original tab open. The admin window lists active
-employees and people on leave from the Points roster. Choose one person and
-select **Check warnings**. Only exact Employee Warning PDF entries with the
-matching employee and document identifiers are eligible for download.
+Warnings → Scan active employees** and keep both windows open. Each run checks
+the document list for each active employee in sequence, excluding people on
+leave and terminated employees. Only exact Employee Warning PDFs with matching
+employee and document identifiers are eligible for download.
+
+The lookup compares each saved document's version and last modification time
+before downloading. Rotating download URLs do not trigger another read. When
+either marker is absent, the browser compares the PDF fingerprint instead.
+New, changed and previously unsaved documents go through review. Stop scan
+keeps completed drafts for review. Unavailable files and failed lists are
+reported and retried on the next scan. Removing or changing a document in
+Paycom never automatically deletes or replaces a saved warning.
 
 PDF.js reads the form in the browser. Local OCR handles scans. Compare the
 employee, discipline type and area against Paycom, correct the proposed fields,
 and check the verified rows before saving. A missing PDF or mismatched employee
 code is skipped. A missing code requires manual verification. The lookup
 retains the name and employee code, type, category and an opaque deduplication
-key. All administrators share the lookup under **Employee Warnings** in the
+key plus a revision fingerprint. All administrators share the lookup under **Employee Warnings** in the
 account menu. Removing an entry only affects TemcoTools.
 
 ## Close Route Recon

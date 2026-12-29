@@ -1,12 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { readWarning, warningKey } from "@/lib/warning-reader";
+import { scanWarnings, ScanInterrupted, type Saved, type Draft, type ResponseData } from "@/lib/warning-scan";
 
-type Person = { name: string; code: string };
-type Saved = { id: string; employeeName: string; employeeCode: string; warningType: string; category: string };
-type Draft = Saved & { checked: boolean; verifiedCode: boolean };
-type ResponseData = { people?: Person[]; ids?: string[]; pdf?: ArrayBuffer; error?: string; type?: string };
 const endpoint = "/api/admin/employee-warnings";
 const paycom = "https://www.paycomonline.net";
 
@@ -17,6 +13,7 @@ async function request(method = "GET", data?: object) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+  if (response.status === 409) throw Error("A saved warning changed during review. Scan again.");
   if (!response.ok)
     throw Error("Could not access Employee Warnings. Check your administrator session and the entered fields.");
   return response.json();
@@ -29,13 +26,16 @@ function bridge(port: MessagePort) {
     ask(message: object) {
       return new Promise<ResponseData>((resolve, reject) => {
         const timer = setTimeout(() => {
+          receive = undefined;
           port.close();
-          reject(Error("Connection timed out. Reopen Employee Warnings from Paycom."));
-        }, 70000);
+          reject(new ScanInterrupted("Connection timed out. Reopen Employee Warnings from Paycom."));
+        }, 80000);
         receive = (data) => {
           clearTimeout(timer);
           receive = undefined;
-          if (data.type === "disconnected" || data.error) reject(Error(data.error || "Paycom disconnected."));
+          if (data.type === "disconnected" || data.fatal)
+            reject(new ScanInterrupted(data.error || "Paycom disconnected."));
+          else if (data.error) reject(Error(data.error));
           else resolve(data);
         };
         port.postMessage(message);
@@ -50,8 +50,10 @@ function bridge(port: MessagePort) {
 
 export default function EmployeeWarnings() {
   const [rows, setRows] = useState<Saved[]>([]);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [code, select] = useState("");
+  const [connected, setConnected] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [issues, setIssues] = useState<string[]>([]);
+  const stop = useRef(false);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [query, search] = useState("");
   const [busy, setBusy] = useState(true);
@@ -73,12 +75,8 @@ export default function EmployeeWarnings() {
         const link = bridge(port1);
         channel.current = link;
         window.opener.postMessage({ type: "temco-warnings-ready" }, paycom, [port2]);
-        say("Loading Paycom employees…");
-        const list = await link.ask({ type: "roster" });
-        if (active) {
-          setPeople(list.people || []);
-          say("Choose an employee to check their Employee Warning documents.");
-        }
+        setConnected(true);
+        say("Leave the Paycom tab open during the scan.");
       } catch (e) {
         if (active) {
           say("");
@@ -97,57 +95,50 @@ export default function EmployeeWarnings() {
   }, []);
 
   async function load() {
-    const employee = people.find((p) => p.code === code),
-      link = channel.current;
-    if (!employee || !link) return;
+    const link = channel.current;
+    if (!link || busy || drafts.length) return;
+    stop.current = false;
     setBusy(true);
     warn("");
-    setDrafts([]);
-    say("Checking document list…");
+    setIssues([]);
+    setProgress({ done: 0, total: 0 });
+    say("Loading active employees…");
     try {
-      const { ids } = await link.ask({ type: "list", code });
-      if (!ids) throw Error("Missing Paycom list.");
-      const next: Draft[] = [];
-      let saved = 0,
-        failed = 0;
-      for (const [index, doc] of ids.entries()) {
-        if (channel.current !== link) return;
-        const id = await warningKey(code, doc);
-        if (rows.some((r) => r.id === id)) {
-          saved++;
-          continue;
-        }
-        say("Reading warning " + (index + 1) + " of " + ids.length + "…");
-        const { pdf } = await link.ask({ type: "read", id: doc, code }).catch(() => ({ pdf: undefined }));
-        if (!pdf) {
-          failed++;
-          continue;
-        }
-        try {
-          const fields = await readWarning(pdf, code);
-          next.push({
-            id,
-            employeeName: employee.name,
-            employeeCode: code,
-            warningType: "",
-            category: "",
-            verifiedCode: false,
-            ...fields,
-            checked: false,
-          });
-        } catch {
-          failed++;
-        }
-      }
-      setDrafts(next);
-      say(ids.length + " found · " + saved + " already saved · " + next.length + " to review");
-      if (failed)
-        warn(failed + " could not be verified. Check document access, PDF format and employee codes in Paycom.");
+      const saved = await request();
+      if (channel.current !== link) return;
+      setRows(saved.rows);
+      const result = await scanWarnings({
+        ask: link.ask,
+        rows: saved.rows,
+        stopped: () => stop.current || channel.current !== link,
+        progress: (text, done, total) => {
+          say(text);
+          setProgress({ done, total });
+        },
+      });
+      if (channel.current !== link) return;
+      setDrafts(result.drafts);
+      setIssues(result.issues);
+      warn(result.interruption);
+      say(
+        (stop.current ? "Stopped · " : "") +
+          result.checked +
+          " of " +
+          result.total +
+          " employee lists checked · " +
+          result.found +
+          " warnings found · " +
+          result.unchanged +
+          " unchanged · " +
+          result.drafts.length +
+          " to review",
+      );
     } catch (e) {
       warn((e as Error).message);
       say("");
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
   const chosen = drafts.filter((row) => row.checked);
@@ -158,17 +149,26 @@ export default function EmployeeWarnings() {
     setBusy(true);
     warn("");
     try {
-      const payload = chosen.map(({ id, employeeCode, employeeName, warningType, category }) => ({
-        id,
-        employeeCode,
-        employeeName,
-        warningType,
-        category,
-      }));
-      const { count } = await request("POST", { rows: payload });
-      setRows((await request()).rows);
-      setDrafts(drafts.filter((d) => !d.checked));
-      say(count + " saved · " + (chosen.length - count) + " already saved");
+      let saved = 0;
+      for (let i = 0; i < chosen.length; i += 100) {
+        const payload = chosen
+          .slice(i, i + 100)
+          .map(({ id, revision, previousRevision, employeeCode, employeeName, warningType, category }) => ({
+            id,
+            revision,
+            previousRevision,
+            employeeCode,
+            employeeName,
+            warningType,
+            category,
+          }));
+        const { count } = await request("POST", { rows: payload });
+        saved += count;
+        const ids = new Set(payload.map((r) => r.id));
+        setDrafts((all) => all.filter((r) => !ids.has(r.id)));
+        setRows((await request()).rows);
+        say(saved + " saved · " + (Math.min(i + 100, chosen.length) - saved) + " already saved");
+      }
     } catch (e) {
       warn((e as Error).message + " Refresh to verify before trying again.");
     } finally {
@@ -201,37 +201,54 @@ export default function EmployeeWarnings() {
         <div className="text-sm font-semibold text-primary">Administrator</div>
         <h1 className="text-3xl font-bold">Employee Warnings</h1>
       </div>
-      {people.length > 0 && (
+      {connected && (
         <div className="bg-base-100 rounded-box p-4 space-y-3">
-          <div className="flex gap-3 flex-wrap">
-            <select
-              aria-label="Paycom employee"
-              className="select flex-1 min-w-52"
-              disabled={busy}
-              value={code}
-              onChange={(e) => {
-                if (drafts.length && !confirm("Discard unsaved review?")) return;
-                select(e.target.value);
-                setDrafts([]);
-                warn("");
-                say("");
-              }}
-            >
-              <option value="">Select an employee</option>
-              {people.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.name} · {p.code}
-                </option>
-              ))}
-            </select>
-            <button className="btn btn-primary" disabled={!code || busy || !!drafts.length} onClick={load}>
-              Check warnings
-            </button>
+          <div className="flex gap-3 flex-wrap items-center">
+            {progress ? (
+              <>
+                <button
+                  className="btn btn-outline"
+                  onClick={() => {
+                    stop.current = true;
+                    say("Stopping after the current request…");
+                  }}
+                >
+                  Stop scan
+                </button>
+                {!!progress.total && (
+                  <>
+                    <progress
+                      className="progress progress-primary w-48"
+                      value={progress.done}
+                      max={progress.total}
+                    />
+                    <span>
+                      {progress.done} / {progress.total}
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <button className="btn btn-primary" disabled={busy || !!drafts.length} onClick={load}>
+                Scan active employees
+              </button>
+            )}
           </div>
           <p className="text-sm">
-            Active and on leave. PDFs are read in your browser. Only checked rows will be saved.
+            Active employees only. Each scan checks for new and updated warnings. PDFs stay in your browser. Only
+            verified rows you select will be saved.
           </p>
         </div>
+      )}
+      {!!issues.length && (
+        <details className="rounded-box p-3 bg-base-200">
+          <summary className="cursor-pointer font-semibold">{issues.length} checks need attention</summary>
+          <ul>
+            {issues.map((issue, i) => (
+              <li key={i}>{issue}</li>
+            ))}
+          </ul>
+        </details>
       )}
       <div role="status">{message}</div>
       {problem && (
@@ -241,16 +258,27 @@ export default function EmployeeWarnings() {
       )}
       {!!drafts.length && (
         <fieldset disabled={busy} className="bg-base-100 p-5 rounded-box space-y-4">
-          <h2 className="text-lg font-bold">
-            Review · {drafts[0].employeeName} ({drafts[0].employeeCode})
-          </h2>
+          <h2 className="text-lg font-bold">Review warnings ({drafts.length})</h2>
           <p className="text-sm">
             Verify each type and category in Paycom. Correct any errors before checking the row.
           </p>
           {drafts.map((d, i) => (
             <div key={d.id} className="border-t border-base-300 pt-3 space-y-2">
+              <div className="font-semibold">
+                {d.employeeName} ({d.employeeCode}){" "}
+                <span className="badge">{d.previousRevision ? "Updated" : "New"}</span>
+              </div>
+              {d.previousRevision &&
+                rows
+                  .filter((r) => r.id === d.id)
+                  .map((r) => (
+                    <p key={r.id} className="text-sm">
+                      Previously saved · {r.warningType} · {r.category}
+                    </p>
+                  ))}
               <div className="text-sm">
-                Warning {i + 1} · {d.verifiedCode ? "Employee code matched" : "Verify employee manually"}
+                {d.modified ? "Modified " + d.modified : "Warning " + (i + 1)} ·{" "}
+                {d.verifiedCode ? "Employee code matched" : "Verify employee manually"}
               </div>
               <div className="flex gap-3 flex-wrap items-end">
                 <label className="flex-1 min-w-44">
@@ -285,12 +313,13 @@ export default function EmployeeWarnings() {
             </div>
           ))}
           <div className="flex gap-3">
-            <button className="btn btn-primary" disabled={!chosen.length || chosen.length > 100} onClick={save}>
+            <button className="btn btn-primary" disabled={!chosen.length} onClick={save}>
               Save selected ({chosen.length})
             </button>
             <button
               className="btn btn-ghost"
               onClick={() => {
+                if (!confirm("Discard all remaining unsaved warnings?")) return;
                 setDrafts([]);
                 say("Review cleared.");
               }}
@@ -332,7 +361,11 @@ export default function EmployeeWarnings() {
                   <td>{r.warningType}</td>
                   <td>{r.category}</td>
                   <td>
-                    <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => remove(r)}>
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      disabled={busy || drafts.some((d) => d.id === r.id)}
+                      onClick={() => remove(r)}
+                    >
                       Remove
                     </button>
                   </td>

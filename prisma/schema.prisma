@@ -1290,6 +1290,7 @@ model AiRun {
 // Hash of the Paycom employee and document keys. Never persist document bodies or links.
 model EmployeeWarning {
   id           String @id
+  revision     String
   employeeCode String
   employeeName String
   warningType  String

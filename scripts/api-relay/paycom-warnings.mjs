@@ -2,6 +2,7 @@
 // file links or employees on the Temco broker or accept a caller-supplied URL.
 const paycomSite = "https://www.paycomonline.net";
 class WarningReportError extends Error {}
+class WarningSessionError extends WarningReportError {}
 
 export function warningDocuments(data, code) {
   if (data?.success !== true || !Array.isArray(data.docRows) || data.docCounts !== data.docRows.length)
@@ -34,7 +35,13 @@ export function warningDocuments(data, code) {
       q.get("fromForm15Dir") === "-1" &&
       /^\d+$/.test(q.get("folderid")) &&
       !!q.get("fhsh");
-    documents.set(id, valid ? url.href : null);
+    // Signed download URLs rotate independently of the document itself.
+    const version = String(row.docVersion ?? "").trim();
+    const modified = String(row.lastModifiedTime ?? "")
+      .trim()
+      .replace(/\s+/g, " ");
+    const stamp = /^\d+$/.test(version) && /\d{4}/.test(modified) ? JSON.stringify([version, modified]) : null;
+    documents.set(id, { url: valid ? url.href : null, stamp, modified: stamp ? modified : undefined });
   }
   return documents;
 }
@@ -100,7 +107,7 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
         pending = { id, finish };
         reply({ type: "points-check", id });
       });
-      if (!ok) throw new WarningReportError("Reconnect Paycom with an active Temco admin account.");
+      if (!ok) throw new WarningSessionError("Reconnect Paycom with an active Temco admin account.");
       signal.throwIfAborted();
     };
     const get = async (url, accept) => {
@@ -114,6 +121,8 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
         headers: { Accept: accept },
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
       });
+      if ([401, 429].includes(response.status))
+        throw new WarningSessionError("Paycom session expired or request limit reached. Try again later.");
       if (!response.ok) throw new WarningReportError("Paycom refused the request. Check document access.");
       return response;
     };
@@ -123,9 +132,9 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
       try {
         if (data.type === "roster") {
           await access();
-          const { roster } = await paycomEmployees({ leave: true, signal, actualPage, progress: () => {} });
+          const { roster } = await paycomEmployees({ leave: false, signal, actualPage, progress: () => {} });
           people = roster.employees.map(({ name, code }) => ({ name, code }));
-          channel.postMessage({ people });
+          channel.postMessage({ people, terminated: roster.terminated, onLeave: roster.onLeave });
         } else if (data.type === "list") {
           await access();
           docs.clear();
@@ -146,10 +155,12 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
           if (Number.isSafeInteger(result.docCounts) && result.docCounts > 50 && result.docCounts <= 1000)
             result = await list(result.docCounts);
           docs = warningDocuments(result, selected.code);
-          channel.postMessage({ ids: [...docs.keys()] });
+          channel.postMessage({
+            documents: [...docs].map(([id, { stamp, modified }]) => ({ id, stamp, modified })),
+          });
         } else if (data.type === "read") {
           await access();
-          const url = docs.get(data.id);
+          const url = docs.get(data.id)?.url;
           if (!url || selected?.code !== data.code)
             throw new WarningReportError("Check document type, employee and access in Paycom.");
           const response = await get(url, "application/pdf, application/octet-stream");
@@ -163,6 +174,7 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
         }
       } catch (error) {
         channel.postMessage({
+          fatal: error instanceof WarningSessionError || error instanceof SyntaxError,
           error:
             error instanceof WarningReportError
               ? error.message

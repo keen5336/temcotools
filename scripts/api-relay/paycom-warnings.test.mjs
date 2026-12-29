@@ -13,7 +13,7 @@ test("strict warning category and verified download URL", () => {
     "EE01",
   );
   assert.equal(result.size, 1);
-  assert.equal(result.get("1255"), new URL(url, "https://www.paycomonline.net").href);
+  assert.equal(result.get("1255").url, new URL(url, "https://www.paycomonline.net").href);
   for (const bad of [
     url.replace("EE01", "EE02"),
     url.replace("1255", "1256"),
@@ -22,8 +22,21 @@ test("strict warning category and verified download URL", () => {
     url + "&docid=1255",
     url.replace("fhsh", "secret"),
   ])
-    assert.equal(warningDocuments(list({ ...row, viewDocumentUrlInfo: { url: bad } }), "EE01").get("1255"), null);
+    assert.equal(
+      warningDocuments(list({ ...row, viewDocumentUrlInfo: { url: bad } }), "EE01").get("1255").url,
+      null,
+    );
   assert.throws(() => warningDocuments(list(row, row), "EE01"));
   assert.throws(() => warningDocuments({ ...list(row), docCounts: 52 }, "EE01"));
-  assert.equal(warningDocuments(list({ ...row, fileExtension: "doc" }), "EE01").get("1255"), null);
+  assert.equal(warningDocuments(list({ ...row, fileExtension: "doc" }), "EE01").get("1255").url, null);
+});
+
+test("warning metadata remains stable across signed links and changes with either Paycom marker", () => {
+  const sample = { ...row, docVersion: 1, lastModifiedTime: "04/01/2026, 12:57:38 PM" };
+  const stamp = (change) => warningDocuments(list({ ...sample, ...change }), "EE01").get("1255").stamp;
+  assert.ok(stamp({}));
+  assert.equal(stamp({ viewDocumentUrlInfo: { url: url.replace("fixture", "rotated") } }), stamp({}));
+  assert.notEqual(stamp({ docVersion: 2 }), stamp({}));
+  assert.notEqual(stamp({ lastModifiedTime: "04/02/2026, 12:57:38 PM" }), stamp({}));
+  assert.equal(stamp({ lastModifiedTime: null }), null);
 });
