@@ -11,7 +11,11 @@ import {
   type Employee,
   type Board,
 } from "../../lib/disciplinary";
-import { safetyRows } from "../../lib/safety-report";
+import {
+  safetyPreview,
+  safetyRows,
+  type SafetyRow,
+} from "../../lib/safety-report";
 const code = "QA_DAF",
   key = "a".repeat(64);
 const employee: Employee = {
@@ -78,6 +82,50 @@ test("report spans year, continues across pages, retains unlinked rows and rejec
     ],
   );
   assert.throws(() => safetyRows(text.replace("Eating Needs Review", "bad")));
+});
+test("safety preview allows partial imports and distinguishes saved, repeated and unmatched alerts", () => {
+  const row: SafetyRow = {
+    code,
+    driver: employee.name,
+    date: "2026-12-23",
+    time: "09:12",
+    vehicle: "QA1",
+    behavior: "Harsh Turn",
+    status: "Reviewed",
+  };
+  const board = { employees: [employee], alerts: [], cases: [] };
+  const second = { ...row, time: "09:13" };
+  const preview = safetyPreview(
+    [
+      row,
+      { ...row, behavior: "harsh  turn", status: "Needs Review" },
+      { ...row, code: "UNKNOWN" },
+      { ...row, time: "" },
+      second,
+    ],
+    board,
+    [],
+  );
+  assert.deepEqual(
+    preview.map((c) => c.issue),
+    [
+      "",
+      "Repeated in this preview",
+      "Match this employee",
+      "Check the date, time, vehicle and behavior",
+      "",
+    ],
+  );
+  const first = preview[0];
+  assert.equal("driver" in first.incident, false);
+  assert.deepEqual(
+    safetyPreview([row, second], board, [first.key]).map((c) => c.issue),
+    ["Already saved", ""],
+  );
+  assert.equal(
+    safetyPreview([row], { ...board, alerts: [first.incident] }, [])[0].issue,
+    "Already saved",
+  );
 });
 const url = process.env.API_RELAY_TEST_DATABASE_URL;
 test(

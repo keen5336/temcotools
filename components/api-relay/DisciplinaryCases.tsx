@@ -2,7 +2,7 @@
 import CaseHeader from "./CaseHeader";
 import { useState, useEffect, useRef } from "react";
 import { readSafety } from "@/lib/warning-reader";
-import { safetyRows, type SafetyRow } from "@/lib/safety-report";
+import { safetyRows, safetyPreview, type SafetyRow } from "@/lib/safety-report";
 import {
   areas,
   manualAreas,
@@ -49,17 +49,6 @@ async function request(body?: object) {
 function message(e: unknown) {
   return e instanceof Error ? e.message : "Check your session and reload.";
 }
-function safetyIncident(r: SafetyRow) {
-  return {
-    source: "Safety",
-    code: r.code,
-    date: r.date,
-    time: r.time,
-    vehicle: r.vehicle.trim(),
-    behavior: r.behavior.trim(),
-    status: r.status,
-  } as Incident;
-}
 function SafetyImport({
   board,
   done,
@@ -70,178 +59,252 @@ function SafetyImport({
   const [rows, set] = useState<SafetyRow[]>([]),
     [busy, wait] = useState(false),
     [notice, say] = useState("");
-  const existing = new Set(
-    [...board.alerts, ...board.cases.flatMap((c) => c.incidents)].map(
-      incidentKey,
-    ),
-  );
-  const batch = new Set<string>();
-  const choices = rows.map((r, i) => {
-    const key = incidentKey(safetyIncident(r)),
-      duplicate = batch.has(key) || existing.has(key);
-    batch.add(key);
-    return {
-      r,
-      i,
-      duplicate,
-      ok:
-        board.employees.some((e) => e.code === r.code) &&
-        r.date &&
-        r.time &&
-        r.vehicle.trim() &&
-        r.behavior.trim() &&
-        !duplicate,
-    };
-  });
-  const valid = choices.filter((c) => c.ok);
-  function change(i: number, patch: Partial<SafetyRow>) {
-    set(rows.map((r, n) => (n === i ? { ...r, ...patch } : r)));
+  const [selected, select] = useState(new Set<SafetyRow>());
+  const [saved, remember] = useState<string[]>([]);
+  const choices = safetyPreview(rows, board, saved);
+  const ready = choices.filter((c) => !c.issue);
+  const included = ready.filter((c) => selected.has(c.r));
+  const skipped = choices.filter((c) => c.duplicate).length;
+  const incomplete = rows.length - ready.length - skipped;
+  function change(i: number, patch: Partial<SafetyRow> | null) {
+    const next = [...rows];
+    if (patch) next[i] = { ...rows[i], ...patch };
+    else next.splice(i, 1);
+    set(next);
+    // Any edit requires a fresh selection, including rows that became duplicates.
+    select(
+      new Set(
+        safetyPreview(next, board, saved)
+          .filter((c) => !c.issue && selected.has(c.r))
+          .map((c) => c.r),
+      ),
+    );
+  }
+  async function save() {
+    if (!included.length || busy) return;
+    wait(true);
+    try {
+      const { count } = await request({
+        op: "import",
+        rows: included.map((c) => c.incident),
+      });
+      const msg =
+        count +
+        (count === 1
+          ? " new safety alert saved."
+          : " new safety alerts saved.");
+      if (included.length === ready.length && !incomplete) {
+        done(msg + " Select an employee to build a case.");
+      } else {
+        remember([...saved, ...included.map((c) => c.key)]);
+        select(new Set());
+        say(msg + " You can keep reviewing the remaining alerts.");
+      }
+    } catch (e) {
+      say(message(e));
+    } finally {
+      wait(false);
+    }
   }
   return (
-    <div className="bg-base-100 rounded-box p-4 space-y-3">
-      <h2 className="font-semibold text-lg">Review safety alerts</h2>
-      <p>
-        Choose a Samsara Safety Events by Driver PDF. It stays in your browser.
-        Match missing employee codes manually. Times are Eastern. Remove any
-        rows you don’t want to keep.
-      </p>
-      <fieldset disabled={busy} className="space-y-3">
-        <div className="flex flex-wrap gap-2">
-          <label className="btn btn-outline">
-            Read PDF
-            <input
-              hidden
-              type="file"
-              accept="application/pdf"
-              disabled={rows.length > 0}
-              onChange={async (ev) => {
-                const file = ev.target.files?.[0];
-                ev.target.value = "";
-                if (!file) return;
-                wait(true);
-                try {
-                  const data = safetyRows(await readSafety(file));
-                  set(data);
-                  say(
-                    `${data.length} rows read. Check names, times and potential duplicates.`,
-                  );
-                } catch (e) {
-                  say(message(e));
-                } finally {
-                  wait(false);
-                }
-              }}
-            />
-          </label>
-          <button
-            className="btn"
-            onClick={() =>
-              set([
-                ...rows,
-                {
-                  driver: "Manual",
-                  date: "",
-                  time: "",
-                  vehicle: "",
-                  behavior: "",
-                  status: "Manual",
-                  code: "",
-                },
-              ])
-            }
-          >
-            Add manually
-          </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              set([]);
-              say("");
-            }}
-          >
-            Clear preview
-          </button>
-        </div>
-        <p role="status">{notice}</p>
-        {choices.map(({ r, i, duplicate, ok }) => (
-          <div
-            key={i}
-            className="border-t border-base-300 py-2 flex flex-wrap items-center gap-2"
-          >
-            <div className="w-56">
-              <b>{r.driver}</b> · {r.status}
-            </div>
-            <select
-              className="select select-sm"
-              aria-label="Employee"
-              value={r.code}
-              onChange={(e) => change(i, { code: e.target.value })}
+    <>
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => done("")}
+      >
+        ← Cases
+      </button>
+      <div className="bg-base-100 rounded-box p-4 space-y-3">
+        <h2 className="font-semibold text-lg">Review safety alerts</h2>
+        <p>
+          Choose a Samsara Safety Events by Driver PDF. It stays in your
+          browser. Check the employee and Eastern time, then select the alerts
+          to save. You can match missing employees separately.
+        </p>
+        <fieldset disabled={busy} className="min-w-0 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <label
+              className={
+                rows.length ? "btn btn-outline btn-disabled" : "btn btn-outline"
+              }
             >
-              <option value="">Match employee…</option>
-              {board.employees.map((e) => (
-                <option key={e.code} value={e.code}>
-                  {e.code} · {e.name}
-                </option>
-              ))}
-            </select>
-            {r.status === "Manual" ? (
-              (["date", "time", "vehicle", "behavior"] as const).map((k) => (
-                <input
-                  key={k}
-                  className="input input-sm w-40"
-                  aria-label={k}
-                  placeholder={k}
-                  type={k === "date" || k === "time" ? k : "text"}
-                  value={r[k]}
-                  onChange={(e) => change(i, { [k]: e.target.value })}
-                />
-              ))
-            ) : (
-              <span>
-                {r.date} · {r.time} ET · {r.vehicle} · {r.behavior}
-              </span>
-            )}
-            {!ok && (
-              <b className="text-warning">
-                {duplicate ? "Duplicate · skipped" : "Match or remove"}
-              </b>
-            )}
+              Read PDF
+              <input
+                hidden
+                type="file"
+                accept="application/pdf"
+                disabled={rows.length > 0}
+                onChange={async (ev) => {
+                  const file = ev.target.files?.[0];
+                  ev.target.value = "";
+                  if (!file) return;
+                  wait(true);
+                  try {
+                    const data = safetyRows(await readSafety(file));
+                    set(data);
+                    say(
+                      data.length
+                        ? `${data.length} rows read. Check names, times and potential duplicates.`
+                        : "This report contains no safety alerts.",
+                    );
+                  } catch (e) {
+                    say(message(e));
+                  } finally {
+                    wait(false);
+                  }
+                }}
+              />
+            </label>
             <button
-              className="btn btn-sm ml-auto"
-              onClick={() => set(rows.filter((_, n) => n !== i))}
+              className="btn"
+              disabled={rows.length >= 1000}
+              onClick={() => {
+                say("");
+                set([
+                  ...rows,
+                  {
+                    driver: "Manual",
+                    date: "",
+                    time: "",
+                    vehicle: "",
+                    behavior: "",
+                    status: "Manual",
+                    code: "",
+                  },
+                ]);
+              }}
             >
-              Remove
+              Add manually
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={() => {
+                set([]);
+                select(new Set());
+                say("");
+              }}
+            >
+              Clear preview
             </button>
           </div>
-        ))}
-        {rows.length > 0 && (
-          <button
-            className="btn btn-primary"
-            disabled={
-              !valid.length || choices.some((c) => !c.ok && !c.duplicate)
-            }
-            onClick={async () => {
-              wait(true);
-              try {
-                const { count } = await request({
-                  op: "import",
-                  rows: valid.map((c) => safetyIncident(c.r)),
-                });
-                done(
-                  `${count} new safety alerts saved. Select an employee to build a case.`,
-                );
-              } catch (e) {
-                say(message(e));
-              } finally {
-                wait(false);
-              }
-            }}
-          >
-            Save {valid.length} safety alerts
-          </button>
-        )}
-      </fieldset>
-    </div>
+          <div className="sticky top-0 z-10 bg-base-100 py-2 border-b border-base-300">
+            <p role="status" className="text-sm">
+              {busy ? "Working…" : notice}
+            </p>
+            {!!rows.length && (
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <div className="grow text-sm" aria-live="polite">
+                  <strong>
+                    {included.length} selected · {ready.length} ready
+                  </strong>
+                  {incomplete > 0 && (
+                    <div>{incomplete} missing a match or details</div>
+                  )}
+                  {skipped > 0 && (
+                    <div>{skipped} already saved or repeated</div>
+                  )}
+                  {skipped === rows.length && <div>No new alerts to save.</div>}
+                </div>
+                <button
+                  className="btn btn-sm btn-outline"
+                  disabled={!ready.length}
+                  onClick={() =>
+                    select(
+                      new Set(
+                        included.length === ready.length
+                          ? []
+                          : ready.map((c) => c.r),
+                      ),
+                    )
+                  }
+                >
+                  {included.length && included.length === ready.length
+                    ? "Clear selection"
+                    : "Select all ready"}
+                </button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={!included.length}
+                  onClick={save}
+                >
+                  Save selected ({included.length})
+                </button>
+              </div>
+            )}
+          </div>
+          {choices.map(({ r, issue }, i) => (
+            <div
+              key={i}
+              className="border-b border-base-300 pb-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 md:grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center"
+            >
+              <input
+                type="checkbox"
+                className="checkbox checkbox-primary"
+                aria-label={`Select alert ${i + 1} for ${r.driver} ${r.date} ${r.time}`}
+                disabled={!!issue}
+                checked={!issue && selected.has(r)}
+                onChange={(e) => {
+                  const next = new Set(selected);
+                  if (e.target.checked) next.add(r);
+                  else next.delete(r);
+                  select(next);
+                }}
+              />
+              <div className="min-w-0 wrap-anywhere">
+                <div className="font-semibold">{r.driver}</div>
+                <div className="text-sm text-base-content/70">{r.status}</div>
+                {r.status === "Manual" ? (
+                  (["date", "time", "vehicle", "behavior"] as const).map(
+                    (k) => (
+                      <input
+                        key={k}
+                        className="input input-sm max-w-full w-40"
+                        aria-label={k}
+                        placeholder={k}
+                        type={k === "date" || k === "time" ? k : "text"}
+                        value={r[k]}
+                        onChange={(e) => change(i, { [k]: e.target.value })}
+                      />
+                    ),
+                  )
+                ) : (
+                  <span>
+                    {r.date} · {r.time} ET · {r.vehicle} · {r.behavior}
+                  </span>
+                )}
+              </div>
+              <div className="col-span-full md:col-auto">
+                <select
+                  className="select select-sm w-full"
+                  aria-label={`Employee for alert ${i + 1}`}
+                  value={
+                    board.employees.some((e) => e.code === r.code) ? r.code : ""
+                  }
+                  onChange={(e) => change(i, { code: e.target.value })}
+                >
+                  <option value="">Match employee…</option>
+                  {board.employees.map((e) => (
+                    <option key={e.code} value={e.code}>
+                      {e.code} · {e.name}
+                    </option>
+                  ))}
+                </select>
+                {issue && (
+                  <div className="text-sm font-medium mt-1">{issue}</div>
+                )}
+              </div>
+              <button
+                className="btn btn-sm col-start-3 row-start-1 md:col-start-4"
+                onClick={() => change(i, null)}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </fieldset>
+      </div>
+    </>
   );
 }
 
@@ -1005,7 +1068,7 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
     : [];
   const lookup = (
     <input
-      className="input w-full sm:max-w-sm"
+      className="input min-w-0 w-full sm:max-w-sm"
       type="search"
       placeholder={
         creating
@@ -1018,7 +1081,10 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
     />
   );
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      {!relay && !creating && !importing && !p && (
+        <CaseHeader admin={admin} view="cases" />
+      )}
       {notice && (
         <div role="status" className="alert sticky top-2 z-10">
           {notice}
@@ -1067,20 +1133,17 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
           </div>
         </section>
       ) : importing ? (
-        <>
-          <button className="btn btn-ghost" onClick={() => showImport(false)}>
-            ← Cases
-          </button>
-          <SafetyImport
-            board={board}
-            done={(msg) => {
-              showImport(false);
+        <SafetyImport
+          board={board}
+          done={(msg) => {
+            showImport(false);
+            if (msg) {
               group("To review");
               search("");
-              void reload(msg);
-            }}
-          />
-        </>
+            }
+            void reload(msg);
+          }}
+        />
       ) : p ? (
         <div className="max-w-4xl mx-auto space-y-4">
           <button
@@ -1187,41 +1250,45 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
         </div>
       ) : (
         <>
-          <CaseHeader admin={admin} view="cases">
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                search("");
-                showPicker(true);
-              }}
-            >
-              + Manual case
-            </button>
-            <button
-              className="btn btn-outline"
-              onClick={() => showImport(true)}
-            >
-              Add safety alerts
-            </button>
-          </CaseHeader>
           <div className="bg-base-100 rounded-box overflow-hidden">
-            <div className="flex flex-wrap justify-between items-center gap-3 p-4">
-              <div className="flex flex-wrap gap-1">
-                {filters.map((f) => (
-                  <button
-                    key={f}
-                    className={`btn btn-sm ${f === filter ? "btn-primary" : "btn-ghost"}`}
-                    aria-pressed={filter === f}
-                    onClick={() => group(f)}
-                  >
-                    {f}{" "}
-                    {f === "Ready" || f === "Drafts"
-                      ? cases.filter((r) => r.ready === (f === "Ready")).length
-                      : people.filter((x) => matches(x, f)).length}
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-col gap-3 p-3 sm:p-4 sm:flex-row sm:items-center sm:justify-between">
               {lookup}
+              <div
+                role="group"
+                aria-label="Case actions"
+                className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0"
+              >
+                <button
+                  className="btn btn-primary px-1 text-xs sm:text-sm sm:px-4"
+                  onClick={() => {
+                    search("");
+                    showPicker(true);
+                  }}
+                >
+                  + Manual case
+                </button>
+                <button
+                  className="btn btn-outline px-1 text-xs sm:text-sm sm:px-4"
+                  onClick={() => showImport(true)}
+                >
+                  Add safety alerts
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1 px-3 pb-3 sm:px-4 sm:pb-4">
+              {filters.map((f) => (
+                <button
+                  key={f}
+                  className={`btn btn-sm ${f === filter ? "btn-primary" : "btn-ghost"}`}
+                  aria-pressed={filter === f}
+                  onClick={() => group(f)}
+                >
+                  {f}{" "}
+                  {f === "Ready" || f === "Drafts"
+                    ? cases.filter((r) => r.ready === (f === "Ready")).length
+                    : people.filter((x) => matches(x, f)).length}
+                </button>
+              ))}
             </div>
             {caseList ? (
               <>

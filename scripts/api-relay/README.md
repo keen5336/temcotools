@@ -342,8 +342,10 @@ code, area or date to open the right write-up. The Form 195 picker uses the
 same search and only offers reviewed, current cases.
 
 Use Add safety alerts to preview a Samsara Safety Events by Driver PDF locally
-or add a manual entry. Check Eastern times and employee codes. Remove rows
-you do not want to import. Same employee, minute, vehicle and behavior identify
+or add a manual entry. Check Eastern times and employee codes. Select individual
+alerts or use **Select all ready**, then **Save selected**. Unmatched and
+incomplete rows stay in the preview for review. Editing a row clears its
+selection. Same employee, minute, vehicle and behavior identify
 one alert. Reimporting preserves saved drafts and their original review status.
 Check the current Samsara status and video separately. No PDF is saved.
 

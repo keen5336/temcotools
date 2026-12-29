@@ -1,12 +1,9 @@
-export type SafetyRow = {
-  code: string;
-  driver: string;
-  date: string;
-  time: string;
-  vehicle: string;
-  behavior: string;
-  status: string;
-};
+import { incidentKey, safety, type Board, type Incident } from "./disciplinary";
+
+export type SafetyRow = Omit<
+  Extract<Incident, { source: "Safety" }>,
+  "source"
+> & { driver: string };
 
 // Report headings span pages. Reconcile each section and the summary before showing any rows.
 export function safetyRows(text: string) {
@@ -65,7 +62,11 @@ export function safetyRows(text: string) {
       time,
       vehicle,
       behavior,
-      status,
+      status: /^in coaching$/i.test(status)
+        ? "In Coaching"
+        : /^reviewed$/i.test(status)
+          ? "Reviewed"
+          : "Needs Review",
     });
     remaining--;
   }
@@ -79,4 +80,44 @@ export function safetyRows(text: string) {
       "Event or driver totals do not match. Review the PDF or enter events manually.",
     );
   return rows;
+}
+
+// Match the API's validation and duplicate identity before offering a row for import.
+export function safetyPreview(
+  rows: SafetyRow[],
+  board: Board,
+  saved: string[],
+) {
+  const known = new Set([
+    ...saved,
+    ...board.alerts.map(incidentKey),
+    ...board.cases.flatMap((c) => c.incidents.map(incidentKey)),
+  ]);
+  const employees = new Set(board.employees.map((e) => e.code));
+  const batch = new Set<string>();
+  return rows.map((r) => {
+    const incident = {
+      source: "Safety" as const,
+      code: r.code,
+      date: r.date,
+      time: r.time,
+      vehicle: r.vehicle.trim(),
+      behavior: r.behavior.trim(),
+      status: r.status,
+    };
+    const key = incidentKey(incident);
+    const valid = employees.has(r.code) && safety.safeParse(incident).success;
+    const duplicate = valid && (known.has(key) || batch.has(key));
+    const issue = !employees.has(r.code)
+      ? "Match this employee"
+      : !valid
+        ? "Check the date, time, vehicle and behavior"
+        : known.has(key)
+          ? "Already saved"
+          : duplicate
+            ? "Repeated in this preview"
+            : "";
+    if (valid) batch.add(key);
+    return { r, key, incident, issue, duplicate };
+  });
 }
