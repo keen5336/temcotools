@@ -17,6 +17,15 @@ export type Draft = Saved & {
   hasText: boolean;
   checked: boolean;
 };
+
+export function canVerifyWarning(row: Draft) {
+  return row.area.trim().length >= 2;
+}
+
+export function setAllVerified(drafts: Draft[], checked: boolean) {
+  return drafts.map((row) => ({ ...row, checked: checked && canVerifyWarning(row) }));
+}
+
 export type ResponseData = {
   people?: { name: string; code: string }[];
   documents?: { id: string; stamp: string | null; modified?: string }[];

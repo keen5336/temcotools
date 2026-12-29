@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { scanWarnings, ScanInterrupted, type Saved, type Draft, type ResponseData } from "@/lib/warning-scan";
+import {
+  canVerifyWarning,
+  setAllVerified,
+  scanWarnings,
+  ScanInterrupted,
+  type Saved,
+  type Draft,
+  type ResponseData,
+} from "@/lib/warning-scan";
 
 const endpoint = "/api/admin/employee-warnings";
 const paycom = "https://www.paycomonline.net";
@@ -142,7 +150,10 @@ export default function EmployeeWarnings() {
       setProgress(null);
     }
   }
-  const chosen = drafts.filter((row) => row.checked);
+  const eligible = drafts.filter(canVerifyWarning);
+  const chosen = eligible.filter((row) => row.checked);
+  const missingArea = drafts.length - eligible.length;
+  const manualChecks = eligible.filter((row) => !row.verifiedCode).length;
   function edit(id: string, update: Partial<Draft>) {
     setDrafts((all) => all.map((d) => (d.id === id ? { ...d, ...update } : d)));
   }
@@ -288,8 +299,35 @@ export default function EmployeeWarnings() {
       )}
       {!!drafts.length && (
         <fieldset disabled={busy} className="bg-base-100 p-5 rounded-box space-y-4">
-          <h2 className="text-lg font-bold">Review warnings ({drafts.length})</h2>
-          <p className="text-sm">Verify each employee and Area in Paycom. Department and dates are optional.</p>
+          <div className="sticky top-0 z-10 bg-base-100 py-2 space-y-2 border-b border-base-300">
+            <div className="flex flex-wrap gap-2 items-center">
+              <h2 className="text-lg font-bold mr-auto">Review warnings ({drafts.length})</h2>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={chosen.length === eligible.length}
+                onClick={() => setDrafts((all) => setAllVerified(all, true))}
+              >
+                Verify all
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={!chosen.length}
+                onClick={() => setDrafts((all) => setAllVerified(all, false))}
+              >
+                Clear selection
+              </button>
+              <button type="button" className="btn btn-primary" disabled={!chosen.length} onClick={save}>
+                Save selected ({chosen.length})
+              </button>
+            </div>
+            <p className="text-sm" aria-live="polite">
+              {chosen.length} of {eligible.length} eligible selected
+              {missingArea > 0 && " · " + missingArea + " missing Area"}
+              {manualChecks > 0 && " · Check employee identity manually for " + manualChecks}
+            </p>
+          </div>
           {drafts.map((d, i) => (
             <div key={d.id} className="border-t border-base-300 pt-3 space-y-2">
               <div className="font-semibold">
@@ -313,7 +351,7 @@ export default function EmployeeWarnings() {
                   No readable PDF text. Enter Area from Paycom to verify this warning.
                 </p>
               ) : (
-                d.area.trim().length < 2 && (
+                !canVerifyWarning(d) && (
                   <p className="text-warning text-sm">Enter Area from Paycom to verify this warning.</p>
                 )
               )}
@@ -360,7 +398,7 @@ export default function EmployeeWarnings() {
                     type="checkbox"
                     className="checkbox checkbox-primary"
                     checked={d.checked}
-                    disabled={d.area.trim().length < 2}
+                    disabled={!canVerifyWarning(d)}
                     onChange={(e) => edit(d.id, { checked: e.target.checked })}
                   />
                   Verified
@@ -369,9 +407,6 @@ export default function EmployeeWarnings() {
             </div>
           ))}
           <div className="flex gap-3">
-            <button className="btn btn-primary" disabled={!chosen.length} onClick={save}>
-              Save selected ({chosen.length})
-            </button>
             <button
               className="btn btn-ghost"
               onClick={() => {

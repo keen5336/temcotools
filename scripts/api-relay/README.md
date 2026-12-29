@@ -263,7 +263,9 @@ PDF.js reads the embedded text in the first three pages locally. The reader
 matches each form heading independently and checks the employee code against
 the active roster. A mismatched employee code or unavailable file is skipped.
 For PDFs with no text layer, enter metadata manually from Paycom. No OCR runs.
-Only check rows you have verified. The admin lookup groups saved warnings by
+**Verify all** checks every row with a usable Area. Editing a row clears its
+check. **Clear selection** keeps the drafts. Only **Save selected** writes
+the checked rows to the admin lookup. The lookup groups saved warnings by
 employee and counts warnings by Area. Open **Employee Warnings** in the desktop
 account menu to search the saved records. The lookup stores employee name and
 code, Area, optional EE Department, Form Date and Date of Instance with an

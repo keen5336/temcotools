@@ -1,4 +1,4 @@
-import { scanWarnings, ScanInterrupted } from "../../lib/warning-scan";
+import { setAllVerified, scanWarnings, ScanInterrupted } from "../../lib/warning-scan";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
@@ -57,6 +57,34 @@ test("PDF positions reconstruct split and out-of-order fields", () => {
   const data = warningFields(lines, "EE");
   assert.ok(!("disciplineType" in data));
   assert.equal(data.area, "ATTENDANCE");
+});
+
+test("Verify all includes every checkable warning, skips missing Area and can be cleared", () => {
+  const draft = {
+    id: "1",
+    employeeName: "Sample",
+    employeeCode: "EE",
+    revision: "v1",
+    previousRevision: null,
+    checked: false,
+    ...warningFields("AREA*: Attendance", "EE"),
+  };
+  const rows = [
+    draft,
+    { ...draft, id: "2", area: "   " },
+    { ...draft, id: "3", area: " A " },
+    { ...draft, id: "4", checked: true, previousRevision: "v0", area: "Safety" },
+  ];
+  const selected = setAllVerified(rows, true);
+  assert.deepEqual(
+    selected.filter((r) => r.checked).map((r) => r.id),
+    ["1", "4"],
+  );
+  assert.equal(draft.checked, false);
+  assert.deepEqual(
+    setAllVerified(selected, false),
+    rows.map((row) => ({ ...row, checked: false })),
+  );
 });
 
 test("check all active lists, download changed and unsaved files, hash unversioned files", async () => {
