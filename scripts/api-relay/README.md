@@ -225,15 +225,23 @@ detail and delete). MCP cannot start a recording.
 
 ### Paycom attendance and absences
 
-On the signed-in attendance page under `https://www.paycomonline.net/v4/cl/web.php/`,
-run Connect Temco and pair as a Temco administrator. Start Debug recording
-before changing dates or running a report. Stop and save the relevant calls
-before leaving the page. The production connector only records structure.
-It sends no commands to Paycom and makes no identity request. The browser
-and server restrict paths and field names to known terms and replace values
-with type markers. Employee data and report totals are unavailable in these
-recordings. Use them to identify the request and response format for a later
-attendance integration.
+Run Connect Temco on the signed-in Paycom dashboard under
+https://www.paycomonline.net/v4/cl/web.php/ or either Exception Points report
+page. Pair as a Temco administrator. Open **Points**, choose up to six months
+and press **Get points**. The range defaults to the first of the month five
+months ago through today in Chicago. Active staff are included by default.
+On Leave is optional. Terminated employees are excluded before report setup.
+
+The tab reads the employee filter and runs the native report in the background
+without navigating. It requests six employees at a time and checks each
+Total Points value against the employee code. No total means Paycom omitted a
+table. The range includes expired exceptions as in the native default.
+CSV export includes the entire selected report even when search is active.
+Closing the dialog clears the report. No employee data is sent to TemcoTools.
+The broker only checks access and cannot issue Paycom requests.
+
+Debug is separate. Record, stop and save before navigating away. Only masked
+request structure and timing are available in saved recordings.
 
 ## Close Route Recon
 

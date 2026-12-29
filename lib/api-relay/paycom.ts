@@ -1,6 +1,6 @@
 import { DEFAULT_RELAY_PROGRAM, type RelayDefinition } from "./model";
 
-// A recording connection has no remote operations and no Paycom identity
+// The local Points action has no remote operations and no Paycom identity
 // request. It isn't an editable API relay or a manifest source.
 export const paycomRecorder: RelayDefinition = {
   id: "paycom",

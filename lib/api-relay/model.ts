@@ -84,7 +84,10 @@ export function relayDefinitionsOverlap(a: Pick<RelayFields, "origins" | "pathPr
 
 export function resolveRelayDefinition(definitions: RelayDefinition[], origin: string, pathname: string) {
   exactRelayOrigin(origin); exactRelayPath(pathname);
-  const matches = definitions.filter(definition => definition.origins.includes(origin) && relayPathMatches(pathname, definition.pathPrefix));
+  // Paycom's native report uses two separate document paths outside the dashboard.
+  const report = /^\/v4\/cl\/ta-schrpt-exception(?:proc)?\.php$/.test(pathname);
+  const matches = definitions.filter(definition => definition.origins.includes(origin) &&
+    (relayPathMatches(pathname, definition.pathPrefix) || (report && definition.id === "paycom")));
   if (matches.length !== 1 || !matches[0].enabled) throw new RelayError("No enabled API relay is configured for this page. Ask an administrator to configure its exact site and path.", 404);
-  return matches[0];
+  return report && matches[0].id === "paycom" ? { ...matches[0], pathPrefix: pathname } : matches[0];
 }

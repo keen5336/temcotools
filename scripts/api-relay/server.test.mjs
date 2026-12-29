@@ -560,10 +560,11 @@ test("debug approval belongs to the paired administrator and never dispatches re
   assert.equal(tab.messages.length, 0);
 });
 
-test("Paycom pairing is admin-only, recording-only and has no upstream identity or request path", async t => {
+test("Paycom rechecks admin access for local Points and refuses remote requests", async t => {
   const paycom = "https://www.paycomonline.net";
   const binding = { origin: paycom, pathname: "/v4/cl/web.php/", relayId: "paycom", relayRevision: 1, debugAdmin: true };
-  const f = await fixture(t, { managedOrigins: true, authorize: async () => true });
+  let allowed = true;
+  const f = await fixture(t, { managedOrigins: true, authorize: async () => allowed });
   for (const change of [{debugAdmin:false}, {origin}, {pathname:"/v4/cl/web.php-fake"}, {identity}, {relayId:"other"}])
     assert.equal((await f.control("pair", alice, { ...binding, ...change })).status, 403);
   const pair = await f.control("pair", alice, binding);
@@ -574,6 +575,12 @@ test("Paycom pairing is admin-only, recording-only and has no upstream identity 
   assert.equal(connected.identity, undefined);
   assert.equal((await client.next("ready")).debugAdmin, true);
   assert.equal((await f.request({id:connected.connectionId})).status, 403);
+  for (const ok of [true, false]) {
+    allowed = ok;
+    client.send({type:"points-check", id:3});
+    assert.deepEqual(await client.next("points-access"), {type:"points-access", id:3, ok});
+  }
+  allowed = true;
   client.send({type:"debug-start"});
   assert.equal((await client.next("debug-result")).ok, true);
   client.send({type:"debug-save",title:"Attendance and absences",events:[{}]});

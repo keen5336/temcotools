@@ -32,6 +32,11 @@ test("managed relays enforce live admin roles, immutable history, concurrency, b
     await assert.rejects(validateRelayBinding(recorder));
     await prisma.user.update({ where:{id:"relay-user"}, data:{role:"admin"} });
     assert.deepEqual((await validateRelayBinding(recorder)).operations, {});
+    for (const pathname of ["/v4/cl/ta-schrpt-exception.php", "/v4/cl/ta-schrpt-exceptionproc.php"]) {
+      assert.equal((await validateRelayBinding({...recorder, pathname})).pathPrefix, pathname);
+      await assert.rejects(validateRelayBinding({...recorder, pathname: pathname + "/extra"}));
+    }
+    await assert.rejects(validateRelayBinding({...recorder, pathname:"/v4/cl/ta-schexceptionproc.php"}));
     await prisma.user.update({ where:{id:"relay-user"}, data:{role:"user"} });
     await assert.rejects(validateRelayBinding(recorder));
     await prisma.authSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });

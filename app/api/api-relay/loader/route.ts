@@ -32,6 +32,9 @@ export async function GET(request: NextRequest) {
     const debugPaths = Object.values(definition.operations).map(op => op.path.split("?")[0]);
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
+    const points = definition.id === "paycom"
+      ? readFileSync(join(process.cwd(), "scripts/api-relay/paycom-points.mjs"), "utf8").replace(/^export /gm, "")
+      : "";
     const planner = definition.id === "routeplanner";
     const plannerFiles = planner ? ["planner-columns", "planner-manifest", "planner-dashboard", "planner-summary", "planner-archive", "planner-archive-panel", "planner-panel"] : [];
     if (planner && process.env.TEMCO_DEV_MODE === "copy") plannerFiles.push("planner-print");
@@ -56,7 +59,7 @@ export async function GET(request: NextRequest) {
     // Check the actual tab before any admin-authored code runs. The query is a
     // selection hint, never proof that the script is executing on that site.
     const guard = `const config=${JSON.stringify(config)};if(!config.allowedOrigins.includes(location.origin)||!relayPathMatches(location.pathname,config.pathPrefix)||(config.pathname&&location.pathname!==config.pathname)){alert('This relay is not approved for the current page. Run Connect Temco again.');return;}if(window.__temcoApiRelay?.busy?.()){alert('Relay work is still running. Wait for its original result.');return;}`;
-    return new Response(`(()=>{${protocol}\n${guard}\nconfig.debugPaths=${JSON.stringify(debugPaths)};\n${debug}\n${executor}\n${boardActions}\n${workflow}\n${program}\nstartTemcoSiteRelay(config);})();`, { headers });
+    return new Response(`(()=>{${protocol}\n${guard}\nconfig.debugPaths=${JSON.stringify(debugPaths)};\n${debug}\n${points}\n${executor}\n${boardActions}\n${workflow}\n${program}\nstartTemcoSiteRelay(config);})();`, { headers });
   } catch {
     // A classic script must explain a refused selection to its invoking tab.
     // No fallback payload or connection is created for an unsupported site.

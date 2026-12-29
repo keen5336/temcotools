@@ -229,7 +229,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         const recording = data.relayId === "paycom";
         if (recording || data.origin === "https://www.paycomonline.net") {
           if (!recording || !authorize || data.debugAdmin !== true || data.identity || data.subjectPath ||
-              data.origin !== "https://www.paycomonline.net" || !/^\/v4\/cl\/web\.php(?:\/|$)/.test(data.pathname))
+              data.origin !== "https://www.paycomonline.net" || !/^\/v4\/cl\/(?:web\.php(?:\/|$)|ta-schrpt-exception(?:proc)?\.php$)/.test(data.pathname))
             throw fault("Paycom only accepts administrator recordings.", 403);
         }
         const identity = recording ? null : validateRequest(data.identity);
@@ -254,7 +254,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
       const c = owned(owner, data.connectionId);
       if (action === "disconnect") { disconnect(c); json(res, 200, { ok: true }); return; }
       if (action !== "request") throw fault("Unknown API relay action.");
-      if (c.relayId === "paycom") throw fault("Recording only. Paycom requests are disabled.", 403);
+      if (c.relayId === "paycom") throw fault("Remote Paycom requests are disabled.", 403);
       if (!c.ready) throw fault("API identity is still being checked.", 409);
       if (c.pending.size >= maxQueue) throw fault("API request queue is full.", 429);
       const request = validateRequest(data.request);
@@ -378,6 +378,16 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           if (c.ws !== ws || c.sleepHash || !connections.has(c.id)) return;
           if (pairing) throw fault("Resume not verified.");
           if (!live(c.owner)) { disconnect(c, "Temco session expired. Pair again."); return; }
+          if (m.type === "points-check" && c.relayId === "paycom") {
+            if (!c.ready || !c.debugAdmin || c.pointsBusy || !Number.isSafeInteger(m.id)) return;
+            c.pointsBusy = true;
+            try {
+              const ok = await authorized(c);
+              if (ws === c.ws && connections.has(c.id) && live(c.owner))
+                send(ws, { type: "points-access", id: m.id, ok: ok === true });
+            } finally { c.pointsBusy = false; }
+            return;
+          }
           if (m.type === "debug-start" || m.type === "debug-save") {
             // Debug has no dispatch path. Never let a failed save fail the relay.
             const start = m.type === "debug-start";
