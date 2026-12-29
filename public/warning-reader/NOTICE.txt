@@ -1,0 +1,1 @@
+Mozilla PDF.js 6.5.438, Apache-2.0. Unmodified browser files from pdfjs-dist/legacy/build.

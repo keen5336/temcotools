@@ -73,8 +73,7 @@ export function readPointsTables(text, employees) {
   return found;
 }
 
-export async function loadPaycomPoints({ start, end, leave, signal, actualPage, progress }) {
-  if (!pointsRange(start, end)) throw new PointsError("Choose a valid range of up to six months.");
+async function paycomEmployees({leave, signal, actualPage, progress}) {
   async function read(file, body, ajax = false) {
     actualPage();
     signal.throwIfAborted();
@@ -100,6 +99,12 @@ export async function loadPaycomPoints({ start, end, leave, signal, actualPage, 
     showSelectedOnly: "false", isLASelectAll: "1", selectAll: "1", isSelectAllAction: "true",
   }), true);
   const roster = pointsRoster(JSON.parse(list), leave);
+  return { read, roster };
+}
+
+export async function loadPaycomPoints({ start, end, leave, signal, actualPage, progress }) {
+  if (!pointsRange(start, end)) throw new PointsError("Choose a valid range of up to six months.");
+  const { read, roster } = await paycomEmployees({leave, signal, actualPage, progress});
   const { employees } = roster;
   if (!employees.length) throw new PointsError("No employees matched the selected statuses.");
   const us = d => d.slice(5, 7) + "/" + d.slice(8) + "/" + d.slice(0, 4);

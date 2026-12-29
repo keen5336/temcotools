@@ -1286,3 +1286,14 @@ model AiRun {
   @@index([site, createdAt])
   @@index([site, auditId, createdAt])
 }
+
+// Hash of the Paycom employee and document keys. Never persist document bodies or links.
+model EmployeeWarning {
+  id           String @id
+  employeeCode String
+  employeeName String
+  warningType  String
+  category     String
+
+  @@index([employeeCode])
+}

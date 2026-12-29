@@ -243,6 +243,22 @@ The broker only checks access and cannot issue Paycom requests.
 Debug is separate. Record, stop and save before navigating away. Only masked
 request structure and timing are available in saved recordings.
 
+### Employee Warnings
+
+Pair on the Paycom dashboard as a Temco administrator. Choose **Employee
+Warnings** and leave the original tab open. The admin window lists active
+employees and people on leave from the Points roster. Choose one person and
+select **Check warnings**. Only exact Employee Warning PDF entries with the
+matching employee and document identifiers are eligible for download.
+
+PDF.js reads the form in the browser. Local OCR handles scans. Compare the
+employee, discipline type and area against Paycom, correct the proposed fields,
+and check the verified rows before saving. A missing PDF or mismatched employee
+code is skipped. A missing code requires manual verification. The lookup
+retains the name and employee code, type, category and an opaque deduplication
+key. All administrators share the lookup under **Employee Warnings** in the
+account menu. Removing an entry only affects TemcoTools.
+
 ## Close Route Recon
 
 Open Connect Temco on the signed-in WMS tab. Choose **Actions → Close Route

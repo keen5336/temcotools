@@ -201,8 +201,9 @@ export function startDmpRelay(config) {
   const controllers = new Set();
   let stopped = false, socket, waitSocket, waitTimer, waitDeadline = 0, pairSecret = null, popup, nonce, subject, identity, subjectPath, identityPromise, checkTimer, popupPoll;
   let generation = 0, connectionId, readyConnection, cleanupWorkflow, debuggerPanel;
-  let pointsPanel;
+  let pointsPanel, warningsPanel;
   function endDebug() {
+    warningsPanel?.destroy(); warningsPanel = undefined;
     pointsPanel?.destroy(); pointsPanel = undefined;
     debuggerPanel?.destroy(); debuggerPanel = undefined;
   }
@@ -321,7 +322,7 @@ export function startDmpRelay(config) {
   }
   const recordingOnly = config.relayId === "paycom";
   const connectedText = () => recordingOnly
-    ? "Connected · Open Points to read attendance totals in this tab."
+    ? "Connected · Choose Points or Employee Warnings."
     : `Connected as external account ${subject}. Keep this tab open.`;
   let recovering = false;
   function identify() {
@@ -465,10 +466,14 @@ export function startDmpRelay(config) {
       if (recordingOnly && message.debugAdmin && typeof mountPaycomPoints === "function") {
         pointsPanel = mountPaycomPoints({ panel, actions, actualPage, reply });
       }
+      if (recordingOnly && message.debugAdmin && typeof mountPaycomWarnings === "function") {
+        warningsPanel = mountPaycomWarnings({ config, actions, actualPage, reply });
+      }
       say(connectedText());
       checkTimer = setInterval(checkIdle, 15000);
     } else if (message.type === "points-access") {
       pointsPanel?.access(message);
+      warningsPanel?.access(message);
     } else if (message.type === "debug-result") {
       try { debuggerPanel?.result(message); } catch { endDebug(); }
     } else if (recordingOnly) {

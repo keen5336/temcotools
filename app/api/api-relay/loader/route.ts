@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const protocol = readFileSync(join(process.cwd(), "scripts/api-relay/protocol.mjs"), "utf8").replace(/^export /gm, "");
     const executor = readFileSync(join(process.cwd(), "scripts/api-relay/executor.mjs"), "utf8").replace(/^export /gm, "");
     const points = definition.id === "paycom"
-      ? readFileSync(join(process.cwd(), "scripts/api-relay/paycom-points.mjs"), "utf8").replace(/^export /gm, "")
+      ? ["paycom-points", "paycom-warnings"].map(name => readFileSync(join(process.cwd(), "scripts/api-relay", name + ".mjs"), "utf8").replace(/^export /gm, "")).join("\n")
       : "";
     const planner = definition.id === "routeplanner";
     const plannerFiles = planner ? ["planner-columns", "planner-manifest", "planner-dashboard", "planner-summary", "planner-archive", "planner-archive-panel", "planner-panel"] : [];

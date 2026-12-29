@@ -86,6 +86,7 @@ export default function NavBar({ session, compact = false }: NavBarProps) {
             <li><Link href="/configuration">Configuration</Link></li>
             {session.role === "admin" && <li><Link href="/configuration#mcp">MCP clients</Link></li>}
             {session.role === "admin" && <li><Link href="/admin/api-relays">API Relay Management</Link></li>}
+            {session.role === "admin" && <li><Link href="/admin/employee-warnings">Employee Warnings</Link></li>}
             {session.role === "admin" && <li><Link href="/admin/relay-debug">Relay Debugger</Link></li>}
             <li>
               <Link href="/tools/route-recon">Route Recon</Link>
