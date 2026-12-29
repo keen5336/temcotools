@@ -5,6 +5,11 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   const data = {
     code: "DEMO",
     site: "Sample",
+    generalManagerEmail: "general@example.test",
+    division: "APPLIANCE NORTH",
+    region: "Appl-Northern Plains",
+    regionalManagerEmail: "regional@example.test",
+    formDate: "2026-12-29",
     level: "WRITTEN WARNING",
     area: "ATTENDANCE",
     department: "Warehouse",
@@ -16,6 +21,8 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   const employee = { eo: [row, row] };
   const form = {
     data: { select_10: "Technician" },
+    updates: [],
+
     el$(k) {
       return {
         input:
@@ -23,6 +30,7 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
             ? employee
             : { eo: Object.values(data).map((value) => ({ value })) },
         update(v) {
+          form.updates.push(k);
           form.data[k] = v;
         },
       };
@@ -49,12 +57,32 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   await assert.rejects(fillDAF(data), /empty form/);
   delete form.data.textarea_3;
   await assert.rejects(fillDAF({ ...data, level: "Invalid" }), /dropdown/);
+  for (const field of ["division", "region", "regionalManagerEmail"])
+    await assert.rejects(fillDAF({ ...data, [field]: "Unknown" }), /dropdown/);
+  await assert.rejects(fillDAF({ ...data, formDate: undefined }), /Missing/);
+  for (const field of [
+    "email_1",
+    "select_3",
+    "temcoregions",
+    "select_2",
+    "date",
+  ]) {
+    form.data[field] = "Manually entered";
+    await assert.rejects(fillDAF(data), /empty form/);
+    delete form.data[field];
+  }
+  assert.deepEqual(form.updates, []);
   assert.deepEqual(form.data, { select_10: "Technician" });
   await fillDAF(data);
   assert.deepEqual(form.data, {
     select_10: "Warehouse",
     temcoemployees: row.label,
     temcosites: "Sample",
+    email_1: data.generalManagerEmail,
+    select_3: data.division,
+    temcoregions: data.region,
+    select_2: data.regionalManagerEmail,
+    date: data.formDate,
     select: "WRITTEN WARNING",
     select_1: "ATTENDANCE",
     date_1: data.date,
@@ -62,7 +90,13 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
     textarea_2: data.action,
   });
   await assert.rejects(fillDAF(data), /empty form/);
-  form.data = { select_10: "Technician" };
+  form.data = {
+    select_10: "Technician",
+    email: "submitter@example.test",
+    date: data.formDate,
+    email_1: data.generalManagerEmail,
+  };
+  form.updates.length = 0;
   data.area = "UNIFORM / DRESS CODE";
   data.level = "MANAGER NOTES";
   await fillDAF(data);
@@ -70,4 +104,10 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   assert.equal(form.data.select, data.level);
   assert.equal(form.data.textarea, data.details);
   assert.equal(form.data.signature, undefined);
+  assert.equal(form.data.email, "submitter@example.test");
+  assert.equal(form.data.date, data.formDate);
+  assert.equal(form.data.date_1, data.date);
+  assert.ok(
+    !form.updates.some((k) => ["date", "email_1", "email"].includes(k)),
+  );
 });

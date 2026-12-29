@@ -27,12 +27,20 @@ export async function fillDAF(data) {
   if (!dafHere() || !data || !/^([A-Z0-9_-]{1,24})$/.test(data.code))
     throw Error("Check the form and employee.");
   const form = dafForm();
+  const defaults = {
+    email_1: data.generalManagerEmail,
+    select_3: data.division,
+    temcoregions: data.region,
+    select_2: data.regionalManagerEmail,
+    date: data.formDate,
+  };
   const fields = {
+    ...defaults,
     temcosites: data.site,
     select_10: data.department,
     select: data.level,
     select_1: data.area,
-    date_1: data.date,
+    date_1: data.date, // Date of instance, even for a draft prepared earlier.
     textarea: data.details,
     textarea_2: data.action,
   };
@@ -53,6 +61,7 @@ export async function fillDAF(data) {
       "multifile_1",
     ]) {
       const v = form.data[k];
+      if (Object.hasOwn(defaults, k) && v === defaults[k]) continue;
       if (k === "select_10" && (v === "Technician" || v === data.department))
         continue;
       if (v && (!Array.isArray(v) || v.length))
@@ -86,7 +95,7 @@ export async function fillDAF(data) {
   }
   check();
   for (const [key, value] of Object.entries(values))
-    form.el$(key).update(value);
+    if (form.data[key] !== value) form.el$(key).update(value);
   await new Promise((resolve) => setTimeout(resolve, 150));
   if (
     !dafHere() ||

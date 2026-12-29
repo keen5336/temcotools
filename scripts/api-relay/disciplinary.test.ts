@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
+import { warehouseCalendarDay } from "../../lib/pick-waves-manifest-core";
 import {
   attendanceReview,
   bundleDraft,
@@ -212,7 +213,12 @@ test(
         "date",
         "department",
         "details",
+        "division",
+        "formDate",
+        "generalManagerEmail",
         "level",
+        "region",
+        "regionalManagerEmail",
         "site",
       ]);
       const alert = {
@@ -279,6 +285,7 @@ test(
       assert.equal(single[0].incidents.length, 2);
       const combined = await (await send({ ...fill, revision: 2 })).json();
       assert.equal(combined.date, "2026-12-20");
+      assert.equal(combined.formDate, warehouseCalendarDay());
       assert.equal(combined.details, groupedDraft.details);
       const { readEmployeeData } = await import("../../lib/mcp/employee-data");
       const actor = {
@@ -455,6 +462,11 @@ test(
       assert.deepEqual(manualFields, {
         code,
         site: "19600-Shakopee MN 3PL",
+        generalManagerEmail: "ronald.melara@temcologistics.com",
+        division: "APPLIANCE NORTH",
+        region: "Appl-Northern Plains",
+        regionalManagerEmail: "tyagi.dhruv@temcologistics.com",
+        formDate: warehouseCalendarDay(),
         level: draft.level,
         department: "Warehouse",
         date: "2026-12-18",

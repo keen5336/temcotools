@@ -340,7 +340,7 @@ function incidentLabel(e: Employee, i: Incident) {
       : last.value / 100 + " pts")
   );
 }
-function formDate(e: Employee, items: Incident[]) {
+function latestIncidentDate(e: Employee, items: Incident[]) {
   return incidentDate(e, byNewest(e, items)[0]) || "Date unavailable";
 }
 function brief(c: Review) {
@@ -368,7 +368,7 @@ function RecordHistory({
         {p.cases.map((c) => (
           <details key={c.id} className="py-3 border-t border-base-300">
             <summary className="cursor-pointer">
-              {brief(c)} · {formDate(p.e, c.incidents)} ·{" "}
+              {brief(c)} · {latestIncidentDate(p.e, c.incidents)} ·{" "}
               <b>{c.state === "Dismissed" ? "No action" : c.state}</b>
             </summary>
             <div className="text-sm p-3 space-y-2">
@@ -438,7 +438,11 @@ function ReadyCard({
         {e.name} · {e.code}
       </h2>
       <p>
-        {brief(c)} · {formDate(e, c.incidents)} · {c.draft.department}
+        {brief(c)} · {c.draft.department}
+      </p>
+      <p className="text-sm">
+        Date of instance · {latestIncidentDate(e, c.incidents)} · Form date ·
+        Today (Central)
       </p>
       <strong>
         {c.draft.level} · {c.draft.area}
@@ -739,11 +743,12 @@ function CaseEditor({
             <fieldset className="space-y-4" disabled={busy || locked}>
               <div className="flex flex-wrap justify-between items-center">
                 <h3 className="font-bold">
-                  Form 195{!standalone && " · " + formDate(e, selected)}
+                  Form 195{!locked && " · Dated when filled (Central time)"}
                 </h3>
                 <span className="text-sm">
                   {site}
-                  {!standalone && " · Latest selected date"}
+                  {!standalone &&
+                    " · Date of instance · " + latestIncidentDate(e, selected)}
                 </span>
               </div>
               <div className="grid gap-3 md:grid-cols-3">
@@ -1008,7 +1013,12 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
     [p.e.code, p.e.name].join(" ").toLowerCase().includes(term);
   const caseMatches = (p: Person, c: Review) =>
     employeeMatches(p) ||
-    [brief(c), formDate(p.e, c.incidents), c.draft.area, c.draft.level]
+    [
+      brief(c),
+      latestIncidentDate(p.e, c.incidents),
+      c.draft.area,
+      c.draft.level,
+    ]
       .join(" ")
       .toLowerCase()
       .includes(term);
@@ -1223,7 +1233,7 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
                       .map((c) => (
                         <option key={c.id} value={c.id}>
                           {incidentLabel(p.e, c.incidents[0])} ·{" "}
-                          {formDate(p.e, c.incidents)} · {c.state}
+                          {latestIncidentDate(p.e, c.incidents)} · {c.state}
                         </option>
                       ))}
                   </select>
@@ -1301,7 +1311,7 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
                     <span>
                       <span className="block font-semibold">{x.e.name}</span>
                       <span className="text-sm text-base-content/65">
-                        {x.e.code} · {formDate(x.e, c.incidents)}
+                        {x.e.code} · {latestIncidentDate(x.e, c.incidents)}
                       </span>
                     </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]">

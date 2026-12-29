@@ -353,8 +353,11 @@ Save a draft or verify the fields and mark it ready. Open the signed-in
 https://forms.temco.ai/form/195/submit-form page, run Connect Temco,
 choose the case and click Fill. The five-minute popup uses a single
 origin-bound handoff. There is no general Forms API, recording or submission.
-Review all fields on the form, including dates, employee, department and
-contacts. Collect commitments and signatures manually. Return to the case
+The reviewed case supplies Shakopee’s division, region and both manager
+emails. Form Date uses the Central calendar day when you click Fill. Date of
+Instance uses the latest selected incident or the manual case date. Review
+the employee, department, dates and contacts. Check your submitter email.
+Collect commitments and signatures manually. Return to the case
 to mark it handled. Refresh Paycom separately to bring back the signed form.
 If the form or directory changes, check the entries manually before retrying.
 

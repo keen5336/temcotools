@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { relayUser, relayBody, relayReply } from "@/lib/api-relay/http";
+import { warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import { canReviewCases } from "@/lib/job-role";
 import { RelayError } from "@/lib/api-relay/model";
 import {
@@ -104,6 +105,12 @@ async function handle(req: NextRequest) {
       return relayReply({
         code: e.code,
         site,
+        // Keep the Shakopee contacts in the authorized fill response, out of the public loader.
+        generalManagerEmail: "ronald.melara@temcologistics.com",
+        division: "APPLIANCE NORTH",
+        region: "Appl-Northern Plains",
+        regionalManagerEmail: "tyagi.dhruv@temcologistics.com",
+        formDate: warehouseCalendarDay(),
         level: draft.level,
         department: draft.department,
         area: draft.area,
