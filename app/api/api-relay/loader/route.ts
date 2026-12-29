@@ -14,7 +14,7 @@ const headers = { "Content-Type": "application/javascript; charset=utf-8", "Cach
 
 export async function GET(request: NextRequest) {
   try {
-    // The public loader only selects a script. Pairing and recording require an admin session.
+    // The public loader only selects a script. Pairing checks account access separately from admin recording.
     const definitions = withPaycom(await manifestSites(), true);
     const origin = request.nextUrl.searchParams.get("origin");
     const pathname = request.nextUrl.searchParams.get("pathname");

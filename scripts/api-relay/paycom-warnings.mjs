@@ -1,4 +1,4 @@
-// A dedicated browser channel to the admin review window. Never put documents,
+// A dedicated browser channel to the TemcoTools review window. Never put documents,
 // file links or employees on the Temco broker or accept a caller-supplied URL.
 const paycomSite = "https://www.paycomonline.net";
 class WarningReportError extends Error {}
@@ -107,7 +107,7 @@ export function mountPaycomWarnings({ config, actions, actualPage, reply }) {
         pending = { id, finish };
         reply({ type: "points-check", id });
       });
-      if (!ok) throw new WarningSessionError("Reconnect Paycom with an active Temco admin account.");
+      if (!ok) throw new WarningSessionError("Reconnect Paycom with a Driver Manager or administrator account.");
       signal.throwIfAborted();
     };
     const get = async (url, accept) => {

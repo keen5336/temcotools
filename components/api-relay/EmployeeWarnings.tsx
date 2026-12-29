@@ -30,7 +30,7 @@ async function request(method = "GET", data?: object) {
     throw Error("Check the discipline type, area, department and dates on the selected rows.");
   if (response.status === 409) throw Error("A saved warning changed during review. Scan again.");
   if (!response.ok)
-    throw Error("Could not access Employee Warnings. Check your administrator session and the entered fields.");
+    throw Error("Could not access Employee Warnings. Check your TemcoTools session and the entered fields.");
   return response.json();
 }
 
@@ -77,7 +77,7 @@ function WarningPdf({ source }: { source: Blob }) {
   );
 }
 
-export default function EmployeeWarnings() {
+export default function EmployeeWarnings({ admin }: { admin: boolean }) {
   const [rows, setRows] = useState<Saved[]>([]);
   const [histories, setHistories] = useState<PointHistory[]>([]);
   const [report, setReport] = useState<PointReport | null>(null);
@@ -263,7 +263,7 @@ export default function EmployeeWarnings() {
         setDrafts((all) => all.filter((r) => !ids.has(r.id)));
         setRows((await request()).rows);
         say(
-          saved + " saved to the admin lookup · " + (Math.min(i + 100, chosen.length) - saved) + " already saved",
+          saved + " saved to Paycom records in TemcoTools · " + (Math.min(i + 100, chosen.length) - saved) + " already saved",
         );
       }
     } catch (e) {
@@ -320,8 +320,8 @@ export default function EmployeeWarnings() {
   return (
     <div className="space-y-5">
       <div>
-        <div className="text-sm font-semibold text-primary">Administrator</div>
-        <h1 className="text-3xl font-bold">Employee Warnings</h1>
+        <div className="text-sm font-semibold text-primary">Confidential · {admin ? "Administrator" : "Driver Manager"}</div>
+        <h1 className="text-3xl font-bold">Paycom records</h1>
         <Link className="btn btn-primary btn-sm mt-3" href="/admin/disciplinary-cases">Review disciplinary cases</Link>
       </div>
       {report && (
@@ -370,7 +370,7 @@ export default function EmployeeWarnings() {
             )}
           </div>
           <p className="text-sm">
-            PDFs stay in your browser. Save selected adds verified rows to the TemcoTools admin lookup.
+            PDFs stay in your browser. Save selected adds verified rows to the TemcoTools lookup.
           </p>
           <a className="link link-primary inline-block" href="#saved-warnings">
             View saved warnings ({rows.length})
@@ -588,7 +588,7 @@ export default function EmployeeWarnings() {
                           <th>EE Department</th>
                           <th>Discipline Type</th>
                           <th>Area</th>
-                          <th />
+                          {admin && <th />}
                         </tr>
                       </thead>
                       <tbody>
@@ -601,7 +601,7 @@ export default function EmployeeWarnings() {
                               <td>{r.department || "—"}</td>
                               <td>{r.disciplineType || "—"}</td>
                               <td>{r.area}</td>
-                              <td>
+                              {admin && <td>
                                 <button
                                   className="btn btn-sm btn-ghost"
                                   disabled={busy || drafts.some((d) => d.id === r.id)}
@@ -609,7 +609,7 @@ export default function EmployeeWarnings() {
                                 >
                                   Remove
                                 </button>
-                              </td>
+                              </td>}
                             </tr>
                           ))}
                       </tbody>

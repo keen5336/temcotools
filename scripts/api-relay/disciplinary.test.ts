@@ -292,7 +292,7 @@ test(
               ),
           )
         ).status,
-        403,
+        200,
       );
       await prisma.user.update({
         where: { id: userId },

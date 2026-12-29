@@ -13,6 +13,9 @@ export function jobRoleLabel(role: JobRole) {
   return role === "driver_manager" ? "Driver Manager" : role[0].toUpperCase() + role.slice(1);
 }
 
-export function canReviewCases(user: Pick<SessionData, "role" | "jobRole" | "isActive">) {
+function adminOrDriverManager(user: Pick<SessionData, "role" | "jobRole" | "isActive">) {
   return user.isActive && (user.role === "admin" || user.jobRole === "driver_manager");
 }
+
+export const canReviewCases = adminOrDriverManager;
+export const canImportPaycom = adminOrDriverManager;

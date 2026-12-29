@@ -36,7 +36,7 @@ test("points track adjustments, omissions, overrides and restoration without los
   assert.deepEqual(mergePoints(first, [], "2026-06-01", "2027-05-31", "8"), first);
 });
 const url = process.env.API_RELAY_TEST_DATABASE_URL;
-test("admin-only annual imports enforce date, scope, totals, replay and chronology", { skip: !url }, async () => {
+test("admin and Driver Manager annual imports enforce date, scope, totals, replay and chronology", { skip: !url }, async () => {
   assert.equal(url, "postgresql://postgres@127.0.0.1:55475/relay_qa");
   process.env.DATABASE_URL = url;
   process.env.API_RELAY_PUBLIC_ORIGIN = "https://temco.test";
@@ -93,6 +93,7 @@ test("admin-only annual imports enforce date, scope, totals, replay and chronolo
       assert.equal((await send({ ...data, rows })).status, 400);
     assert.equal(await prisma.paycomPointHistory.count(), 0);
     for (let i = 0; i < 2; i++) assert.equal((await send(data)).status, 200);
+    await prisma.user.update({ where: { id: userId }, data: { role: "user", jobRole: "driver_manager" } });
     const updated = {
       ...data,
       observedAt: new Date(now + 1).toISOString(),
@@ -105,7 +106,7 @@ test("admin-only annual imports enforce date, scope, totals, replay and chronolo
     assert.equal(points[0].total, 0);
     assert.equal(points[0].events[0].changes.length, 2);
     assert.equal(points[0].events[0].changes[0].value, 50);
-    await prisma.user.update({ where: { id: userId }, data: { role: "manager" } });
+    await prisma.user.update({ where: { id: userId }, data: { role: "manager", jobRole: "warehouse" } });
     assert.equal((await send()).status, 403);
     assert.equal((await send(data)).status, 403);
   } finally {

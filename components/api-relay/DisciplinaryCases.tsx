@@ -38,7 +38,7 @@ async function request(body?: object) {
   });
   const data = await response.json();
   if (!response.ok)
-    throw Error(data.error || "Check your administrator session.");
+    throw Error(data.error || "Check your TemcoTools session.");
   return data;
 }
 function message(e: unknown) {
@@ -1010,11 +1010,9 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
               <h1 className="font-bold text-3xl">Disciplinary cases</h1>
             </div>
             <div className="flex gap-2 flex-wrap">
-              {admin && (
-                <Link href="/admin/employee-warnings" className="btn btn-ghost">
-                  Paycom records
-                </Link>
-              )}
+              <Link href="/admin/employee-warnings" className="btn btn-ghost">
+                Paycom records
+              </Link>
               <button
                 className="btn btn-primary"
                 onClick={() => showImport(true)}

@@ -228,9 +228,9 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if (!validOrigin || (!managedOrigins && !allowedOrigins.includes(data.origin))) throw fault("This relay origin is not configured.");
         const recording = data.relayId === "paycom";
         if (recording || data.origin === "https://www.paycomonline.net") {
-          if (!recording || !authorize || data.debugAdmin !== true || data.identity || data.subjectPath ||
+          if (!recording || !authorize || data.paycomImport !== true || data.identity || data.subjectPath ||
               data.origin !== "https://www.paycomonline.net" || !/^\/v4\/cl\/(?:web\.php(?:\/|$)|ta-schrpt-exception(?:proc)?\.php$)/.test(data.pathname))
-            throw fault("Paycom only accepts administrator recordings.", 403);
+            throw fault("Paycom requires an authorized local import connection.", 403);
         }
         const identity = recording ? null : validateRequest(data.identity);
         if (!recording && (identity.method !== "GET" || typeof data.subjectPath !== "string" || !/^[a-zA-Z0-9_.-]{1,200}$/.test(data.subjectPath))) throw fault("Configure the API identity endpoint.");
@@ -312,7 +312,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         if (c.relayId === "paycom") {
           c.ready = true;
           send(ws, { type: "paired", connectionId: c.id, recordingOnly: true });
-          send(ws, { type: "ready", debugAdmin: true });
+          send(ws, { type: "ready", paycomImport: true, debugAdmin: c.debugAdmin });
           return;
         }
         send(ws, { type: "paired", offers: true, sleep: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
@@ -379,7 +379,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
           if (pairing) throw fault("Resume not verified.");
           if (!live(c.owner)) { disconnect(c, "Temco session expired. Pair again."); return; }
           if (m.type === "points-check" && c.relayId === "paycom") {
-            if (!c.ready || !c.debugAdmin || c.pointsBusy || !Number.isSafeInteger(m.id)) return;
+            if (!c.ready || c.pointsBusy || !Number.isSafeInteger(m.id)) return;
             c.pointsBusy = true;
             try {
               const ok = await authorized(c);

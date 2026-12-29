@@ -178,7 +178,7 @@ test("stop and access interruption preserve completed drafts and stop further re
 });
 
 const url = process.env.API_RELAY_TEST_DATABASE_URL;
-test("only active admins can save or read minimal warnings, replay is idempotent", { skip: !url }, async () => {
+test("admins and Driver Managers can import warnings, only admins can remove them, replay is idempotent", { skip: !url }, async () => {
   assert.equal(url, "postgresql://postgres@127.0.0.1:55475/relay_qa");
   process.env.DATABASE_URL = url;
   process.env.API_RELAY_PUBLIC_ORIGIN = "https://temco.test";
@@ -235,6 +235,9 @@ test("only active admins can save or read minimal warnings, replay is idempotent
       row,
     );
     assert.equal((await send("POST", { rows: [{ ...initial, instanceDate: null }] })).status, 409);
+    await prisma.user.update({ where: { id: userId }, data: { role: "user", jobRole: "driver_manager" } });
+    assert.equal((await send("GET")).status, 200);
+    assert.equal((await send("DELETE", { id: row.id })).status, 403);
     const next = { ...row, revision: "b".repeat(64), area: "SAFETY", disciplineType: "WRITTEN WARNING" };
     for (const count of [1, 0])
       assert.deepEqual(
@@ -266,7 +269,7 @@ test("only active admins can save or read minimal warnings, replay is idempotent
       formDate: null,
       instanceDate: null,
     });
-    await prisma.user.update({ where: { id: userId }, data: { role: "manager" } });
+    await prisma.user.update({ where: { id: userId }, data: { role: "manager", jobRole: "warehouse" } });
     for (const method of ["GET", "POST", "DELETE"] as const)
       assert.equal((await send(method, method === "GET" ? undefined : { id: row.id })).status, 403);
     await prisma.user.update({ where: { id: userId }, data: { role: "admin" } });
@@ -275,6 +278,46 @@ test("only active admins can save or read minimal warnings, replay is idempotent
   } finally {
     await prisma.employeeWarning.deleteMany({ where: { id: row.id } });
     await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.$disconnect();
+  }
+});
+
+test("Paycom pairing uses the live job role and ignores client permission flags", { skip: !url }, async t => {
+  assert.equal(url, "postgresql://postgres@127.0.0.1:55475/relay_qa");
+  process.env.DATABASE_URL = url;
+  process.env.API_RELAY_PUBLIC_ORIGIN = "https://temco.test";
+  process.env.SESSION_SECRET = "test-only-".repeat(4);
+  const { prisma } = await import("../../lib/db");
+  const { withApplicationSession } = await import("../../lib/auth/application-context");
+  const { POST } = await import("../../app/api/api-relay/[action]/route");
+  const sent: { debugAdmin: boolean; paycomImport: boolean }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ ok: true });
+  });
+  const userId = "qa-paycom-pair";
+  const pair = () => withApplicationSession(
+    async () => ({ userId, username: userId, displayName: "Test", role: "user", jobRole: "driver_manager", isActive: true, apiRelaySessionId: "test" }),
+    () => POST(new NextRequest("https://temco.test/api/api-relay/pair", {
+      method: "POST", headers: { origin: "https://temco.test" },
+      body: JSON.stringify({ relayId: "paycom", relayRevision: 1, origin: "https://www.paycomonline.net",
+        pathname: "/v4/cl/web.php/", debugAdmin: true, paycomImport: true }),
+    }), { params: Promise.resolve({ action: "pair" }) }),
+  );
+  await prisma.user.create({ data: { id: userId, username: userId, displayName: "Test", pinHash: "unused", role: "user", jobRole: "driver_manager", isActive: true } });
+  try {
+    assert.equal((await pair()).status, 200);
+    assert.equal(sent[0].paycomImport, true);
+    assert.equal(sent[0].debugAdmin, false);
+    process.env.TEMCO_DEV_MODE = "copy";
+    assert.equal((await pair()).status, 404);
+    delete process.env.TEMCO_DEV_MODE;
+    await prisma.user.update({ where: { id: userId }, data: { jobRole: "office" } });
+    assert.equal((await pair()).status, 404);
+    assert.equal(sent.length, 1);
+  } finally {
+    delete process.env.TEMCO_DEV_MODE;
+    await prisma.user.delete({ where: { id: userId } });
     await prisma.$disconnect();
   }
 });

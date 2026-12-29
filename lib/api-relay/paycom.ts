@@ -1,6 +1,6 @@
 import { DEFAULT_RELAY_PROGRAM, type RelayDefinition } from "./model";
 
-// The local Points action has no remote operations and no Paycom identity
+// The local Paycom connector has no remote operations and no Paycom identity
 // request. It isn't an editable API relay or a manifest source.
 export const paycomRecorder: RelayDefinition = {
   id: "paycom",
@@ -15,6 +15,6 @@ export const paycomRecorder: RelayDefinition = {
   program: DEFAULT_RELAY_PROGRAM,
 };
 
-export function withPaycom(sites: RelayDefinition[], admin: boolean) {
-  return admin && !process.env.TEMCO_DEV_MODE ? [...sites, paycomRecorder] : sites;
+export function withPaycom(sites: RelayDefinition[], allowed: boolean) {
+  return allowed && !process.env.TEMCO_DEV_MODE ? [...sites, paycomRecorder] : sites;
 }

@@ -1,4 +1,4 @@
-// Runs only in the administrator's signed-in Paycom tab. The socket checks
+// Runs only in the operator's signed-in Paycom tab. The socket checks
 // access. It never receives employee identifiers, date filters or report data.
 class PointsError extends Error {}
 
@@ -82,7 +82,7 @@ function pointsFragment(text) {
 }
 
 // Only retain dated exception facts. Paycom comments, punches, times and
-// names of supervisors must never travel to the admin lookup.
+// names of supervisors must never travel to the TemcoTools lookup.
 function pointEvent(row, code, start, end) {
   const cell = key => row.querySelector("td[data-column-name='" + key + "']");
   const text = key => cell(key)?.textContent.trim();
@@ -326,7 +326,7 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
   }
   scroll.append(table);
   result.append(views, tools, scroll, make("p","Exceptions include zero points. No total means Paycom returned no table. To save, use Past year, then Review in Employee Warnings → Save points history."));
-  dialog.append(heading, make("p","Active employees only unless you include leave. Terminated employees are excluded. Includes expired exceptions. Choose up to one year. Results stay here unless exported or sent for admin review."), filters, message, result);
+  dialog.append(heading, make("p","Active employees only unless you include leave. Terminated employees are excluded. Includes expired exceptions. Choose up to one year. Results stay here unless exported or sent to TemcoTools for review."), filters, message, result);
   const trigger = button("Points", () => {
     actualPage();
     if (!dialog.open) {
@@ -398,7 +398,7 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
     const controller = new AbortController();
     busy(controller);
     try {
-      message.textContent = "Checking admin access…";
+      message.textContent = "Checking import access…";
       const allowed = await new Promise(resolve => {
         const id = ++requestId;
         const timeout = setTimeout(() => finish(false), 10000);
@@ -407,7 +407,7 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
         reply({ type:"points-check", id });
       });
       if (current !== controller) return;
-      if (!allowed) throw new PointsError("Admin access could not be verified. Reconnect using Connect Temco.");
+      if (!allowed) throw new PointsError("Paycom import access could not be verified. Reconnect using Connect Temco.");
       observedAt = new Date().toISOString();
       const report = await loadPaycomPoints({ start: from.value, end: to.value, leave: leave.checked,
         signal: controller.signal, actualPage, progress: text => { message.textContent = text; } });

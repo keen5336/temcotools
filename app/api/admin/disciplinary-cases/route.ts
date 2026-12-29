@@ -81,11 +81,7 @@ async function roster() {
 async function handle(req: NextRequest) {
   try {
     const { user } = await relayUser(req, req.method !== "GET");
-    const actor = await prisma.user.findUnique({
-      where: { id: user.id },
-      select: { isActive: true, role: true, jobRole: true },
-    });
-    if (!actor || !canReviewCases(actor))
+    if (!canReviewCases(user))
       throw new RelayError("Case review access required.", 403);
     if (process.env.TEMCO_DEV_MODE)
       throw new RelayError("Production only.", 403);

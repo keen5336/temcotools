@@ -1,6 +1,6 @@
 "use client";
 
-import { canReviewCases } from "@/lib/job-role";
+import { canImportPaycom, canReviewCases } from "@/lib/job-role";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SessionData } from "@/lib/session";
@@ -78,6 +78,7 @@ export default function NavBar({ session, compact = false }: NavBarProps) {
                 </ul>
               </details>
             </li>
+            {canImportPaycom(session) && <li><Link href="/admin/employee-warnings">Paycom records</Link></li>}
             {canReviewCases(session) && <li><Link href="/admin/disciplinary-cases">Disciplinary Cases</Link></li>}
             {!mobile && <>
             {session.role === "admin" && (
@@ -88,7 +89,6 @@ export default function NavBar({ session, compact = false }: NavBarProps) {
             <li><Link href="/configuration">Configuration</Link></li>
             {session.role === "admin" && <li><Link href="/configuration#mcp">MCP clients</Link></li>}
             {session.role === "admin" && <li><Link href="/admin/api-relays">API Relay Management</Link></li>}
-            {session.role === "admin" && <li><Link href="/admin/employee-warnings">Employee Warnings</Link></li>}
             {session.role === "admin" && <li><Link href="/admin/relay-debug">Relay Debugger</Link></li>}
             <li>
               <Link href="/tools/route-recon">Route Recon</Link>

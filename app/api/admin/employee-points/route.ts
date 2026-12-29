@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { currentRelayAdmin } from "@/lib/api-relay/definitions";
+import { canImportPaycom } from "@/lib/job-role";
 import { RelayError } from "@/lib/api-relay/model";
 import { relayReply, relayUser } from "@/lib/api-relay/http";
 import { mergePoints, type PointEvent, type PointReport } from "@/lib/employee-points";
@@ -76,7 +76,8 @@ function validate(data: PointReport) {
 export async function POST(request: NextRequest) {
   try {
     const { user } = await relayUser(request, true);
-    await currentRelayAdmin(user.id);
+    if (!canImportPaycom(user))
+      throw new RelayError("Paycom access denied.", 403);
     if (process.env.TEMCO_DEV_MODE) throw new RelayError("Points history is production only.", 403);
     const raw = await request.text();
     if (Buffer.byteLength(raw) > 2000000) throw new RelayError("Points report too large.", 413);

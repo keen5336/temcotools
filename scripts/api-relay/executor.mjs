@@ -463,10 +463,10 @@ export function startDmpRelay(config) {
         try { debuggerPanel = mountDebugPanel({ controls, panel, config, reply, actualPage, identityPath: recordingOnly ? "" : identity.path }); }
         catch { /* Diagnostics are optional. */ }
       }
-      if (recordingOnly && message.debugAdmin && typeof mountPaycomPoints === "function") {
+      if (recordingOnly && message.paycomImport && typeof mountPaycomPoints === "function") {
         pointsPanel = mountPaycomPoints({ config, panel, actions, actualPage, reply });
       }
-      if (recordingOnly && message.debugAdmin && typeof mountPaycomWarnings === "function") {
+      if (recordingOnly && message.paycomImport && typeof mountPaycomWarnings === "function") {
         warningsPanel = mountPaycomWarnings({ config, actions, actualPage, reply });
       }
       say(connectedText());

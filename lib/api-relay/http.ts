@@ -12,7 +12,7 @@ export function relayAppOrigin(request: NextRequest) {
 export async function relayUser(request: NextRequest, write = true) {
   if (write && request.headers.get("origin") !== relayAppOrigin(request)) throw new RelayError("Same-origin request required.", 403);
   const session = await getSession();
-  const user = session.userId && session.isActive ? await prisma.user.findUnique({ where: { id: session.userId }, select: { id: true, isActive: true, role: true } }) : null;
+  const user = session.userId && session.isActive ? await prisma.user.findUnique({ where: { id: session.userId }, select: { id: true, isActive: true, role: true, jobRole: true } }) : null;
   if (!user?.isActive) throw new RelayError("Sign in to use API relays.", 401);
   return { session, user };
 }

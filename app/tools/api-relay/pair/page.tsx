@@ -1,3 +1,4 @@
+import { canImportPaycom } from "@/lib/job-role";
 import { withPaycom } from "@/lib/api-relay/paycom";
 import { getSession } from "@/lib/auth";
 import { apiRelayControl } from "@/lib/api-relay/control";
@@ -14,7 +15,7 @@ export default async function ApiRelayPairPage({ searchParams }: { searchParams:
   const pathname = typeof query.pathname === "string" ? query.pathname : "/";
   let binding: { relayId: string; relayRevision: number; name: string } | null = null;
   try {
-    const definition = resolveRelayDefinition(withPaycom(await listRelayDefinitions(), session.role === "admin"), origin, pathname);
+    const definition = resolveRelayDefinition(withPaycom(await listRelayDefinitions(), canImportPaycom(session)), origin, pathname);
     const legacy = query.relayId === undefined;
     if ((legacy ? definition.id === "dmp" : definition.id === query.relayId && String(definition.revision) === query.relayRevision) && /^[a-f0-9-]{36}$/i.test(nonce)) binding = { relayId: definition.id, relayRevision: definition.revision, name: definition.name };
   } catch { /* Unsupported and stale links cannot pair. */ }

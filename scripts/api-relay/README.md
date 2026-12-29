@@ -227,7 +227,7 @@ detail and delete). MCP cannot start a recording.
 
 Run Connect Temco on the signed-in Paycom dashboard under
 https://www.paycomonline.net/v4/cl/web.php/ or either Exception Points report
-page. Pair as a Temco administrator. Open **Points** and press **Get points**.
+page. Pair as an administrator or Driver Manager in production. Open **Points** and press **Get points**.
 The default is the past year through today in Chicago. Paycom restricts each
 request to six months, so longer searches use consecutive, non-overlapping
 periods with six employees per batch. A failed period cancels the whole
@@ -245,7 +245,7 @@ includes every exception in the report, even while filtered.
 
 For the default year choose **Review in Employee Warnings**. The review
 opens on **Exceptions**. Switch to **Employee totals** to compare totals,
-then choose **Save points history** in the admin window. Custom periods are
+then choose **Save points history** in the review window. Custom periods are
 for lookup and export only. Saving updates the selected employees by Paycom
 code, including employees with no warnings. Open an employee to see dated
 exceptions, expiration, overrides and observed changes. Dates on rows are
@@ -261,12 +261,12 @@ facts and opaque event keys. Comments, punch IDs, shift times and supervisor
 details are excluded. The broker only checks access. Dev copies exclude
 both points and warnings.
 
-Debug is separate. Record, stop and save before navigating away. Only masked
+Debug is admin-only. Record, stop and save before navigating away. Only masked
 request structure and timing are available in saved recordings.
 
 ### Employee Warnings
 
-Pair on the Paycom dashboard as a Temco administrator. Choose **Employee
+Pair on the Paycom dashboard as an administrator or Driver Manager. Choose **Employee
 Warnings → Scan active employees** and keep both windows open. Each run checks
 the document list for each active employee in sequence, excluding people on
 leave and terminated employees. Only exact Employee Warning PDFs with matching
@@ -288,12 +288,11 @@ map to **Discipline Type**. For incomplete rows, **Open PDF** opens the original
 locally for manual entry. Check subsequent pages for a warning after a cover sheet.
 No OCR runs. **Verify all** checks rows with both Discipline Type and Area. Editing a row clears its
 check. **Clear selection** keeps the drafts. Only **Save selected** writes
-the checked rows to the admin lookup. The lookup groups saved warnings by
-employee and counts warnings by Discipline Type and Area. Open **Employee Warnings** in the desktop
+the checked rows to the lookup. The lookup groups saved warnings by
+employee and counts warnings by Discipline Type and Area. Open **Paycom records** in the
 account menu to search the saved records. The lookup stores employee name and
 code, Discipline Type, Area, optional EE Department, Form Date and Date of Instance with an
-opaque deduplication key and revision fingerprint. Removing a warning only
-affects TemcoTools. PDF files and narratives stay out of the lookup.
+opaque deduplication key and revision fingerprint. Only administrators can remove a warning from TemcoTools. The original stays in Paycom. PDF files and narratives stay out of the lookup.
 
 ## Close Route Recon
 
@@ -319,7 +318,7 @@ the same tab. Keep the tab open through final verification.
 
 In production, admins and employees assigned the Driver Manager job role
 open Disciplinary Cases from the account menu. User access is sufficient.
-Paycom imports and Employee Warnings remain admin-only. Select an employee,
+Both can review and save Paycom Points and Employee Warnings. Select an employee,
 then Attendance or Safety. Check the incidents that belong together and
 prepare one form. The most recent selected date supplies Date of Instance.
 Review the generated details for all included dates. Each area supports one

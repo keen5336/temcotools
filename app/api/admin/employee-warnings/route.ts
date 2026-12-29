@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
-import { currentRelayAdmin } from "@/lib/api-relay/definitions";
+import { canImportPaycom } from "@/lib/job-role";
 import { RelayError } from "@/lib/api-relay/model";
 import { relayBody, relayReply, relayUser } from "@/lib/api-relay/http";
 
@@ -35,7 +35,8 @@ const record = z
 async function handle(request: NextRequest) {
   try {
     const { user } = await relayUser(request, request.method !== "GET");
-    await currentRelayAdmin(user.id);
+    if (!canImportPaycom(user) || (request.method === "DELETE" && user.role !== "admin"))
+      throw new RelayError("Paycom access denied.", 403);
     if (process.env.TEMCO_DEV_MODE) return relayReply({ error: "Use production for Employee Warnings." }, 403);
     if (request.method === "GET") {
       const rows = await prisma.employeeWarning.findMany({ orderBy: [{ employeeName: "asc" }, { id: "asc" }] });

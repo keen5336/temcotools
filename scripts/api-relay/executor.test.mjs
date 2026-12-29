@@ -31,6 +31,7 @@ function fixture(t, options = {}) {
     return new Response("data", { status: 200 });
   } });
   const config = { temcoOrigin: "https://temco.test", wsUrl: "wss://temco.test/api/api-relay/ws", allowedOrigins: ["https://dmp.test"], maxConcurrent: 4, maxResponseBytes: 64, ...options };
+  if (options.mounts) Object.assign(context, options.mounts);
   const inject = () => vm.runInContext(`(()=>{${protocol}\n${executor}\nstartDmpRelay(${JSON.stringify(config)});})();`, context);
   inject();
   t.after(() => window.__temcoApiRelay?.stop());
@@ -405,12 +406,18 @@ test("WMS executor runs receiving during the LPN report and blocks unrelated wor
 });
 
 test("Paycom recorder never calls the upstream identity or executes an offered request", async t => {
-  const f = fixture(t, { relayId:"paycom", relayRevision:1 });
+  const mounted = [];
+  const f = fixture(t, { relayId:"paycom", relayRevision:1, mounts: {
+    mountPaycomWarnings() { mounted.push("warnings"); },
+    mountPaycomPoints() { mounted.push("points"); },
+    mountDebugPanel() { mounted.push("debug"); },
+  } });
   await f.pair();
   const ws = f.sockets.at(-1);
   ws.onopen();
   await ws.message({ type:"paired", connectionId:"synthetic", recordingOnly:true });
-  await ws.message({ type:"ready", debugAdmin:true });
+  await ws.message({ type:"ready", paycomImport:true, debugAdmin:false });
+  assert.deepEqual(mounted, ["points","warnings"]);
   await ws.message({ type:"offer", requestId:"ignored" });
   await ws.message({ type:"request", requestId:"ignored", request:{path:"/v4/cl/web.php/"} });
   assert.deepEqual(ws.sent.map(m => m.type), ["pair"]);

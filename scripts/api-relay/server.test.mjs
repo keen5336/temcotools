@@ -560,13 +560,27 @@ test("debug approval belongs to the paired administrator and never dispatches re
   assert.equal(tab.messages.length, 0);
 });
 
-test("Paycom rechecks admin access for local Points and refuses remote requests", async t => {
+test("Paycom rechecks local import access separately from admin debugging and refuses remote requests", async t => {
   const paycom = "https://www.paycomonline.net";
-  const binding = { origin: paycom, pathname: "/v4/cl/web.php/", relayId: "paycom", relayRevision: 1, debugAdmin: true };
+  const binding = { origin: paycom, pathname: "/v4/cl/web.php/", relayId: "paycom", relayRevision: 1, paycomImport: true, debugAdmin: true };
   let allowed = true;
   const f = await fixture(t, { managedOrigins: true, authorize: async () => allowed });
-  for (const change of [{debugAdmin:false}, {origin}, {pathname:"/v4/cl/web.php-fake"}, {identity}, {relayId:"other"}])
+  for (const change of [{paycomImport:false}, {origin}, {pathname:"/v4/cl/web.php-fake"}, {identity}, {relayId:"other"}])
     assert.equal((await f.control("pair", alice, { ...binding, ...change })).status, 403);
+  const manager = await f.control("pair", alice, { ...binding, debugAdmin: false });
+  assert.equal(manager.status, 200);
+  const local = await f.connect(manager.token, paycom);
+  const paired = await local.next("paired");
+  assert.deepEqual(await local.next("ready"), { type:"ready", paycomImport:true, debugAdmin:false });
+  assert.equal((await f.request({id:paired.connectionId})).status, 403);
+  local.send({ type:"debug-start" });
+  assert.equal((await local.next("debug-result")).ok, false);
+  for (const ok of [true, false]) {
+    allowed = ok;
+    local.send({type:"points-check", id:1});
+    assert.equal((await local.next("points-access")).ok, ok);
+  }
+  allowed = true;
   const pair = await f.control("pair", alice, binding);
   assert.equal(pair.status, 200);
   const client = await f.connect(pair.token, paycom);
