@@ -12,12 +12,10 @@ import {
   incidentInfo,
   safety,
   site,
-  type Employee,
   byNewest,
-  type Review,
   type Incident,
 } from "@/lib/disciplinary";
-import type { PointHistory } from "@/lib/employee-points";
+import { roster, savedReviews } from "@/lib/disciplinary-store";
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 const id = (i: Incident) => hash(incidentKey(i));
 const version = z.string().regex(/^[a-f0-9]{64}$/);
@@ -41,43 +39,6 @@ const requestBody = z.discriminatedUnion("op", [
     revision: z.int().positive(),
   }),
 ]);
-async function roster() {
-  const rows = new Map<string, Employee>();
-  const [points, warnings] = await prisma.$transaction([
-    prisma.paycomPointHistory.findMany(),
-    prisma.employeeWarning.findMany({
-      orderBy: [{ formDate: { sort: "desc", nulls: "last" } }, { id: "asc" }],
-    }),
-  ]);
-  for (const p of points)
-    rows.set(p.employeeCode, {
-      code: p.employeeCode,
-      name: p.employeeName,
-      points: p as unknown as PointHistory,
-      warnings: [],
-      version: "",
-    });
-  for (const w of warnings) {
-    const e: Employee = rows.get(w.employeeCode) ?? {
-      code: w.employeeCode,
-      name: w.employeeName,
-      points: null,
-      warnings: [],
-      version: "",
-    };
-    const { formDate, instanceDate, disciplineType, department, area } = w;
-    e.warnings.push({
-      formDate,
-      instanceDate,
-      disciplineType,
-      department,
-      area,
-    });
-    rows.set(e.code, e);
-  }
-  for (const e of rows.values()) e.version = hash(JSON.stringify(e));
-  return rows;
-}
 async function handle(req: NextRequest) {
   try {
     const { user } = await relayUser(req, req.method !== "GET");
@@ -87,38 +48,11 @@ async function handle(req: NextRequest) {
       throw new RelayError("Production only.", 403);
     const rows = await roster();
     if (req.method === "GET") {
-      const cases = new Map<string, Review>(),
-        alerts: Incident[] = [];
-      for (const c of await prisma.disciplinaryCase.findMany({
-        orderBy: { updatedAt: "desc" },
-      })) {
-        const i = eventSchema.parse(c.incident);
-        if (!c.caseId) {
-          if (i.source === "Safety") alerts.push(i);
-          continue;
-        }
-        const existing = cases.get(c.caseId);
-        if (existing) {
-          existing.incidents.push(i);
-          continue;
-        }
-        cases.set(c.caseId, {
-          id: c.caseId,
-          incidents: [i],
-          state: c.state as Review["state"],
-          draft: draftSchema.parse(c.draft),
-          revision: c.revision,
-          updatedAt: c.updatedAt.toISOString(),
-          updatedBy: c.updatedBy,
-          evidenceVersion: c.evidenceVersion,
-        });
-      }
       return relayReply({
         employees: [...rows.values()].sort((a, b) =>
           a.name.localeCompare(b.name),
         ),
-        cases: [...cases.values()],
-        alerts,
+        ...await savedReviews(),
       });
     }
     const data = requestBody.parse(await relayBody(req));

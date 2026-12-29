@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import CaseHeader from "./CaseHeader";
 import { useEffect, useRef, useState } from "react";
 import {
   canVerifyWarning,
@@ -13,7 +13,8 @@ import {
   type ResponseData,
 } from "@/lib/warning-scan";
 
-import { EmployeePoints, PointsReview, pointsLabel } from "./EmployeePoints";
+import SavedPaycomRecords from "./SavedPaycomRecords";
+import { PointsReview } from "./EmployeePoints";
 import type { PointHistory, PointReport } from "@/lib/employee-points";
 
 const endpoint = "/api/admin/employee-warnings";
@@ -87,7 +88,6 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
   const [issues, setIssues] = useState<string[]>([]);
   const stop = useRef(false);
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  const [query, search] = useState("");
   const [busy, setBusy] = useState(true);
   const [message, say] = useState("Opening lookup…");
   const [problem, warn] = useState("");
@@ -108,7 +108,7 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
           say("Waiting for the Paycom report…");
           timer = setTimeout(() => {
             port1.close();
-            say("Reopen the report from Points in Paycom.");
+            say("No new report arrived. To retry, open Points in Paycom and send the report again.");
           }, 15000);
           port1.onmessage = ({ data }) => {
             clearTimeout(timer);
@@ -121,7 +121,7 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
           return;
         }
         if (location.hash !== "#paycom" || !window.opener) {
-          say("To import, run Connect Temco in Paycom and choose Employee Warnings or Points.");
+          say("");
           return;
         }
         const { port1, port2 } = new MessageChannel();
@@ -286,44 +286,9 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
       setBusy(false);
     }
   }
-  const term = query.trim().toLowerCase();
-  const matchingPoints = histories.filter((h) =>
-    [h.employeeName, h.employeeCode, ...h.events.flatMap((e) => [e.date, e.kind])]
-      .join(" ")
-      .toLowerCase()
-      .includes(term),
-  );
-  const matches = rows.filter((r) =>
-    [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]
-      .join(" ")
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  );
-  const employees = new Map<
-    string,
-    { name: string; warnings: Saved[]; types: Map<string, number>; areas: Map<string, number> }
-  >();
-  for (const h of matchingPoints)
-    employees.set(h.employeeCode, { name: h.employeeName, warnings: [], types: new Map(), areas: new Map() });
-  for (const row of matches) {
-    const group = employees.get(row.employeeCode) ?? {
-      name: row.employeeName,
-      warnings: [] as Saved[],
-      types: new Map<string, number>(),
-      areas: new Map<string, number>(),
-    };
-    group.warnings.push(row);
-    if (row.disciplineType) group.types.set(row.disciplineType, (group.types.get(row.disciplineType) ?? 0) + 1);
-    group.areas.set(row.area, (group.areas.get(row.area) ?? 0) + 1);
-    employees.set(row.employeeCode, group);
-  }
   return (
     <div className="space-y-5">
-      <div>
-        <div className="text-sm font-semibold text-primary">Confidential · {admin ? "Administrator" : "Driver Manager"}</div>
-        <h1 className="text-3xl font-bold">Paycom records</h1>
-        <Link className="btn btn-primary btn-sm mt-3" href="/admin/disciplinary-cases">Review disciplinary cases</Link>
-      </div>
+      <CaseHeader admin={admin} view="paycom" busy={busy} unsaved={!!report || !!drafts.length} />
       {report && (
         <PointsReview
           report={report}
@@ -387,7 +352,7 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
           </ul>
         </details>
       )}
-      <div role="status">{message}</div>
+      {message && <div role="status">{message}</div>}
       {problem && (
         <p role="alert" className="alert alert-warning">
           {problem}
@@ -530,101 +495,8 @@ export default function EmployeeWarnings({ admin }: { admin: boolean }) {
           </div>
         </fieldset>
       )}
-      <section id="saved-warnings" className="rounded-box bg-base-100 p-4 scroll-mt-4">
-        <div className="flex gap-4 flex-wrap items-center justify-between mb-4">
-          <h2 className="font-bold text-xl">Saved warnings ({matches.length})</h2>
-          {histories.length > 0 && (
-            <span className="text-sm">
-              Points for {matchingPoints.length} employees · Past year as of each report
-            </span>
-          )}
-          <input
-            type="search"
-            className="input"
-            autoComplete="off"
-            aria-label="Search saved warnings"
-            placeholder="Employee, exception, type, area or date"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </div>
-        {Array.from(employees)
-          .sort(([, a], [, b]) => a.name.localeCompare(b.name))
-          .map(([code, group]) => {
-            const history = pointsByCode.get(code);
-            return (
-              <details key={code} className="border-t border-base-300 py-3">
-                <summary className="cursor-pointer">
-                  <span className="font-bold">
-                    {group.name} ({code}) · {group.warnings.length}{" "}
-                    {group.warnings.length === 1 ? "warning" : "warnings"}
-                  </span>
-                  {history && (
-                    <span className="badge badge-outline ml-2">
-                      {pointsLabel(history.total)} · through {history.throughDate}
-                    </span>
-                  )}
-                  <span className="flex flex-wrap gap-2 mt-2">
-                    {Array.from(group.types, ([type, count]) => (
-                      <span key={type} className="badge badge-primary h-auto whitespace-normal text-xs py-1">
-                        {type} × {count}
-                      </span>
-                    ))}
-                    {Array.from(group.areas, ([area, count]) => (
-                      <span key={area} className="badge badge-outline h-auto whitespace-normal text-xs py-1">
-                        {area} × {count}
-                      </span>
-                    ))}
-                  </span>
-                </summary>
-                {history && <EmployeePoints history={history} />}
-                {group.warnings.length > 0 && (
-                  <div className="overflow-auto mt-2">
-                    <table className="table table-sm">
-                      <thead>
-                        <tr>
-                          <th>Form Date</th>
-                          <th>Date of Instance</th>
-                          <th>EE Department</th>
-                          <th>Discipline Type</th>
-                          <th>Area</th>
-                          {admin && <th />}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.warnings
-                          .sort((a, b) => (b.formDate ?? "").localeCompare(a.formDate ?? ""))
-                          .map((r) => (
-                            <tr key={r.id}>
-                              <td className="whitespace-nowrap">{r.formDate || "—"}</td>
-                              <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
-                              <td>{r.department || "—"}</td>
-                              <td>{r.disciplineType || "—"}</td>
-                              <td>{r.area}</td>
-                              {admin && <td>
-                                <button
-                                  className="btn btn-sm btn-ghost"
-                                  disabled={busy || drafts.some((d) => d.id === r.id)}
-                                  onClick={() => remove(r)}
-                                >
-                                  Remove
-                                </button>
-                              </td>}
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </details>
-            );
-          })}
-        {!employees.size && !busy && (
-          <p className="p-3 text-sm">
-            {rows.length || histories.length ? "No matches." : "No saved warnings or points."}
-          </p>
-        )}
-      </section>
+      <SavedPaycomRecords rows={rows} histories={histories} busy={busy}
+        remove={admin ? remove : undefined} drafts={drafts} />
     </div>
   );
 }

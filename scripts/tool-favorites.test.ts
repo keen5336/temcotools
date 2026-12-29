@@ -64,3 +64,17 @@ test("unlisted Pick Waves stays registered and saved across visible favorite cha
     }
   }
 });
+
+test("discipline is a single favorite on both layouts, hidden when job access is removed", () => {
+  const id = "disciplinary-cases";
+  const add = { action:"set", toolId:id, favorite:true } as const;
+  const saved = changeFavorites([], "user", add, true);
+  assert.deepEqual(saved, [id]);
+  assert.throws(() => changeFavorites([], "manager", add, false), FavoriteError);
+  for (const mode of ["mobile","desktop"] as const) {
+    assert.deepEqual(toolSections("user", saved, mode, true).favorites.map(t=>t.id), [id]);
+    assert.deepEqual(toolSections("admin", saved, mode, true).favorites.map(t=>t.id), [id]);
+    assert.equal(toolSections("user", saved, mode, false).favorites.length, 0);
+    assert.equal(toolSections("admin", saved, mode, false).favorites.length, 0);
+  }
+});

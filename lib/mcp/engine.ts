@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { withApplicationSession } from "@/lib/auth/application-context";
 import { authenticateAccessToken } from "./oauth";
+import { readEmployeeData } from "./employee-data";
 import { ALL_ACTIONS, type AppAction } from "./catalog";
 import { ROUTE_HANDLERS } from "./route-handlers";
 import { createArtifact, artifactChunk } from "./artifacts";
@@ -88,6 +89,12 @@ async function routeCall(action: AppAction, input: Record<string, unknown>, gran
 async function serviceCall(action: string, input: Record<string, unknown>, principal: Principal, token: string, operationId?: string): Promise<unknown> {
   const actor = principal.actor;
   switch (action) {
+    case "paycom.employees":
+    case "paycom.records":
+    case "disciplinary.cases":
+    case "disciplinary.case":
+    case "disciplinary.alerts":
+      return readEmployeeData(action, input, actor, principal.grant.scopes);
     case "tools.list": return { tools: TOOLS };
     case "account.current": return { userId: actor.userId, username: actor.username, displayName: actor.displayName, role: actor.role, jobRole: actor.jobRole, deviceId: actor.sessionId, scopes: principal.grant.scopes };
     case "account.devices.revoke": return revokeOwnDevices(actor, input.sessionId as string || null);

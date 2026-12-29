@@ -13,16 +13,16 @@ export function parseFavoriteChange(value: unknown): FavoriteChange {
   throw new FavoriteError("Invalid favorites update.");
 }
 
-export function changeFavorites(stored: readonly string[], role: ToolRole, change: FavoriteChange) {
+export function changeFavorites(stored: readonly string[], role: ToolRole, change: FavoriteChange, caseAccess?: boolean) {
   const known = new Set(TOOLS.map((tool) => tool.id));
   const current = [...new Set(stored)].filter((id) => known.has(id));
-  const allowed = new Set(toolsForRole(role).map((tool) => tool.id));
+  const allowed = new Set(toolsForRole(role, caseAccess).map((tool) => tool.id));
   if (change.action === "set") {
     if (!allowed.has(change.toolId)) throw new FavoriteError("This tool is unavailable to your account.", 403);
     return change.favorite ? [...new Set([...current, change.toolId])] : current.filter((id) => id !== change.toolId);
   }
   if (change.order.some((id) => !allowed.has(id))) throw new FavoriteError("This tool is unavailable to your account.", 403);
-  const visible = visibleFavoriteIds(current, role);
+  const visible = visibleFavoriteIds(current, role, caseAccess);
   if (change.order.some((id) => !visible.includes(id))) throw new FavoriteError("Favorites changed in another tab. Refresh and try again.", 409);
   // Keep favorites added concurrently in another tab, and preserve hidden
   // favorites in case an administrator later restores this user's role.

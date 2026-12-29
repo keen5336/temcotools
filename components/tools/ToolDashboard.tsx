@@ -9,9 +9,9 @@ import { useExperience } from "@/components/ExperienceProvider";
 import Star from "./Star";
 
 export default function ToolDashboard() {
-  const { role, favoriteIds, loaded, saving, error, change, reload } = useFavorites();
+  const { role, caseAccess, favoriteIds, loaded, saving, error, change, reload } = useFavorites();
   const { mobile } = useExperience();
-  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop");
+  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop", caseAccess);
   const [editing, setEditing] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);

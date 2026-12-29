@@ -23,6 +23,7 @@ export const TOOLS: readonly Tool[] = [
   { id: "staging-lanes", name: "Staging Lanes", href: "/tools/staging-lanes", description: "Configure blocked lanes, route locks, and distance-based employee staging assignments for WMS." },
   { id: "finals", name: "Finals", href: "/tools/finals", description: "Create Finals, review route and lane progress, and manage amendments." },
   { id: "parts", name: "Parts", href: "/tools/parts", description: "Prepare route bins from Finals, review shortages and print route sheets or bin barcodes." },
+  { id: "disciplinary-cases", name: "Disciplinary Cases", href: "/admin/disciplinary-cases", description: "Review attendance and safety cases, Paycom points and employee warnings." },
   { id: "crew-schedule", name: "Crew Schedule", href: "/tools/crew-schedule", description: "Continuous scrolling crew route tracker with pop-out status codes, drag-and-drop roster, and weekly/rolling/monthly totals." },
   { id: "route-recon", name: "Route Recon", href: "/tools/route-recon", description: "Organize pick lists by route and print readable item reports with scannable LPN barcodes." },
   { id: "files", name: "File Manager", href: "/admin/files", description: "Upload, download, organize, and clear shared swap-space files.", roles: ["admin"] },
@@ -34,12 +35,12 @@ export const TOOLS: readonly Tool[] = [
   { id: "scanner-diagnostic", name: "Scanner Diagnostic", href: "/admin/scanner-diagnostic", description: "Test focus-free scanner events, keyboard suppression, and scan acknowledgement.", roles: ["admin"] },
 ];
 
-export function toolsForRole(role: ToolRole) {
-  return TOOLS.filter((tool) => !tool.hidden && (!tool.roles || tool.roles.includes(role)));
+export function toolsForRole(role: ToolRole, caseAccess = role === "admin") {
+  return TOOLS.filter((tool) => !tool.hidden && (tool.id !== "disciplinary-cases" || caseAccess) && (!tool.roles || tool.roles.includes(role)));
 }
 
-export function visibleFavoriteIds(ids: readonly string[], role: ToolRole) {
-  const allowed = new Set(toolsForRole(role).map((tool) => tool.id));
+export function visibleFavoriteIds(ids: readonly string[], role: ToolRole, caseAccess?: boolean) {
+  const allowed = new Set(toolsForRole(role, caseAccess).map((tool) => tool.id));
   return [...new Set(ids)].filter((id) => allowed.has(id));
 }
 
@@ -54,11 +55,12 @@ const mobileTasks = [
   ["wms-inventory", "Inventory Lookup", "Find an LPN, order or SKU"],
   ["mars", "MARS Audit", "Scan returns and record sightings"],
   ["daily-progress", "Daily Progress", "Track today or review previous days"],
+  ["disciplinary-cases", "Disciplinary Cases", "Review cases and Paycom records"],
   ["scanner-diagnostic", "Scanner Diagnostic", "Test scanner input"],
 ] as const;
 
-export function toolSections(role: ToolRole, ids: readonly string[], experience?: "desktop" | "mobile") {
-  const available = toolsForRole(role);
+export function toolSections(role: ToolRole, ids: readonly string[], experience?: "desktop" | "mobile", caseAccess?: boolean) {
+  const available = toolsForRole(role, caseAccess);
   const tools = experience === "mobile" ? mobileTasks.flatMap(([id, name, description]) => {
     const tool = available.find(item => item.id === id);
     return tool ? [{ ...tool, name, description, href: id === "mars" ? "/tools/mars/audit" : tool.href }] : [];

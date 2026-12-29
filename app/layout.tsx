@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { THEMES } from "@/lib/themes";
+import { canReviewCases } from "@/lib/job-role";
 import { getSession } from "@/lib/auth";
 import { debugEnabled } from "@/lib/ocr-debug";
 import ExperienceProvider from "@/components/ExperienceProvider";
@@ -51,7 +52,7 @@ export default async function RootLayout({
           </aside>
         )}
         <ThemeProvider>
-          <FavoritesProvider key={userId || "anonymous"} userId={userId} role={userId ? session.role : "user"}>
+          <FavoritesProvider caseAccess={!mode && canReviewCases(session)} key={userId || "anonymous"} userId={userId} role={userId ? session.role : "user"}>
             <ExperienceProvider userId={userId}>{children}</ExperienceProvider>
           </FavoritesProvider>
         </ThemeProvider>

@@ -1,6 +1,5 @@
 "use client";
 
-import { canImportPaycom, canReviewCases } from "@/lib/job-role";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SessionData } from "@/lib/session";
@@ -78,8 +77,6 @@ export default function NavBar({ session, compact = false }: NavBarProps) {
                 </ul>
               </details>
             </li>
-            {canImportPaycom(session) && <li><Link href="/admin/employee-warnings">Paycom records</Link></li>}
-            {canReviewCases(session) && <li><Link href="/admin/disciplinary-cases">Disciplinary Cases</Link></li>}
             {!mobile && <>
             {session.role === "admin" && (
               <li>

@@ -9,9 +9,9 @@ import { useExperience } from "@/components/ExperienceProvider";
 import Star from "./Star";
 
 export default function MobileToolDrawer() {
-  const { role, favoriteIds, loaded } = useFavorites();
+  const { role, caseAccess, favoriteIds, loaded } = useFavorites();
   const { mobile } = useExperience();
-  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop");
+  const { favorites, remaining } = toolSections(role, favoriteIds, mobile ? "mobile" : "desktop", caseAccess);
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
@@ -31,7 +31,7 @@ export default function MobileToolDrawer() {
   }, [open]);
   function links(tools: Tool[]) {
     return <ul className="menu w-full p-0 gap-1">{tools.map((tool) => {
-      const active = pathname === tool.href || pathname.startsWith(`${tool.href}/`);
+      const active = (tool.id === "disciplinary-cases" && pathname === "/admin/employee-warnings") || pathname === tool.href || pathname.startsWith(`${tool.href}/`);
       return <li key={tool.id}><Link href={tool.href} onClick={close} aria-current={active ? "page" : undefined} className={active ? "menu-active" : ""}>{tool.name}</Link></li>;
     })}</ul>;
   }

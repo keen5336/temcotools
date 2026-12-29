@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { changeFavorites, type FavoriteChange } from "@/lib/tool-favorites";
 import { visibleFavoriteIds, type ToolRole } from "@/lib/tools";
 
-type Preferences = { favoriteIds: string[]; role: ToolRole };
+type Preferences = { favoriteIds: string[]; role: ToolRole; caseAccess: boolean };
 type Favorites = Preferences & { loaded: boolean; saving: boolean; error: string; reload: () => void; change: (change: FavoriteChange) => void };
 const Context = createContext<Favorites | null>(null);
 export function useFavorites() {
@@ -13,8 +13,8 @@ export function useFavorites() {
   return context;
 }
 
-export default function FavoritesProvider({ userId, role, children }: { userId: string | null; role: ToolRole; children: React.ReactNode }) {
-  const [preferences, setPreferences] = useState<Preferences>({ favoriteIds: [], role });
+export default function FavoritesProvider({ userId, role, caseAccess, children }: { userId: string | null; role: ToolRole; caseAccess: boolean; children: React.ReactNode }) {
+  const [preferences, setPreferences] = useState<Preferences>({ favoriteIds: [], role, caseAccess });
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -24,7 +24,7 @@ export default function FavoritesProvider({ userId, role, children }: { userId: 
   const controller = useRef<AbortController | null>(null);
   const requestSerial = useRef(0);
   const accept = useCallback((data: Preferences) => {
-    const next = { role: data.role, favoriteIds: visibleFavoriteIds(data.favoriteIds, data.role) };
+    const next = { role: data.role, caseAccess: data.caseAccess, favoriteIds: visibleFavoriteIds(data.favoriteIds, data.role, data.caseAccess) };
     current.current = next; setPreferences(next);
   }, []);
   const load = useCallback(async () => {
@@ -51,7 +51,7 @@ export default function FavoritesProvider({ userId, role, children }: { userId: 
   async function change(update: FavoriteChange) {
     if (!userId || !loaded || busy.current) return;
     const previous = current.current;
-    const optimistic = changeFavorites(previous.favoriteIds, previous.role, update);
+    const optimistic = changeFavorites(previous.favoriteIds, previous.role, update, previous.caseAccess);
     requestSerial.current++;
     busy.current = true; setSaving(true); setError(""); accept({ ...previous, favoriteIds: optimistic });
     try {

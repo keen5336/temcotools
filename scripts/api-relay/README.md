@@ -288,9 +288,9 @@ map to **Discipline Type**. For incomplete rows, **Open PDF** opens the original
 locally for manual entry. Check subsequent pages for a warning after a cover sheet.
 No OCR runs. **Verify all** checks rows with both Discipline Type and Area. Editing a row clears its
 check. **Clear selection** keeps the drafts. Only **Save selected** writes
-the checked rows to the lookup. The lookup groups saved warnings by
-employee and counts warnings by Discipline Type and Area. Open **Paycom records** in the
-account menu to search the saved records. The lookup stores employee name and
+the checked rows to the lookup. On Home, open **Disciplinary Cases → Paycom records**.
+Search for an employee, date, exception or warning. Sorting and searching preserve
+each employee’s full history. Expand a row to review forms and point changes. The lookup stores employee name and
 code, Discipline Type, Area, optional EE Department, Form Date and Date of Instance with an
 opaque deduplication key and revision fingerprint. Only administrators can remove a warning from TemcoTools. The original stays in Paycom. PDF files and narratives stay out of the lookup.
 
@@ -317,7 +317,7 @@ the same tab. Keep the tab open through final verification.
 ### Disciplinary cases and Form 195
 
 In production, admins and employees assigned the Driver Manager job role
-open Disciplinary Cases from the account menu. User access is sufficient.
+open Disciplinary Cases from Home or Favorites. User access is sufficient.
 Both can review and save Paycom Points and Employee Warnings. Select an employee,
 then Attendance or Safety. Check the incidents that belong together and
 prepare one form. The most recent selected date supplies Date of Instance.
@@ -343,3 +343,19 @@ Review all fields on the form, including dates, employee, department and
 contacts. Collect commitments and signatures manually. Return to the case
 to mark it handled. Refresh Paycom separately to bring back the signed form.
 If the form or directory changes, check the entries manually before retrying.
+
+### Read-only employee history over MCP
+
+A production admin client with `temco.read` can use these saved-data actions.
+Lists take an offset and limit, defaulting to 25 records and capped at 100.
+Use the returned nextOffset until it is null.
+
+- `paycom.employees` searches by name or code and returns point totals and warning counts.
+- `paycom.records` takes employeeCode and returns warnings, exceptions and their change history.
+  Point values use actual points. A missing total stays null and an explicit zero stays zero.
+- `disciplinary.cases` lists grouped cases, optionally filtered by employeeCode, source and state.
+- `disciplinary.case` takes caseId and returns the saved draft and linked incidents. The
+  evidenceChanged flag indicates that the employee’s saved evidence has changed or is missing.
+- `disciplinary.alerts` lists unassigned safety alerts, optionally filtered by employeeCode.
+
+Imports, case changes and form actions remain in the interactive workflow.

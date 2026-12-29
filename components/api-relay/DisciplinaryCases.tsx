@@ -1,5 +1,5 @@
 "use client";
-import Link from "next/link";
+import CaseHeader from "./CaseHeader";
 import { useState, useEffect, useRef } from "react";
 import { readSafety } from "@/lib/warning-reader";
 import { safetyRows, type SafetyRow } from "@/lib/safety-report";
@@ -1002,25 +1002,11 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
         </div>
       ) : (
         <>
-          <div className="flex gap-3 flex-wrap justify-between items-center">
-            <div>
-              <div className="text-xs uppercase tracking-wider font-semibold text-base-content/60">
-                Confidential · {admin ? "Administrator" : "Driver Manager"}
-              </div>
-              <h1 className="font-bold text-3xl">Disciplinary cases</h1>
-            </div>
-            <div className="flex gap-2 flex-wrap">
-              <Link href="/admin/employee-warnings" className="btn btn-ghost">
-                Paycom records
-              </Link>
-              <button
-                className="btn btn-primary"
-                onClick={() => showImport(true)}
-              >
-                Add safety alerts
-              </button>
-            </div>
-          </div>
+          <CaseHeader admin={admin} view="cases">
+            <button className="btn btn-primary" onClick={() => showImport(true)}>
+              Add safety alerts
+            </button>
+          </CaseHeader>
           <div className="bg-base-100 rounded-box overflow-hidden">
             <div className="flex flex-wrap justify-between items-center gap-3 p-4">
               <div className="flex flex-wrap gap-1">

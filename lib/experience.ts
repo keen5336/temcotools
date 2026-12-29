@@ -14,6 +14,7 @@ export function readExperience(value: string | null): Experience | null {
 // Shared pages have separate task views. Other tool and management URLs stay
 // available through an explicit switch, even from a bookmark or an old favorite.
 export function requiredExperience(path: string): Experience | null {
+  if (path === "/admin/disciplinary-cases" || path === "/admin/employee-warnings") return null;
   if (path === "/admin/scanner-diagnostic") return "mobile";
   if (/^\/tools\/(pick-waves|finals)\/create$/.test(path)) return "desktop";
   if (/^\/tools\/(pick-waves|finals)(\/[^/]+)?$/.test(path) ||

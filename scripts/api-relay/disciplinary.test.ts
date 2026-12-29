@@ -232,6 +232,66 @@ test(
       const combined = await (await send({ ...fill, revision: 2 })).json();
       assert.equal(combined.date, "2026-12-20");
       assert.equal(combined.details, groupedDraft.details);
+      const { readEmployeeData } = await import("../../lib/mcp/employee-data");
+      const actor = {
+        userId,
+        username: userId,
+        displayName: "test",
+        role: "admin",
+        isActive: true,
+      } as const;
+      const read = (
+        action: string,
+        input: Parameters<typeof readEmployeeData>[1],
+      ) => readEmployeeData(action, input, actor, ["temco.read"]);
+      const listing = await read("disciplinary.cases", {
+        employeeCode: code,
+        source: "Attendance",
+        limit: 1,
+      });
+      assert.ok("items" in listing);
+      assert.equal(listing.total, 1);
+      assert.equal(listing.nextOffset, null);
+      assert.ok(!("draft" in listing.items[0]));
+      const detail = await read("disciplinary.case", { caseId: c.id });
+      assert.ok("incidents" in detail);
+      assert.equal(detail.incidents.length, 2);
+      assert.equal(detail.evidenceChanged, false);
+      assert.equal(detail.draft.details, groupedDraft.details);
+      const records = await read("paycom.records", { employeeCode: code });
+      assert.ok("report" in records);
+      assert.equal(records.annualPoints, 11);
+      assert.deepEqual(
+        records.report?.exceptions.map((x) => x.changes[0].points),
+        [1, 10, 0, null],
+      );
+      const directory = await read("paycom.employees", { search: code });
+      assert.ok("items" in directory);
+      assert.equal(directory.total, 1);
+      assert.ok(!("report" in directory.items[0]));
+      await assert.rejects(
+        read("paycom.records", { employeeCode: "ABSENT" }),
+        /No matching/,
+      );
+      await assert.rejects(
+        readEmployeeData("paycom.records", { employeeCode: code }, actor, []),
+        /administrator/,
+      );
+      await assert.rejects(
+        readEmployeeData(
+          "paycom.records",
+          { employeeCode: code },
+          { ...actor, role: "user", jobRole: "driver_manager" },
+          ["temco.read"],
+        ),
+        /administrator/,
+      );
+      process.env.TEMCO_DEV_MODE = "copy";
+      try {
+        await assert.rejects(read("disciplinary.cases", {}), /administrator/);
+      } finally {
+        delete process.env.TEMCO_DEV_MODE;
+      }
       await prisma.user.update({
         where: { id: userId },
         data: { role: "user", jobRole: "driver_manager" },
@@ -244,6 +304,24 @@ test(
       );
       const alerts = (await board()).alerts.filter((i) => i.code === code);
       assert.equal(alerts.length, 2);
+      const pending = await read("disciplinary.alerts", {
+        employeeCode: code,
+        limit: 1,
+      });
+      assert.ok("items" in pending);
+      assert.equal(pending.total, 2);
+      assert.equal(pending.nextOffset, 1);
+      const { saveToolFavorites, getToolFavorites } = await import(
+        "../../lib/tool-favorites-store"
+      );
+      const mark = {
+        action: "set",
+        toolId: "disciplinary-cases",
+        favorite: true,
+      } as const;
+      assert.deepEqual((await saveToolFavorites(userId, mark)).favoriteIds, [
+        mark.toolId,
+      ]);
       const safetyCase = {
         ...save,
         incidents: alerts,
@@ -299,6 +377,8 @@ test(
         data: { jobRole: "unassigned" },
       });
       assert.equal((await send({ ...fill, revision: 2 })).status, 403);
+      assert.deepEqual((await getToolFavorites(userId)).favoriteIds, []);
+      await assert.rejects(saveToolFavorites(userId, mark), /unavailable/);
       await prisma.user.update({
         where: { id: userId },
         data: { role: "admin" },
@@ -336,3 +416,65 @@ test(
     }
   },
 );
+
+test("Paycom search keeps warning-only employees, zero totals and full history for each match", async () => {
+  const { paycomRoster, matchesPaycom } = await import(
+    "../../lib/paycom-roster"
+  );
+  const w = {
+    id: "1",
+    revision: "a",
+    employeeCode: code,
+    employeeName: employee.name,
+    area: "Safety",
+    formDate: "2026-12-12",
+    instanceDate: null,
+    department: null,
+    disciplineType: null,
+  };
+  const rows = paycomRoster(
+    [
+      w,
+      { ...w, id: "2", area: "Attendance", formDate: "2026-12-20" },
+      { ...w, employeeCode: "OTHER" },
+    ],
+    [{ ...employee.points!, total: 0 }],
+  );
+  assert.equal(rows.length, 2);
+  const person = rows.find((p) => p.code === code)!;
+  assert.equal(person.history?.total, 0);
+  assert.equal(person.warnings[0].area, "Attendance");
+  assert.ok(matchesPaycom(person, "safety"));
+  assert.equal(person.warnings.length, 2);
+  assert.ok(matchesPaycom(person, "day in late"));
+  assert.ok(!matchesPaycom(person, "unknown"));
+  assert.equal(rows.find((p) => p.code === "OTHER")?.history, undefined);
+});
+
+test("employee MCP catalog only supports bounded reads and exact detail keys", async () => {
+  const { ALL_ACTIONS } = await import("../../lib/mcp/catalog");
+  const actions = ALL_ACTIONS.filter((a) =>
+    /^(disciplinary|paycom)\./.test(a.name),
+  );
+  assert.equal(actions.length, 5);
+  assert.ok(actions.every((a) => a.mode === "read" && a.service === a.name));
+  for (const a of actions)
+    assert.equal(a.schema.safeParse({ op: "save" }).success, false);
+  assert.equal(
+    actions.find((a) => a.name === "paycom.records")!.schema.safeParse({})
+      .success,
+    false,
+  );
+  assert.equal(
+    actions
+      .find((a) => a.name === "disciplinary.cases")!
+      .schema.safeParse({ limit: 101 }).success,
+    false,
+  );
+  assert.equal(
+    actions
+      .find((a) => a.name === "disciplinary.case")!
+      .schema.safeParse({ caseId: "fake" }).success,
+    false,
+  );
+});
