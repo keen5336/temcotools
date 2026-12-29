@@ -2,26 +2,67 @@ import { scanWarnings, ScanInterrupted } from "../../lib/warning-scan";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { warningFields, warningKey } from "../../lib/warning-reader";
+import { warningFields, warningKey, warningLines } from "../../lib/warning-reader";
 
-test("warning extraction is confined to the labeled type and area", async () => {
-  const text =
-    "Employee Name & Code*: (EE01) Example DISCIPLINE TYPE (TERMS ONLY ON PAF)*: WRITTEN FINAL AREA*: ATTENDANCE Which Company Policy?*: test";
-  assert.deepEqual(warningFields(text, "EE01"), {
-    warningType: "WRITTEN FINAL",
-    category: "ATTENDANCE",
+test("read only labeled Paycom metadata and keep incident and form dates independent", async () => {
+  const text = `Form Date*: 2026-03-31
+Employee Name & Code*: (EE01) Example
+EE Department: Warehouse
+EMPLOYEE LOCATION*: Example
+DISCIPLINE TYPE (TERMS ONLY ON PAF)*: WRITTEN FINAL
+AREA*: ATTENDANCE
+Which Company Policy?*: private
+DATE OF INSTANCE (OCCURANCE)*: 1/30/2026
+DETAILS*: private`;
+  const expected = {
+    disciplineType: "WRITTEN FINAL",
+    area: "ATTENDANCE",
+    department: "Warehouse",
+    formDate: "2026-03-31",
+    instanceDate: "2026-01-30",
     verifiedCode: true,
-  });
-  assert.throws(() => warningFields(text, "EE02"));
-  assert.deepEqual(
-    warningFields(
-      "DISCIPLINE TYPE\n(TERMS ONLY ON PAF) COACHING / DOCUMENT\nAREA PERFORMANCE (COMMUNICATION, ETC)\nDATE OF INSTANCE",
-      "EE01",
-    ),
-    { warningType: "COACHING / DOCUMENT", category: "PERFORMANCE (COMMUNICATION, ETC)", verifiedCode: false },
-  );
-  assert.equal(warningFields("DETAILS A WRITTEN WARNING for ATTENDANCE", "EE01"), null);
+    hasText: true,
+  };
+  for (const input of [text, text.replaceAll(": ", ":\n"), text.replaceAll("\n", " ")]) {
+    assert.deepEqual(warningFields(input, "EE01"), expected);
+  }
+  assert.throws(() => warningFields(text, "EE02"), /mismatch/);
   assert.notEqual(await warningKey("EE01", "1"), await warningKey("EE01", "2"));
+});
+
+test("read fields independently, preserving wrapped choices without subsequent notes", () => {
+  const area = "SAFETY (BACKING, SPEEDING, DVIR, DISTRACTIONS, MED CARD, PRE-TRIP & POST-TRIP, ACCIDENTS)";
+  const fields = warningFields(
+    "AREA*:\n" +
+      area.replace("MED CARD", "MED\nCARD") +
+      "\nAnother heading*:\nprivate\nForm Date*: 2026-02-30\nDetails*:\nDiscipline Type*: PRIVATE",
+    "A",
+  );
+  assert.equal(fields.area, area);
+  assert.equal(fields.disciplineType, "");
+  assert.equal(fields.formDate, null);
+  assert.equal(fields.verifiedCode, false);
+  assert.equal(
+    warningFields("DISCIPLINE TYPE*:\nCOACHING / DOCUMENT\nAREA*:\nWhich Company Policy?*: private", "A")
+      .disciplineType,
+    "COACHING / DOCUMENT",
+  );
+  assert.equal(warningFields("AREA*:\nWhich Company Policy?*: private", "A").area, "");
+  assert.equal(warningFields("", "A").hasText, false);
+});
+
+test("PDF positions reconstruct split and out-of-order fields", () => {
+  const item = (str: string, x: number, y: number, width = 10) => ({ str, transform: [1, 0, 0, 1, x, y], width });
+  const lines = warningLines([
+    item("ATTENDANCE", 80, 200),
+    item("AR", 40, 200),
+    item("EA*:", 50, 200),
+    item("WRITTEN", 60, 220),
+    item("DISCIPLINE TYPE*:", 40, 240),
+  ]);
+  const data = warningFields(lines, "EE");
+  assert.equal(data.disciplineType, "WRITTEN");
+  assert.equal(data.area, "ATTENDANCE");
 });
 
 test("check all active lists, download changed and unsaved files, hash unversioned files", async () => {
@@ -43,7 +84,7 @@ test("check all active lists, download changed and unsaved files, hash unversion
     progress: () => {},
     extract: async () => {
       extracted++;
-      return { verifiedCode: true, warningType: "WARNING", category: "ATTENDANCE" };
+      return warningFields("DISCIPLINE TYPE*: WARNING\nAREA*: ATTENDANCE", "EE01");
     },
   };
   const first = await scanWarnings({ ...options, rows: [] });
@@ -76,7 +117,7 @@ test("stop and access interruption preserve completed drafts and stop further re
       stopped: () => !expired && reads === 1,
       extract: async () => {
         reads++;
-        return null;
+        return warningFields("", "EE01");
       },
       ask: async (message) => {
         const { type } = message as { type: string };
@@ -119,8 +160,11 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     revision: "a".repeat(64),
     employeeName: "Sample, Test",
     employeeCode: "EE01",
-    warningType: "WRITTEN WARNING",
-    category: "ATTENDANCE",
+    disciplineType: "WRITTEN WARNING",
+    area: "ATTENDANCE",
+    department: "Warehouse",
+    formDate: "2026-01-03",
+    instanceDate: "2026-01-02",
   };
   const initial = { ...row, previousRevision: null };
   try {
@@ -136,13 +180,15 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     });
     assert.equal((await send("POST", { rows: [initial] }, "https://other.invalid")).status, 403);
     assert.equal((await send("POST", { rows: [{ ...initial, notes: "not allowed" }] })).status, 400);
+    assert.equal((await send("POST", { rows: [{ ...initial, formDate: "2026-02-30" }] })).status, 400);
     for (const count of [1, 0])
       assert.deepEqual(await (await send("POST", { rows: [initial] })).json(), { count });
     assert.deepEqual(
       (await (await send("GET")).json()).rows.find((r: typeof row) => r.id === row.id),
       row,
     );
-    const next = { ...row, revision: "b".repeat(64), warningType: "WRITTEN FINAL" };
+    assert.equal((await send("POST", { rows: [{ ...initial, instanceDate: null }] })).status, 409);
+    const next = { ...row, revision: "b".repeat(64), disciplineType: "WRITTEN FINAL" };
     for (const count of [1, 0])
       assert.deepEqual(
         await (await send("POST", { rows: [{ ...next, previousRevision: row.revision }] })).json(),

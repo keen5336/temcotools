@@ -5,13 +5,17 @@ export type Saved = {
   revision: string;
   employeeName: string;
   employeeCode: string;
-  warningType: string;
-  category: string;
+  disciplineType: string;
+  area: string;
+  department: string | null;
+  formDate: string | null;
+  instanceDate: string | null;
 };
 export type Draft = Saved & {
   previousRevision: string | null;
   modified?: string;
   verifiedCode: boolean;
+  hasText: boolean;
   checked: boolean;
 };
 export type ResponseData = {
@@ -100,9 +104,6 @@ export async function scanWarnings({ ask, rows, stopped, progress, extract = rea
             employeeCode: code,
             revision,
             previousRevision: previous?.revision ?? null,
-            warningType: "",
-            category: "",
-            verifiedCode: false,
             ...fields,
             checked: false,
           });

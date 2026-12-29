@@ -259,13 +259,15 @@ keeps completed drafts for review. Unavailable files and failed lists are
 reported and retried on the next scan. Removing or changing a document in
 Paycom never automatically deletes or replaces a saved warning.
 
-PDF.js reads the form in the browser. Local OCR handles scans. Compare the
-employee, discipline type and area against Paycom, correct the proposed fields,
-and check the verified rows before saving. A missing PDF or mismatched employee
-code is skipped. A missing code requires manual verification. The lookup
-retains the name and employee code, type, category and an opaque deduplication
-key plus a revision fingerprint. All administrators share the lookup under **Employee Warnings** in the
-account menu. Removing an entry only affects TemcoTools.
+PDF.js reads the embedded text in the first three pages locally. The reader
+matches each form heading independently and checks the employee code against
+the active roster. A mismatched employee code or unavailable file is skipped.
+For PDFs with no text layer, enter metadata manually from Paycom. No OCR runs.
+Only check rows you have verified. The admin lookup groups saved warnings by
+employee and counts each Discipline Type. It stores employee name and code,
+Discipline Type, Area, EE Department, Form Date and Date of Instance with an
+opaque deduplication key and revision fingerprint. Removing a warning only
+affects TemcoTools. PDF files and narratives stay out of the lookup.
 
 ## Close Route Recon
 

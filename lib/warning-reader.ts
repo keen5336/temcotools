@@ -1,20 +1,95 @@
-// Browser only. Read just the labeled fields before any incident narrative.
+// Paycom prints either a label/value pair on one line or an indented value below it.
+// Keep line boundaries so a missing field can't swallow the following policy or incident.
+type TextItem = { str?: string; transform?: number[]; width?: number };
+export function warningLines(items: TextItem[]) {
+  const lines: { y: number; parts: TextItem[] }[] = [];
+  for (const item of items) {
+    if (!item.str?.trim() || !item.transform) continue;
+    const y = item.transform[5];
+    const row = lines.find((line) => Math.abs(line.y - y) < 2);
+    if (row) row.parts.push(item);
+    else lines.push({ y, parts: [item] });
+  }
+  return lines
+    .sort((a, b) => b.y - a.y)
+    .map(({ parts }) => {
+      parts.sort((a, b) => a.transform![4] - b.transform![4]);
+      let end = 0,
+        line = "";
+      for (const part of parts) {
+        const x = part.transform![4];
+        if (line && x - end > 1) line += " ";
+        line += part.str;
+        end = x + (part.width ?? 0);
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function dateValue(value: string) {
+  const m = /^(\d{1,4})[-/](\d{1,2})[-/](\d{1,4})$/.exec(value);
+  if (!m) return null;
+  const [year, month, day] = m[1].length === 4 ? [m[1], m[2], m[3]] : [m[3], m[1], m[2]];
+  if (year.length !== 4) return null;
+  const iso = [year, month.padStart(2, "0"), day.padStart(2, "0")].join("-");
+  const d = new Date(iso);
+  return Number.isFinite(+d) && d.toISOString().slice(0, 10) === iso ? iso : null;
+}
+
 export function warningFields(text: string, employeeCode: string) {
-  const line = text.replace(/\s+/g, " ").toUpperCase();
-  const code = /EMPLOYEE NAME\s*&\s*CODE\s*\*?\s*:\s*\(([A-Z0-9_-]+)\)/.exec(line)?.[1];
-  if (code && code !== employeeCode.toUpperCase()) throw Error("Employee code mismatch");
-  const match =
-    /\bDISCIPLINE TYPE\s*(?:\(TERMS ONLY ON PAF\))?[\s*:]*([A-Z0-9 &/(),.-]{2,80}?)\s+AREA\b[\s*:]*([A-Z0-9 &/(),.-]{2,80}?)\s+(?:WHICH COMPANY POLICY|DATE OF (?:INSTANCE|OCCURRENCE)|DETAILS\b)/.exec(
-      line,
-    );
-  if (!match) return null;
-  return { warningType: match[1].trim(), category: match[2].trim(), verifiedCode: !!code };
+  const lines = text
+    .normalize("NFKC")
+    .replace(/(DISCIPLINE TYPE)\s*\(TERMS ONLY ON PAF\)/gi, "$1")
+    .replace(/(DATE OF INSTANCE)\s*\(OCC[A-Z]+\)/gi, "$1")
+    // Some PDF producers join adjacent headings into one text item.
+    .replace(
+      /[ \t]+(?=(?:FORM DATE|EMPLOYEE NAME & CODE|EE DEPARTMENT|EMPLOYEE LOCATION|DISCIPLINE TYPE|AREA|DATE OF (?:INSTANCE|OCCURRENCE)|WHICH COMPANY POLICY\??|DETAILS)\s*\*?\s*:)/gi,
+      "\n",
+    )
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const fields = new Map<string, string>();
+  const label =
+    /^(FORM DATE|EMPLOYEE NAME & CODE|EE DEPARTMENT|DISCIPLINE TYPE|AREA|DATE OF (?:INSTANCE|OCCURRENCE))\s*\*?\s*:\s*(.*)$/i;
+  const heading = /^[^:]{1,90}[:?]/;
+  for (const [index, line] of lines.entries()) {
+    if (/^(?:DETAILS\b|DESCRIPTION OF|DESCRIBE\b|EMPLOYEE COMMITMENT|LIST COACHING)/i.test(line)) break;
+    const match = label.exec(line);
+    if (!match) continue;
+    const key = match[1].toUpperCase();
+    if (fields.has(key)) continue;
+    let value = match[2];
+    let next = index + 1;
+    if (!value && lines[next] && !heading.test(lines[next])) value = lines[next++];
+    // Long Area choices such as Safety wrap within the parenthetical.
+    if (key === "AREA" && value.includes("(") && !value.includes(")")) {
+      while (lines[next] && !heading.test(lines[next]) && !value.includes(")") && value.length <= 240)
+        value += " " + lines[next++];
+      if (!value.includes(")")) value = "";
+    }
+    fields.set(key, value);
+  }
+  const code = /^\(\s*([A-Z0-9_-]+)\s*\)/i.exec(fields.get("EMPLOYEE NAME & CODE") ?? "")?.[1];
+  if (code && code.toUpperCase() !== employeeCode.toUpperCase()) throw Error("Employee code mismatch");
+  const choice = (key: string) => {
+    const value = fields.get(key) ?? "";
+    return value.length <= 240 && /^[\p{L}\p{N} &,.‘'’()/+_#%–—-]+$/u.test(value) ? value : "";
+  };
+  return {
+    verifiedCode: !!code,
+    hasText: lines.length > 0,
+    disciplineType: choice("DISCIPLINE TYPE").toUpperCase(),
+    area: choice("AREA").toUpperCase(),
+    department: choice("EE DEPARTMENT") || null,
+    formDate: dateValue(fields.get("FORM DATE") ?? ""),
+    instanceDate: dateValue(fields.get("DATE OF INSTANCE") ?? fields.get("DATE OF OCCURRENCE") ?? ""),
+  };
 }
 
 type PdfPage = {
-  getTextContent(): Promise<{ items: { str?: string }[] }>;
-  getViewport(options: { scale: number }): { width: number; height: number };
-  render(options: object): { promise: Promise<void> };
+  getTextContent(): Promise<{ items: TextItem[] }>;
 };
 type PDF = {
   GlobalWorkerOptions: { workerSrc: string };
@@ -23,27 +98,9 @@ type PDF = {
     promise: Promise<{ numPages: number; getPage(i: number): Promise<PdfPage> }>;
   };
 };
-type Ocr = {
-  recognize(canvas: HTMLCanvasElement): Promise<{ data: { text: string } }>;
-  terminate(): Promise<void>;
-};
-
 async function moduleAt(path: string) {
   return import(/* webpackIgnore: true */ /* turbopackIgnore: true */ path);
 }
-
-async function localOcr() {
-  const { createWorker } = await moduleAt("/label-reader/tesseract.mjs");
-  const base = location.origin + "/label-reader/tesseract/";
-  return createWorker("eng", 1, {
-    workerBlobURL: false,
-    workerPath: base + "worker.min.js",
-    corePath: base + "core/",
-    langPath: base + "lang",
-    cacheMethod: "none",
-  }) as Promise<Ocr>;
-}
-
 export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
   const reader: PDF = await moduleAt("/warning-reader/pdf.min.mjs");
   reader.GlobalWorkerOptions.workerSrc = "/warning-reader/pdf.worker.min.mjs";
@@ -56,36 +113,18 @@ export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
     maxImageSize: 16000000,
     useWorkerFetch: false,
   });
-  let worker: Ocr | undefined;
   try {
     const doc = await task.promise;
-    const pages = [];
-    let text = "";
-    for (let i = 1; i <= Math.min(doc.numPages, 3); i++) {
+    const pages: string[] = [];
+    for (let i = 1; i <= Math.min(3, doc.numPages); i++) {
       const page = await doc.getPage(i);
-      pages.push(page);
-      text += " " + (await page.getTextContent()).items.map((item) => item.str).join(" ");
-      const fields = warningFields(text, employeeCode);
-      if (fields) return fields;
+      pages.push(warningLines((await page.getTextContent()).items));
+      const fields = warningFields(pages.join("\n"), employeeCode);
+      if (fields.disciplineType && fields.area && fields.instanceDate && fields.verifiedCode) return fields;
     }
-    worker = await localOcr();
-    text = "";
-    for (const page of pages) {
-      const size = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: Math.min(3, 2700 / Math.max(size.width, size.height)) });
-      const canvas = document.createElement("canvas");
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      await page.render({ canvas, viewport }).promise;
-      text += " " + (await worker.recognize(canvas)).data.text;
-      canvas.width = canvas.height = 0;
-      const fields = warningFields(text, employeeCode);
-      if (fields) return fields;
-    }
-    return null;
+    return warningFields(pages.join("\n"), employeeCode);
   } finally {
     await task.destroy();
-    await worker?.terminate();
   }
 }
 

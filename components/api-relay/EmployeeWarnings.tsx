@@ -13,6 +13,8 @@ async function request(method = "GET", data?: object) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
+  if (response.status === 400)
+    throw Error("Check the discipline type, area, department and dates on the selected rows.");
   if (response.status === 409) throw Error("A saved warning changed during review. Scan again.");
   if (!response.ok)
     throw Error("Could not access Employee Warnings. Check your administrator session and the entered fields.");
@@ -153,15 +155,31 @@ export default function EmployeeWarnings() {
       for (let i = 0; i < chosen.length; i += 100) {
         const payload = chosen
           .slice(i, i + 100)
-          .map(({ id, revision, previousRevision, employeeCode, employeeName, warningType, category }) => ({
-            id,
-            revision,
-            previousRevision,
-            employeeCode,
-            employeeName,
-            warningType,
-            category,
-          }));
+          .map(
+            ({
+              id,
+              revision,
+              previousRevision,
+              employeeCode,
+              employeeName,
+              disciplineType,
+              area,
+              department,
+              formDate,
+              instanceDate,
+            }) => ({
+              id,
+              revision,
+              previousRevision,
+              employeeCode,
+              employeeName,
+              disciplineType,
+              area,
+              department: department?.trim() || null,
+              formDate,
+              instanceDate,
+            }),
+          );
         const { count } = await request("POST", { rows: payload });
         saved += count;
         const ids = new Set(payload.map((r) => r.id));
@@ -190,11 +208,22 @@ export default function EmployeeWarnings() {
     }
   }
   const matches = rows.filter((r) =>
-    [r.employeeCode, r.employeeName, r.warningType, r.category]
+    [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
+  const employees = new Map<string, { name: string; warnings: Saved[]; types: Map<string, number> }>();
+  for (const row of matches) {
+    const group = employees.get(row.employeeCode) ?? {
+      name: row.employeeName,
+      warnings: [] as Saved[],
+      types: new Map<string, number>(),
+    };
+    group.warnings.push(row);
+    group.types.set(row.disciplineType, (group.types.get(row.disciplineType) ?? 0) + 1);
+    employees.set(row.employeeCode, group);
+  }
   return (
     <div className="space-y-5">
       <div>
@@ -260,7 +289,7 @@ export default function EmployeeWarnings() {
         <fieldset disabled={busy} className="bg-base-100 p-5 rounded-box space-y-4">
           <h2 className="text-lg font-bold">Review warnings ({drafts.length})</h2>
           <p className="text-sm">
-            Verify each type and category in Paycom. Correct any errors before checking the row.
+            Confirm each employee, discipline type and area in Paycom. Correct any errors before checking the row.
           </p>
           {drafts.map((d, i) => (
             <div key={d.id} className="border-t border-base-300 pt-3 space-y-2">
@@ -273,30 +302,69 @@ export default function EmployeeWarnings() {
                   .filter((r) => r.id === d.id)
                   .map((r) => (
                     <p key={r.id} className="text-sm">
-                      Previously saved · {r.warningType} · {r.category}
+                      Previously saved · {r.disciplineType} · {r.area}
                     </p>
                   ))}
               <div className="text-sm">
                 {d.modified ? "Modified " + d.modified : "Warning " + (i + 1)} ·{" "}
                 {d.verifiedCode ? "Employee code matched" : "Verify employee manually"}
               </div>
-              <div className="flex gap-3 flex-wrap items-end">
-                <label className="flex-1 min-w-44">
-                  Warning type
+              {!d.hasText ? (
+                <p className="text-warning text-sm">
+                  No readable PDF text. Enter the fields manually from Paycom or leave this warning unchecked.
+                </p>
+              ) : (
+                (!d.disciplineType || !d.area) && (
+                  <p className="text-warning text-sm">
+                    Some form labels were missing or unreadable. Check the missing fields in Paycom.
+                  </p>
+                )
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <label>
+                  Discipline Type
                   <input
                     className="input w-full"
-                    maxLength={80}
-                    value={d.warningType}
-                    onChange={(e) => edit(d.id, { warningType: e.target.value, checked: false })}
+                    maxLength={240}
+                    value={d.disciplineType}
+                    onChange={(e) => edit(d.id, { disciplineType: e.target.value, checked: false })}
                   />
                 </label>
-                <label className="flex-1 min-w-44">
-                  Category
+                <label className="sm:col-span-2">
+                  Area
+                  <textarea
+                    className="textarea w-full min-h-10"
+                    rows={d.area.length > 55 ? 2 : 1}
+                    maxLength={240}
+                    value={d.area}
+                    onChange={(e) => edit(d.id, { area: e.target.value.replace(/[\r\n]+/g, " "), checked: false })}
+                  />
+                </label>
+                <label>
+                  EE Department
                   <input
                     className="input w-full"
-                    maxLength={80}
-                    value={d.category}
-                    onChange={(e) => edit(d.id, { category: e.target.value, checked: false })}
+                    maxLength={240}
+                    value={d.department ?? ""}
+                    onChange={(e) => edit(d.id, { department: e.target.value || null, checked: false })}
+                  />
+                </label>
+                <label>
+                  Form Date
+                  <input
+                    type="date"
+                    className="input w-full"
+                    value={d.formDate ?? ""}
+                    onChange={(e) => edit(d.id, { formDate: e.target.value || null, checked: false })}
+                  />
+                </label>
+                <label>
+                  Date of Instance
+                  <input
+                    type="date"
+                    className="input w-full"
+                    value={d.instanceDate ?? ""}
+                    onChange={(e) => edit(d.id, { instanceDate: e.target.value || null, checked: false })}
                   />
                 </label>
                 <label className="flex gap-2 py-2 items-center">
@@ -304,7 +372,7 @@ export default function EmployeeWarnings() {
                     type="checkbox"
                     className="checkbox checkbox-primary"
                     checked={d.checked}
-                    disabled={d.warningType.trim().length < 2 || d.category.trim().length < 2}
+                    disabled={d.disciplineType.trim().length < 2 || d.area.trim().length < 2}
                     onChange={(e) => edit(d.id, { checked: e.target.checked })}
                   />
                   Verified
@@ -337,43 +405,64 @@ export default function EmployeeWarnings() {
             className="input"
             autoComplete="off"
             aria-label="Search saved warnings"
-            placeholder="Employee, code, type or category"
+            placeholder="Employee, type, area, department or date"
             value={query}
             onChange={(e) => search(e.target.value)}
           />
         </div>
-        <div className="overflow-auto">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Employee</th>
-                <th>Warning type</th>
-                <th>Category</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {matches.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    {r.employeeName} · {r.employeeCode}
-                  </td>
-                  <td>{r.warningType}</td>
-                  <td>{r.category}</td>
-                  <td>
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      disabled={busy || drafts.some((d) => d.id === r.id)}
-                      onClick={() => remove(r)}
-                    >
-                      Remove
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {Array.from(employees, ([code, group]) => (
+          <details key={code} className="border-t border-base-300 py-3">
+            <summary className="cursor-pointer">
+              <span className="font-bold">
+                {group.name} ({code}) · {group.warnings.length}{" "}
+                {group.warnings.length === 1 ? "warning" : "warnings"}
+              </span>
+              <span className="flex flex-wrap gap-2 mt-2">
+                {Array.from(group.types, ([type, count]) => (
+                  <span key={type} className="badge badge-outline h-auto text-xs py-1">
+                    {type} × {count}
+                  </span>
+                ))}
+              </span>
+            </summary>
+            <div className="overflow-auto mt-2">
+              <table className="table table-sm">
+                <thead>
+                  <tr>
+                    <th>Form Date</th>
+                    <th>Date of Instance</th>
+                    <th>EE Department</th>
+                    <th>Discipline Type</th>
+                    <th>Area</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {group.warnings
+                    .sort((a, b) => (b.formDate ?? "").localeCompare(a.formDate ?? ""))
+                    .map((r) => (
+                      <tr key={r.id}>
+                        <td className="whitespace-nowrap">{r.formDate || "—"}</td>
+                        <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
+                        <td>{r.department || "—"}</td>
+                        <td>{r.disciplineType}</td>
+                        <td>{r.area}</td>
+                        <td>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            disabled={busy || drafts.some((d) => d.id === r.id)}
+                            onClick={() => remove(r)}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        ))}
         {!matches.length && !busy && (
           <p className="p-3 text-sm">{rows.length ? "No matches." : "No saved warnings."}</p>
         )}

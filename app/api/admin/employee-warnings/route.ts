@@ -10,8 +10,8 @@ const label = z
   .string()
   .trim()
   .min(2)
-  .max(80)
-  .regex(/^[\p{L}\p{N} &,.'’()/-]+$/u);
+  .max(240)
+  .regex(/^[\p{L}\p{N} &,.‘'’()/+_#%–—-]+$/u);
 const record = z
   .object({
     id,
@@ -24,8 +24,11 @@ const record = z
       .min(2)
       .max(150)
       .regex(/^[\p{L}\p{M} ,.'’()-]+$/u),
-    warningType: label,
-    category: label,
+    disciplineType: label.toUpperCase(),
+    area: label.toUpperCase(),
+    department: label.nullable(),
+    formDate: z.iso.date().nullable(),
+    instanceDate: z.iso.date().nullable(),
   })
   .strict();
 
@@ -50,7 +53,7 @@ async function handle(request: NextRequest) {
       .strict()
       .safeParse(body);
     if (!parsed.success)
-      return relayReply({ error: "Check the employee, type and category. Use short labels only." }, 400);
+      return relayReply({ error: "Check the employee, discipline type, area, department and dates." }, 400);
     // Never let a second reviewer overwrite an intervening save or restore a deleted warning.
     const count = await prisma.$transaction(async (tx) => {
       let changed = 0;
@@ -67,8 +70,12 @@ async function handle(request: NextRequest) {
           if (
             current?.revision !== row.revision ||
             current.employeeCode !== row.employeeCode ||
-            current.warningType !== row.warningType ||
-            current.category !== row.category
+            current.employeeName !== row.employeeName ||
+            current.disciplineType !== row.disciplineType ||
+            current.area !== row.area ||
+            current.department !== row.department ||
+            current.formDate !== row.formDate ||
+            current.instanceDate !== row.instanceDate
           )
             throw new RelayError("The saved warning changed. Refresh and scan again.", 409);
         }
