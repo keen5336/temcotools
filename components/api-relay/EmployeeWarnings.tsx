@@ -287,7 +287,10 @@ export default function EmployeeWarnings() {
   }
   const term = query.trim().toLowerCase();
   const matchingPoints = histories.filter((h) =>
-    [h.employeeName, h.employeeCode, ...h.events.map((e) => e.kind)].join(" ").toLowerCase().includes(term),
+    [h.employeeName, h.employeeCode, ...h.events.flatMap((e) => [e.date, e.kind])]
+      .join(" ")
+      .toLowerCase()
+      .includes(term),
   );
   const matches = rows.filter((r) =>
     [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]

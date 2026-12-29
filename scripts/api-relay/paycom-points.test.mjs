@@ -118,3 +118,20 @@ test("extract point facts, including editable amounts and unknown overrides, wit
   total="1.00";
   assert.throws(()=>readPointsTables("report",roster,range),/totals/);
 });
+
+test("exception export keeps dated zeros separate from unknown overrides without leaking event keys", () => {
+  const rows = [
+    { name: "Doe, Example", events: [
+      {date:"2026-11-04",kind:"DAY IN LATE",value:0,overridden:false,key:"private"},
+      {date:"2026-11-09",kind:"UNEXCUSED ABSENCE",value:null,overridden:true,key:"other"},
+    ] },
+    { name: "=Sample", events: [{date:"2026-11-07",kind:"+Late",value:50,overridden:false}] },
+    { name: "No data", events: [] },
+  ];
+  assert.deepEqual(pointsCSV(rows,"2026-11-01","2026-11-30",true).split("\r\n"), [
+    "Employee,Exception date,Exception,Points,Overridden",
+    '"Doe, Example",2026-11-09,"UNEXCUSED ABSENCE",,Yes',
+    '"\'=Sample",2026-11-07,"\'+Late",0.50,No',
+    '"Doe, Example",2026-11-04,"DAY IN LATE",0.00,No',
+  ]);
+});

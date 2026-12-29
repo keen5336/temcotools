@@ -55,8 +55,19 @@ export function pointsWindows(start, end) {
   return windows;
 }
 
-export function pointsCSV(rows, start, end) {
+export function pointDetails(rows) {
+  return rows.flatMap(employee => employee.events.map(event => ({
+    name: employee.name, date: event.date, kind: event.kind,
+    points: event.value === null ? null : (event.value / 100).toFixed(2),
+    overridden: event.overridden,
+  }))).sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+}
+
+export function pointsCSV(rows, start, end, details = false) {
   const cell = text => '"' + (/^\s*[=+@-]/.test(text) ? "'" : "") + text.replaceAll('"', '""') + '"';
+  if (details) return ["Employee,Exception date,Exception,Points,Overridden", ...pointDetails(rows).map(e =>
+    [cell(e.name), e.date, cell(e.kind), e.points ?? "", e.overridden ? "Yes" : "No"].join(",")
+  )].join("\r\n");
   return ["Employee,Status,Points,Result,From,Through", ...rows.map(r =>
     [cell(r.name), cell(r.status), r.points ?? "", r.points === null ? "No total" : "Reported", start, end].join(",")
   )].join("\r\n");
@@ -230,6 +241,7 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
     ".pc-points::backdrop{background:#0f172a88}.pc-points header,.pc-points section{display:flex;gap:12px;align-items:center;flex-wrap:wrap}",
     ".pc-points h2{margin:0;flex:1;font-size:20px}.pc-points p{color:#485e76;margin:12px 0}",
     ".pc-points :is(button,input,select){padding:8px 10px;background:white;color:#162336;font:inherit;border:1px solid #bac8db;border-radius:7px}",
+    ".pc-points .tabs{margin-bottom:10px;gap:6px}.pc-points button[aria-pressed=true]{background:#e7efff;color:#123da6;border-color:#164bc8}",
     ".pc-points button{font-weight:600;cursor:pointer}.pc-points button.run{background:#164bc8;color:white;border-color:#164bc8}",
     ".pc-points label{display:flex;align-items:center;gap:5px}.pc-points input[type=search]{flex:1;min-width:130px}",
     ".pc-points article{max-height:44dvh;overflow:auto;margin-top:12px}.pc-points table{border-collapse:collapse;font:inherit;width:100%;text-align:left}",
@@ -281,20 +293,39 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
   search.type = "search"; search.placeholder = "Find employee"; search.setAttribute("aria-label", "Find employee");
   sort.setAttribute("aria-label","Sort employees");
   for (const item of ["Name A–Z", "Highest points", "Missing totals first"]) sort.append(make("option",item));
+  let details = false;
+  const views = make("section"), totals = button("Employee totals", () => show(false));
+  const exceptions = button("Exceptions", () => show(true));
+  views.className = "tabs";
+  views.append(totals, exceptions);
   const csv = button("Export CSV", () => {
-    const data = pointsCSV(rows, from.value, to.value);
+    const data = pointsCSV(rows, from.value, to.value, details);
     const link = make("a");
     link.href = URL.createObjectURL(new Blob(["\ufeff", data], {type:"text/csv;charset=utf-8"}));
-    link.download = "paycom-points-" + from.value + "-to-" + to.value + ".csv";
+    link.download = (details ? "paycom-exceptions-" : "paycom-points-") + from.value + "-to-" + to.value + ".csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   csv.title = "Export all employees in this report";
   tools.append(search, sort, csv, review);
   const table = make("table"), scroll = make("article"), head = table.createTHead().insertRow(), body = table.createTBody();
-  for (const text of ["Employee","Status","Points"]) head.append(make("th",text));
+  function show(showExceptions) {
+    details = showExceptions;
+    totals.setAttribute("aria-pressed", String(!details));
+    exceptions.setAttribute("aria-pressed", String(details));
+    exceptions.textContent = "Exceptions (" + rows.reduce((n, r) => n + r.events.length, 0) + ")";
+    sort.hidden = details;
+    search.placeholder = "Employee, exception or date";
+    search.setAttribute("aria-label", search.placeholder);
+    csv.textContent = details ? "Export exceptions CSV" : "Export CSV";
+    csv.title = details ? "Export all exceptions, including zero points" : "Export all employees in this report";
+    head.replaceChildren();
+    const columns = details ? ["Exception date", "Employee", "Exception", "Points"] : ["Employee","Status","Points"];
+    for (const text of columns) head.append(make("th",text));
+    render();
+  }
   scroll.append(table);
-  result.append(tools, scroll, make("p","No total means Paycom returned no table in any period. Only the past year through today can be saved to Employee Warnings."));
+  result.append(views, tools, scroll, make("p","Exceptions include zero points. No total means Paycom returned no table. To save, use Past year, then Review in Employee Warnings → Save points history."));
   dialog.append(heading, make("p","Active employees only unless you include leave. Terminated employees are excluded. Includes expired exceptions. Choose up to one year. Results stay here unless exported or sent for admin review."), filters, message, result);
   const trigger = button("Points", () => {
     actualPage();
@@ -314,15 +345,32 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
       return a.name.localeCompare(b.name);
     };
     body.replaceChildren();
-    for (const item of rows.filter(e => e.name.toLowerCase().includes(query)).sort(compare)) {
-      const row = body.insertRow();
-      row.insertCell().textContent = item.name;
-      row.insertCell().textContent = item.status;
-      const points = row.insertCell();
-      points.textContent = item.points ?? "No total";
-      if (item.points === null) points.className = "missing";
+    if (details) {
+      for (const event of pointDetails(rows)) {
+        if (![event.name,event.date,event.kind].some(value => value.toLowerCase().includes(query))) continue;
+        const row = body.insertRow();
+        row.insertCell().textContent = event.date;
+        row.insertCell().textContent = event.name;
+        row.insertCell().textContent = event.kind + (event.overridden ? " · Overridden" : "");
+        row.insertCell().textContent = event.points ?? "Unavailable";
+      }
+    } else {
+      const matches = rows.filter(e => e.name.toLowerCase().includes(query) ||
+        e.events.some(event => event.date.includes(query) || event.kind.toLowerCase().includes(query)));
+      for (const item of matches.sort(compare)) {
+        const row = body.insertRow();
+        row.insertCell().textContent = item.name;
+        row.insertCell().textContent = item.status;
+        const points = row.insertCell();
+        points.textContent = item.points ?? "No total";
+        if (item.points === null) points.className = "missing";
+      }
     }
-    if (!body.rows.length) body.insertRow().insertCell().textContent = "No matches";
+    if (!body.rows.length) {
+      const empty = body.insertRow().insertCell();
+      empty.colSpan = head.cells.length;
+      empty.textContent = details && !query ? "No exceptions reported" : "No matches";
+    }
     scroll.scrollTop = 0;
   }
   search.oninput = sort.onchange = render;
@@ -369,7 +417,7 @@ export function mountPaycomPoints({ config, panel, actions, actualPage, reply })
       const missing = rows.filter(row => row.points === null).length;
       message.textContent = rows.length + " employees · " + (rows.length - missing) + " totals · " + missing +
         " missing · " + report.terminated + " terminated excluded" + (leave.checked ? "" : " · " + report.onLeave + " on leave excluded");
-      render(); result.hidden = false;
+      show(false); result.hidden = false;
     } catch (error) {
       if (current === controller) message.textContent = error instanceof PointsError ? error.message :
         "Could not complete the report. Check your Paycom session and try again.";

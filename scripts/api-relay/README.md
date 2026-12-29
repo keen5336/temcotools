@@ -238,7 +238,13 @@ No total means Paycom omitted that employee in every period. Explicit zero
 remains zero. The report includes expired exceptions. CSV exports all employees
 in the selected report, even when search is active.
 
-For the default year choose **Review in Employee Warnings**. Compare totals,
+Select **Exceptions** to see the date, employee, exception and points for
+each event, newest first. Zero-point exceptions stay visible. An override
+with no reported amount shows as unavailable. **Export exceptions CSV**
+includes every exception in the report, even while filtered.
+
+For the default year choose **Review in Employee Warnings**. The review
+opens on **Exceptions**. Switch to **Employee totals** to compare totals,
 then choose **Save points history** in the admin window. Custom periods are
 for lookup and export only. Saving updates the selected employees by Paycom
 code, including employees with no warnings. Open an employee to see dated
