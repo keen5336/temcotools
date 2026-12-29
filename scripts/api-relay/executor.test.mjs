@@ -403,3 +403,16 @@ test("WMS executor runs receiving during the LPN report and blocks unrelated wor
   finish(new Response("done"));
   await tick();
 });
+
+test("Paycom recorder never calls the upstream identity or executes an offered request", async t => {
+  const f = fixture(t, { relayId:"paycom", relayRevision:1 });
+  await f.pair();
+  const ws = f.sockets.at(-1);
+  ws.onopen();
+  await ws.message({ type:"paired", connectionId:"synthetic", recordingOnly:true });
+  await ws.message({ type:"ready", debugAdmin:true });
+  await ws.message({ type:"offer", requestId:"ignored" });
+  await ws.message({ type:"request", requestId:"ignored", request:{path:"/v4/cl/web.php/"} });
+  assert.deepEqual(ws.sent.map(m => m.type), ["pair"]);
+  assert.equal(f.requests.length,0);
+});

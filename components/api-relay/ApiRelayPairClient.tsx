@@ -32,7 +32,7 @@ export default function ApiRelayPairClient({ origin, pathname, nonce, challenge 
     <h1 className="text-2xl font-semibold">Connect {binding?.name || "external system"}</h1>
     {!binding ? <p role="alert">This site is not configured, or its relay configuration changed. Run Connect Temco again on the approved page.</p> : <>
       <p>Site: <strong className="break-all">{origin}{pathname}</strong></p>
-      {displayName ? <><p>This connection will belong to <strong>{displayName}</strong>. Requests use the account signed into that external tab.</p><button className="btn btn-primary" disabled={busy} onClick={() => { void pair(); }}>Connect as {displayName}</button></> : <><p>Sign into Temco Tools, then return here and reload this window.</p><a className="btn btn-primary" href="/signin" target="_blank" rel="noopener noreferrer">Sign into Temco</a><button className="btn" onClick={() => location.reload()}>I’m signed in — reload</button></>}
+      {displayName ? <><p>This connection will belong to <strong>{displayName}</strong>. {binding.relayId === "paycom" ? "Recording only. Start Debug on the attendance page and review the masked structure before saving. TemcoTools cannot run Paycom requests." : "Requests use the account signed into that external tab."}</p><button className="btn btn-primary" disabled={busy} onClick={() => { void pair(); }}>Connect as {displayName}</button></> : <><p>Sign into Temco Tools, then return here and reload this window.</p><a className="btn btn-primary" href="/signin" target="_blank" rel="noopener noreferrer">Sign into Temco</a><button className="btn" onClick={() => location.reload()}>I’m signed in — reload</button></>}
     </>}
     {message && <p role="status">{message}</p>}
   </main>;

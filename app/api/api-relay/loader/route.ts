@@ -1,3 +1,4 @@
+import { withPaycom } from "@/lib/api-relay/paycom";
 import { adaptPlannerDistance } from "@/lib/api-relay/manifest-distance";
 import { NextRequest } from "next/server";
 import { readFileSync } from "node:fs";
@@ -13,7 +14,8 @@ const headers = { "Content-Type": "application/javascript; charset=utf-8", "Cach
 
 export async function GET(request: NextRequest) {
   try {
-    const definitions = await manifestSites();
+    // The public loader only selects a script. Pairing and recording require an admin session.
+    const definitions = withPaycom(await manifestSites(), true);
     const origin = request.nextUrl.searchParams.get("origin");
     const pathname = request.nextUrl.searchParams.get("pathname");
     const legacy = origin === null && pathname === null;

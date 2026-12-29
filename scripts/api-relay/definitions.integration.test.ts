@@ -15,6 +15,8 @@ test("managed relays enforce live admin roles, immutable history, concurrency, b
     assert.equal(await prisma.apiRelayDefinition.count(), 0, "reads do not write defaults");
     for (const [id, role, isActive] of [["relay-admin", "admin", true], ["relay-manager", "manager", true], ["relay-user", "user", true], ["relay-inactive", "admin", false]] as const) await prisma.user.create({ data: { id, username: id, displayName: id, pinHash: "synthetic-unused", role, isActive } });
     for (const userId of ["relay-manager", "relay-user", "relay-inactive", "missing"]) { await assert.rejects(getRelayManager(userId)); await assert.rejects(saveRelayDefinition(userId, make())); }
+    await assert.rejects(saveRelayDefinition("relay-admin", { ...make(), id:"paycom" }), /reserved/);
+    await assert.rejects(saveRelayDefinition("relay-admin", { ...make(), origins:["https://www.paycomonline.net"] }), /reserved/);
     const first = make(); assert.equal((await saveRelayDefinition("relay-admin", first)).revision, 1);
     assert.equal((await saveRelayDefinition("relay-admin", first)).revision, 1);
     assert.equal(await prisma.apiRelayRevision.count(), 1);
@@ -26,6 +28,12 @@ test("managed relays enforce live admin roles, immutable history, concurrency, b
     const session = await prisma.authSession.create({ data: { id: randomUUID(), userId: "relay-user", authVersion: 1, kind: "password", deviceName: "Test", expiresAt: new Date(Date.now() + 60_000) } });
     const binding = { relayId: "warehouse", relayRevision: 1, origin: "https://warehouse.test", pathname: "/ops/items", owner: { userId: "relay-user", sessionId: session.id } };
     assert.equal((await validateRelayBinding(binding)).id, "warehouse");
+    const recorder = { ...binding, relayId:"paycom", origin:"https://www.paycomonline.net", pathname:"/v4/cl/web.php/" };
+    await assert.rejects(validateRelayBinding(recorder));
+    await prisma.user.update({ where:{id:"relay-user"}, data:{role:"admin"} });
+    assert.deepEqual((await validateRelayBinding(recorder)).operations, {});
+    await prisma.user.update({ where:{id:"relay-user"}, data:{role:"user"} });
+    await assert.rejects(validateRelayBinding(recorder));
     await prisma.authSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
     await assert.rejects(validateRelayBinding(binding), /session expired or was revoked/);
     await prisma.authSession.update({ where: { id: session.id }, data: { revokedAt: null } });

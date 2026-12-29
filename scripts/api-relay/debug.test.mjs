@@ -162,3 +162,21 @@ test("WMS route sampling follows the selected dispatch even across overlapping X
     assert.doesNotMatch(JSON.stringify(saved), /private|SH02/);
   } finally { stop(); }
 });
+
+test("Paycom keeps attendance structure, masks dynamic paths, field values and unknown keys even on a second pass", () => {
+  const event = { path:"/v4/cl/web.php/timeAttendance/getAbsences/9754132", at:1, ms:42,
+    method:"POST", status:200, format:"json", source:"xhr", issue:"",
+    query:{startDate:"2026-12-01",token:"private"},request:{filter:{employeeId:9754132}},
+    response:{rows:[{date:"2026-12-01", absent:true, hours:7.5, status:"Late", firstName:"private",
+      employeeId:9754132, notes:"private", bankAccount:"private", privateKey:"private"}, {date:"private"}]} };
+  const clean = debugEvent(event,"paycom");
+  assert.equal(clean.path, "/v4/cl/web.php/timeAttendance/getAbsences/[segment]");
+  assert.equal(clean.response.rows.length, 1);
+  assert.equal(clean.response.rows[0].absent, "[boolean]");
+  assert.equal(clean.request.filter.employeeId,"[number]");
+  assert.equal(clean.query.startDate,"[string]");
+  assert.doesNotMatch(JSON.stringify(clean), /private|9754132|2026|Late|7\.5|token|name|notes|bank/i);
+  assert.deepEqual(debugEvent(clean,"paycom"), clean);
+  for (const path of ["/v4/cl/web.php/login","/api/payroll","/api/token","/api/directDeposit","/api/user/profile","/api/benefits","/api/accounts","/api/reports?raw=1","/not-a-report"])
+    assert.equal(debugEvent({...event,path},"paycom"),null);
+});

@@ -559,3 +559,23 @@ test("debug approval belongs to the paired administrator and never dispatches re
   assert.equal((await tab.next("debug-result")).ok, false);
   assert.equal(tab.messages.length, 0);
 });
+
+test("Paycom pairing is admin-only, recording-only and has no upstream identity or request path", async t => {
+  const paycom = "https://www.paycomonline.net";
+  const binding = { origin: paycom, pathname: "/v4/cl/web.php/", relayId: "paycom", relayRevision: 1, debugAdmin: true };
+  const f = await fixture(t, { managedOrigins: true, authorize: async () => true });
+  for (const change of [{debugAdmin:false}, {origin}, {pathname:"/v4/cl/web.php-fake"}, {identity}, {relayId:"other"}])
+    assert.equal((await f.control("pair", alice, { ...binding, ...change })).status, 403);
+  const pair = await f.control("pair", alice, binding);
+  assert.equal(pair.status, 200);
+  const client = await f.connect(pair.token, paycom);
+  const connected = await client.next("paired");
+  assert.equal(connected.recordingOnly, true);
+  assert.equal(connected.identity, undefined);
+  assert.equal((await client.next("ready")).debugAdmin, true);
+  assert.equal((await f.request({id:connected.connectionId})).status, 403);
+  client.send({type:"debug-start"});
+  assert.equal((await client.next("debug-result")).ok, true);
+  client.send({type:"debug-save",title:"Attendance and absences",events:[{}]});
+  assert.equal((await client.next("debug-result")).ok, true);
+});

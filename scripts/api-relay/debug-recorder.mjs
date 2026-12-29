@@ -1,7 +1,7 @@
 // Only installed during a user-started recording. Never issue a second
 // request, read the original fetch stream, or change application callbacks.
 export function beginRelayRecording({ config, identityPath, actualPage }, onChange, onLimit) {
-  const cap = 65536;
+  const cap = config.relayId === "paycom" ? 1048576 : 65536;
   const entries = [];
   const origin = location.origin;
   const native = window.fetch;
@@ -119,11 +119,13 @@ export function beginRelayRecording({ config, identityPath, actualPage }, onChan
     const meta = requests.get(this);
     const event = meta && safe(() => begin("xhr", meta.method, meta.url, body));
     if (!event) return Reflect.apply(send, this, arguments);
+    // Compare redirects against the original path even when the recorded path is masked.
+    const path = config.relayId === "paycom" ? safe(() => new URL(meta.url, document.baseURI).pathname) : event.path;
     const complete = ({ type }) => {
       cleanup();
       if (!active) return;
       safe(() => {
-        if (this.responseURL && (new URL(this.responseURL).origin !== origin || new URL(this.responseURL).pathname !== event.path)) {
+        if (this.responseURL && (new URL(this.responseURL).origin !== origin || new URL(this.responseURL).pathname !== path)) {
           finish(event, this.status, "", null, "omitted"); return;
         }
         finish(event, this.status, this.getResponseHeader("content-type"), this.getResponseHeader("content-length"),

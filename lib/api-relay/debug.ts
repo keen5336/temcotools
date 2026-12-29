@@ -31,7 +31,7 @@ export async function saveRecording(ownerId: string, origin: string, definition:
   if (events.some(e => !e || e.path === definition.identityPath.split("?")[0]) ||
       Buffer.byteLength(JSON.stringify(events)) > 180000) throw new RelayError("Invalid debug events.");
   // The broker assigns the ID at Start. A second save cannot overwrite an earlier review.
-  await prisma.relayRecording.create({ data: { id: data.id, title: data.title.trim(), ownerId,
+  await prisma.relayRecording.create({ data: { id: data.id, title: definition.id === "paycom" ? "Attendance and absences" : data.title.trim(), ownerId,
     origin, relayId: definition.id, revision: definition.revision,
     count: events.length, events: events as Prisma.InputJsonArray } });
 }

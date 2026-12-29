@@ -223,6 +223,18 @@ Debugger from the account menu to filter or delete them. MCP actions are
 relays.debug.list, relays.debug.get and relays.debug.delete (params.id for
 detail and delete). MCP cannot start a recording.
 
+### Paycom attendance and absences
+
+On the signed-in attendance page under `https://www.paycomonline.net/v4/cl/web.php/`,
+run Connect Temco and pair as a Temco administrator. Start Debug recording
+before changing dates or running a report. Stop and save the relevant calls
+before leaving the page. The production connector only records structure.
+It sends no commands to Paycom and makes no identity request. The browser
+and server restrict paths and field names to known terms and replace values
+with type markers. Employee data and report totals are unavailable in these
+recordings. Use them to identify the request and response format for a later
+attendance integration.
+
 ## Close Route Recon
 
 Open Connect Temco on the signed-in WMS tab. Choose **Actions → Close Route

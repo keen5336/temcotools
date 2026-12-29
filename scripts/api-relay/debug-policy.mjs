@@ -1,6 +1,49 @@
+// Paycom discovery is schema-only. A dynamic path segment or object key can
+// itself be an employee identifier, so keep only known technical vocabulary.
+const attendanceTerms = new Set((
+  "cl web api ajax php service services rest v1 v2 v3 v4 v5 json client module modules " +
+  "get load fetch view list details detail data search find query filter filters criteria " +
+  "attendance absence absences absent points point late tardy tardies missed missing exception exceptions " +
+  "employee employees ee emp id ids code codes number clock in out punch punches time hours hour total totals " +
+  "timecard timecards off shift shifts worked schedule scheduled schedules manager supervisor group groups " +
+  "approved approval pending request requests calendar day days start end date dates from to through range " +
+  "week weekly month year period periods pay regular overtime duration minutes actual expected summary " +
+  "policy rule rules occurrence occurrences status type types reason category categories department location " +
+  "company division team position event events records record report reports run export download results result " +
+  "action operation command route controller method params parameters fields field column columns value values " +
+  "table grid row rows items item count success response payload page size limit offset sort order direction " +
+  "current next previous selected index options pagination meta metadata key format has more all by for and " +
+  "tracking history dashboard batch batchid timestamp timezone batchdetail begin enddate startdate"
+).split(" "));
+function attendanceTerm(text) {
+  if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,55}$/.test(text)) return false;
+  return text.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[ ._-]/).every(t => attendanceTerms.has(t));
+}
+function attendancePath(path) {
+  if (typeof path !== "string" || path.length > 240 || !/^\/(?:v[1-9]|api|cl|attendance|timecard|reports?)(?:\/|$)/i.test(path)
+      || /[?#\\]|\.\.|auth|token|credential|password|login|logout|sign[-_]?in|session|identity|security|sso|mfa|profile|account|bank|tax|payroll|compensation|benefits|deposit|paystub|\.css$|\.js$/i.test(path)) return null;
+  return path.split("/").map(t => !t || attendanceTerm(t) ? t : "[segment]").join("/");
+}
+function attendanceShape(value, depth = 0, budget = { left: 70 }) {
+  if (--budget.left < 0 || depth > 6) return "[limited]";
+  if (value == null) return null;
+  if (Array.isArray(value)) return value.length ? [attendanceShape(value[0], depth + 1, budget)] : [];
+  if (typeof value !== "object") {
+    if (["[limited]", "[number]", "[boolean]", "[string]", "[omitted]", "[binary]"].includes(value)) return value;
+    return typeof value === "boolean" ? "[boolean]" : typeof value === "number" ? "[number]" : "[string]";
+  }
+  const shape = Object.create(null);
+  for (const key of Object.keys(value).slice(0, 100)) {
+    if (budget.left <= 0) break;
+    if (attendanceTerm(key)) shape[key] = attendanceShape(value[key], depth + 1, budget);
+  }
+  return shape;
+}
+
 // Shared by the loader and the app. Keep structure and allowlisted operations, never raw URLs,
 // headers, free text, opaque identifiers, filenames or unbounded arrays.
 export function debugPath(relayId, path, configured = []) {
+  if (relayId === "paycom") return !!attendancePath(path);
   if (typeof path !== "string" || path.length > 220 || !/^\/[a-zA-Z][a-zA-Z0-9_./-]*$/.test(path)) return false;
   if (/(auth|password|identity|signin|signout|login|logout|session|token|credential|secret|profile|account|security|cookie|__relay|\/users?(\/|$)|\/me(\/|$)|\.\.)/i.test(path)) return false;
   if (/\.(?!aspx?$|ashx$|do$|svc$|json$)/i.test(path) || path.split("/").some(p => /\d{4}|[a-zA-Z0-9]{55,}|^[-0-9]/.test(p))) return false;
@@ -53,6 +96,7 @@ function returnDebugValue(value, field) {
 }
 
 export function debugFields(value, relayId, path) {
+  if (relayId === "paycom") return attendanceShape(value);
   return debugShape(value, "", 0, { left: 65, returns: isReturnDebugPath(relayId, path) });
 }
 
@@ -107,7 +151,8 @@ export function debugEvent(event, relayId, configured) {
       !int(event.ms, 3600000) || !int(event.status, 599) ||
       !["json","text","html","xlsx","zip","pdf","binary","empty","other"].includes(event.format) ||
       !["","aborted","timeout","network","pending","omitted","limited"].includes(event.issue)) return null;
-  return { at: event.at, source: event.source, method: event.method, path: event.path,
+  return { at: event.at, source: event.source, method: event.method,
+    path: relayId === "paycom" ? attendancePath(event.path) : event.path,
     status: event.status, ms: event.ms, format: event.format, issue: event.issue,
     bytes: int(event.bytes, Number.MAX_SAFE_INTEGER) ? event.bytes : null,
     query: debugFields(event.query, relayId, event.path), request: debugFields(event.request, relayId, event.path),

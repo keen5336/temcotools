@@ -76,7 +76,7 @@ export function mountDebugPanel(context) {
   }
   function reset() {
     clearTimeout(expiry);
-    name.value = ""; selected.clear(); rows = []; events.replaceChildren(); trigger.textContent = "Debug";
+    name.value = attendance ? "Attendance and absences" : ""; selected.clear(); rows = []; events.replaceChildren(); trigger.textContent = "Debug";
     message.textContent = "Ready to record this tab."; state();
   }
   const discard = button("Discard", reset);
@@ -98,10 +98,14 @@ export function mountDebugPanel(context) {
     reply({ type: "debug-save", events: rows.filter(row => selected.has(row)), title: name.value.trim() });
     watchdog();
   }, "primary");
+  const attendance = config.relayId === "paycom";
+  if (attendance) name.readOnly = true;
   name.oninput = state;
   bar.append(el("h2", "Relay debugger · " + config.name), link, button("Close", () => dialog.close()));
   footer.append(start, name, dedupe, discard, save);
-  dialog.append(bar, el("p", "Start, perform the task, then press Stop in the relay. Review the request fields and sample responses before saving. Values are masked except for selected operational fields. Files are excluded. Limit of 5 minutes or 100 calls."), events, message, footer);
+  dialog.append(bar, el("p", attendance
+    ? "Open the attendance report first. Start recording, change the date range or refresh the report, then press Stop here. Review and save the selected calls before leaving this page. Only masked field structure and request timing are saved. Limit of 5 minutes or 100 calls."
+    : "Start, perform the task, then press Stop in the relay. Review the request fields and sample responses before saving. Values are masked except for selected operational fields. Files are excluded. Limit of 5 minutes or 100 calls."), events, message, footer);
   panel.append(style, dialog);
   controls.append(trigger);
   reset();

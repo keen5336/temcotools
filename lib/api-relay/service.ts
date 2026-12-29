@@ -1,3 +1,4 @@
+import { withPaycom } from "@/lib/api-relay/paycom";
 import { sthOrigin } from "../dmp-relay";
 import { sthOperations, type SthLookup } from "../sth";
 import { apiRelayControl, type RelayOwner } from "./control";
@@ -12,13 +13,14 @@ export async function relayConnections(owner: RelayOwner): Promise<RelayConnecti
   return (await apiRelayControl("connections", owner)).connections;
 }
 
-export async function getRelayStatus(owner: RelayOwner): Promise<RelayStatus> {
-  const definitions = await listRelayDefinitions();
+export async function getRelayStatus(owner: RelayOwner, admin = false): Promise<RelayStatus> {
+  const definitions = withPaycom(await listRelayDefinitions(), admin);
   const summaries = definitions.filter(row => row.enabled).map(row => ({ id: row.id, name: row.name, origins: row.origins, pathPrefix: row.pathPrefix, operations: Object.entries(row.operations).map(([id, op]) => ({ id, label: op.label })) }));
   try {
     const connections = await relayConnections(owner);
     const current: RelayConnection[] = [];
     for (const connection of connections) {
+      if (!admin && connection.relayId === "paycom") continue;
       try {
         const rule = resolveRelayDefinition(definitions, connection.origin, connection.pathname);
         if (rule.id !== connection.relayId || rule.revision !== connection.relayRevision) throw new RelayError("Relay binding changed.", 409);

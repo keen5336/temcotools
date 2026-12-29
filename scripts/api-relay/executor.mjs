@@ -315,7 +315,10 @@ export function startDmpRelay(config) {
   function actualPage() {
     if (!config.allowedOrigins.includes(location.origin) || (config.pathPrefix && !relayPathMatches(location.pathname, config.pathPrefix))) throw new Error("This tab moved outside its configured relay site/path. Reconnect on an approved page.");
   }
-  const connectedText = () => `Connected as external account ${subject}. Keep this tab open.`;
+  const recordingOnly = config.relayId === "paycom";
+  const connectedText = () => recordingOnly
+    ? "Connected · recording only. Use Debug on the attendance page."
+    : `Connected as external account ${subject}. Keep this tab open.`;
   let recovering = false;
   function identify() {
     if (identityPromise) return identityPromise;
@@ -370,6 +373,10 @@ export function startDmpRelay(config) {
     return identityPromise;
   }
   function checkIdle() {
+    if (recordingOnly) {
+      try { actualPage(); } catch (e) { fail(e.message); }
+      return;
+    }
     if (readyConnection && !active.size && !boardPending && socket?.readyState === WebSocket.OPEN) void identify().catch(() => {});
   }
   // Chromium can drop even an idle WebSocket on freeze. Park the logical
@@ -433,6 +440,10 @@ export function startDmpRelay(config) {
     if (socket !== current || stopped) return;
     if (message.type === "paired") {
       connectionId = message.connectionId;
+      if (recordingOnly) {
+        if (!message.recordingOnly) fail("Reconnect to the Paycom recorder.");
+        return;
+      }
       canSleep = message.sleep === true;
       identity = message.identity; subjectPath = message.subjectPath;
       if (!message.resumed) subject = undefined;
@@ -444,13 +455,15 @@ export function startDmpRelay(config) {
     } else if (message.type === "ready") {
       readyConnection = connectionId;
       if (message.debugAdmin && typeof mountDebugPanel === "function") {
-        try { debuggerPanel = mountDebugPanel({ controls, panel, config, reply, actualPage, identityPath: identity.path }); }
+        try { debuggerPanel = mountDebugPanel({ controls, panel, config, reply, actualPage, identityPath: recordingOnly ? "" : identity.path }); }
         catch { /* Diagnostics are optional. */ }
       }
       say(connectedText());
       checkTimer = setInterval(checkIdle, 15000);
     } else if (message.type === "debug-result") {
       try { debuggerPanel?.result(message); } catch { endDebug(); }
+    } else if (recordingOnly) {
+      return;
     } else if (message.type === "offer") {
       reply({ type: "accept", requestId: message.requestId, at: Date.now() });
     } else if (message.type === "request") { void onRequest(message); }

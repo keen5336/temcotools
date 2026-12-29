@@ -226,8 +226,14 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         let validOrigin = false;
         try { const url = new URL(data.origin); validOrigin = url.origin === data.origin && (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))); } catch { /* Refuse malformed origins. */ }
         if (!validOrigin || (!managedOrigins && !allowedOrigins.includes(data.origin))) throw fault("This relay origin is not configured.");
-        const identity = validateRequest(data.identity);
-        if (identity.method !== "GET" || typeof data.subjectPath !== "string" || !/^[a-zA-Z0-9_.-]{1,200}$/.test(data.subjectPath)) throw fault("Configure the API identity endpoint.");
+        const recording = data.relayId === "paycom";
+        if (recording || data.origin === "https://www.paycomonline.net") {
+          if (!recording || !authorize || data.debugAdmin !== true || data.identity || data.subjectPath ||
+              data.origin !== "https://www.paycomonline.net" || !/^\/v4\/cl\/web\.php(?:\/|$)/.test(data.pathname))
+            throw fault("Paycom only accepts administrator recordings.", 403);
+        }
+        const identity = recording ? null : validateRequest(data.identity);
+        if (!recording && (identity.method !== "GET" || typeof data.subjectPath !== "string" || !/^[a-zA-Z0-9_.-]{1,200}$/.test(data.subjectPath))) throw fault("Configure the API identity endpoint.");
         const challenge = data.challenge === undefined ? undefined : validChallenge(data.challenge) ? data.challenge : null;
         if (challenge === null) throw fault("Invalid pairing challenge.");
         if ([...tokens.values()].filter((t) => t.owner.userId === owner.userId).length >= 8 || [...connections.values()].filter((c) => c.owner.userId === owner.userId).length >= 8 || tokens.size >= 1024) throw fault("Too many API pairings. Disconnect an existing tab first.", 429);
@@ -248,6 +254,7 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
       const c = owned(owner, data.connectionId);
       if (action === "disconnect") { disconnect(c); json(res, 200, { ok: true }); return; }
       if (action !== "request") throw fault("Unknown API relay action.");
+      if (c.relayId === "paycom") throw fault("Recording only. Paycom requests are disabled.", 403);
       if (!c.ready) throw fault("API identity is still being checked.", 409);
       if (c.pending.size >= maxQueue) throw fault("API request queue is full.", 429);
       const request = validateRequest(data.request);
@@ -302,6 +309,12 @@ export function createApiRelayServer({ secret, allowedOrigins = [], managedOrigi
         c = { id: randomUUID(), ws, debugAdmin: t.debugAdmin, owner: t.owner, origin: t.origin, pathname: t.pathname, relayId: t.relayId, relayRevision: t.relayRevision, identity: t.identity, subjectPath: t.subjectPath, ready: false, pending: new Map(), lastSeen: Date.now(), connectedAt: new Date().toISOString(), expires: Date.now() + 8 * 60 * 60 * 1000 };
         pairing = false;
         connections.set(c.id, c);
+        if (c.relayId === "paycom") {
+          c.ready = true;
+          send(ws, { type: "paired", connectionId: c.id, recordingOnly: true });
+          send(ws, { type: "ready", debugAdmin: true });
+          return;
+        }
         send(ws, { type: "paired", offers: true, sleep: true, connectionId: c.id, identity: c.identity, subjectPath: c.subjectPath, maxConcurrent, maxResponseBytes: MAX_RESPONSE_BYTES });
         c.identityTimer = setTimeout(() => disconnect(c, "API identity check timed out."), 3 * c.identity.timeoutMs + 5000);
       };

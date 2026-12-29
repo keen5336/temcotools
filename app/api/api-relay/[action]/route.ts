@@ -1,3 +1,4 @@
+import { withPaycom } from "@/lib/api-relay/paycom";
 import { NextRequest } from "next/server";
 import { apiRelayControl } from "@/lib/api-relay/control";
 import { listRelayDefinitions } from "@/lib/api-relay/definitions";
@@ -19,7 +20,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       throw new RelayError("Sign in with your updated account before using relays.", 401);
     }
     const owner = { userId: user.id, sessionId: session.apiRelaySessionId };
-    if (action === "status") return relayReply(await getRelayStatus(owner));
+    if (action === "status") return relayReply(await getRelayStatus(owner, user.role === "admin"));
     if (action === "lease") return relayReply(await apiRelayControl("lease", owner));
     if (action === "pair") {
       // Old DMP bookmarks omit the binding. They can use only the current DMP
@@ -27,9 +28,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const origin = typeof body.origin === "string" ? body.origin : "";
       const pathname = typeof body.pathname === "string" ? body.pathname : "/";
       const challenge = typeof body.challenge === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.challenge) ? body.challenge : undefined;
-      const definition = resolveRelayDefinition(await listRelayDefinitions(), origin, pathname);
+      const definition = resolveRelayDefinition(withPaycom(await listRelayDefinitions(), user.role === "admin"), origin, pathname);
       if (body.relayId === undefined ? definition.id !== "dmp" : body.relayId !== definition.id || body.relayRevision !== definition.revision) throw new RelayError("The relay rule changed. Run Connect Temco again.", 409);
-      return relayReply(await apiRelayControl("pair", owner, { debugAdmin: user.role === "admin", origin, pathname, relayId: definition.id, relayRevision: definition.revision, identity: { path: definition.identityPath, method: "GET", timeoutMs: 10000 }, subjectPath: definition.subjectPath, ...(challenge ? { challenge } : {}) }));
+      return relayReply(await apiRelayControl("pair", owner, { debugAdmin: user.role === "admin", origin, pathname, relayId: definition.id, relayRevision: definition.revision, ...(definition.id === "paycom" ? {} : { identity: { path: definition.identityPath, method: "GET", timeoutMs: 10000 }, subjectPath: definition.subjectPath }), ...(challenge ? { challenge } : {}) }));
     }
     if (typeof body.connectionId !== "string" || body.connectionId.length > 100) throw new RelayError("Select an API relay connection.");
     if (action === "disconnect") return relayReply(await apiRelayControl("disconnect", owner, { connectionId: body.connectionId }));
