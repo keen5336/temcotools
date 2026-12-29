@@ -1301,3 +1301,13 @@ model EmployeeWarning {
 
   @@index([employeeCode])
 }
+
+model PaycomPointHistory {
+  employeeCode String @id
+  employeeName String
+  startDate    String
+  throughDate  String
+  observedAt   DateTime
+  total        Int? // hundredths of a point, null when Paycom returned no table
+  events       Json
+}

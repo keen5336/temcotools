@@ -39,7 +39,8 @@ async function handle(request: NextRequest) {
     if (process.env.TEMCO_DEV_MODE) return relayReply({ error: "Use production for Employee Warnings." }, 403);
     if (request.method === "GET") {
       const rows = await prisma.employeeWarning.findMany({ orderBy: [{ employeeName: "asc" }, { id: "asc" }] });
-      return relayReply({ rows });
+      const points = await prisma.paycomPointHistory.findMany({orderBy:{employeeName:"asc"}});
+      return relayReply({ rows, points });
     }
     const body = await relayBody(request);
     if (request.method === "DELETE") {

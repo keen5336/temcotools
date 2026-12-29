@@ -12,6 +12,9 @@ import {
   type ResponseData,
 } from "@/lib/warning-scan";
 
+import { EmployeePoints, PointsReview, pointsLabel } from "./EmployeePoints";
+import type { PointHistory, PointReport } from "@/lib/employee-points";
+
 const endpoint = "/api/admin/employee-warnings";
 const paycom = "https://www.paycomonline.net";
 
@@ -75,6 +78,9 @@ function WarningPdf({ source }: { source: Blob }) {
 
 export default function EmployeeWarnings() {
   const [rows, setRows] = useState<Saved[]>([]);
+  const [histories, setHistories] = useState<PointHistory[]>([]);
+  const [report, setReport] = useState<PointReport | null>(null);
+  const pointsByCode = new Map(histories.map((history) => [history.employeeCode, history]));
   const [connected, setConnected] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [issues, setIssues] = useState<string[]>([]);
@@ -87,13 +93,34 @@ export default function EmployeeWarnings() {
   const channel = useRef<ReturnType<typeof bridge> | null>(null);
   useEffect(() => {
     let active = true;
+    let pointsPort: MessagePort | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function open() {
       try {
         const saved = await request();
         if (!active) return;
         setRows(saved.rows);
+        setHistories(saved.points ?? []);
+        if (location.hash === "#points" && window.opener) {
+          const { port1, port2 } = new MessageChannel();
+          pointsPort = port1;
+          say("Waiting for the Paycom report…");
+          timer = setTimeout(() => {
+            port1.close();
+            say("Reopen the report from Points in Paycom.");
+          }, 15000);
+          port1.onmessage = ({ data }) => {
+            clearTimeout(timer);
+            port1.close();
+            if (!active) return;
+            setReport(data);
+            say("");
+          };
+          window.opener.postMessage({ type: "temco-points-ready" }, paycom, [port2]);
+          return;
+        }
         if (location.hash !== "#paycom" || !window.opener) {
-          say("To import, run Connect Temco in Paycom and choose Employee Warnings.");
+          say("To import, run Connect Temco in Paycom and choose Employee Warnings or Points.");
           return;
         }
         const { port1, port2 } = new MessageChannel();
@@ -114,11 +141,34 @@ export default function EmployeeWarnings() {
     void open();
     return () => {
       active = false;
+      clearTimeout(timer);
+      pointsPort?.close();
       channel.current?.close();
       channel.current = null;
     };
   }, []);
 
+  async function savePoints() {
+    if (!report || busy) return;
+    setBusy(true);
+    warn("");
+    try {
+      const result = await fetch("/api/admin/employee-points", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(report),
+      });
+      const body = await result.json();
+      if (!result.ok) throw Error(body.error || "Could not save points.");
+      setReport(null);
+      say("Saved points history for " + body.count + " employees.");
+      setHistories((await request()).points);
+    } catch (error) {
+      warn((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function load() {
     const link = channel.current;
     if (!link || busy || drafts.length) return;
@@ -235,6 +285,10 @@ export default function EmployeeWarnings() {
       setBusy(false);
     }
   }
+  const term = query.trim().toLowerCase();
+  const matchingPoints = histories.filter((h) =>
+    [h.employeeName, h.employeeCode, ...h.events.map((e) => e.kind)].join(" ").toLowerCase().includes(term),
+  );
   const matches = rows.filter((r) =>
     [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]
       .join(" ")
@@ -245,6 +299,8 @@ export default function EmployeeWarnings() {
     string,
     { name: string; warnings: Saved[]; types: Map<string, number>; areas: Map<string, number> }
   >();
+  for (const h of matchingPoints)
+    employees.set(h.employeeCode, { name: h.employeeName, warnings: [], types: new Map(), areas: new Map() });
   for (const row of matches) {
     const group = employees.get(row.employeeCode) ?? {
       name: row.employeeName,
@@ -263,6 +319,18 @@ export default function EmployeeWarnings() {
         <div className="text-sm font-semibold text-primary">Administrator</div>
         <h1 className="text-3xl font-bold">Employee Warnings</h1>
       </div>
+      {report && (
+        <PointsReview
+          report={report}
+          existing={pointsByCode}
+          busy={busy}
+          save={savePoints}
+          cancel={() => {
+            setReport(null);
+            say("Report discarded.");
+          }}
+        />
+      )}
       {connected && (
         <div className="bg-base-100 rounded-box p-4 space-y-3">
           <div className="flex gap-3 flex-wrap items-center">
@@ -460,76 +528,96 @@ export default function EmployeeWarnings() {
       <section id="saved-warnings" className="rounded-box bg-base-100 p-4 scroll-mt-4">
         <div className="flex gap-4 flex-wrap items-center justify-between mb-4">
           <h2 className="font-bold text-xl">Saved warnings ({matches.length})</h2>
+          {histories.length > 0 && (
+            <span className="text-sm">
+              Points for {matchingPoints.length} employees · Past year as of each report
+            </span>
+          )}
           <input
             type="search"
             className="input"
             autoComplete="off"
             aria-label="Search saved warnings"
-            placeholder="Employee, type, area, department or date"
+            placeholder="Employee, exception, type, area or date"
             value={query}
             onChange={(e) => search(e.target.value)}
           />
         </div>
-        {Array.from(employees, ([code, group]) => (
-          <details key={code} className="border-t border-base-300 py-3">
-            <summary className="cursor-pointer">
-              <span className="font-bold">
-                {group.name} ({code}) · {group.warnings.length}{" "}
-                {group.warnings.length === 1 ? "warning" : "warnings"}
-              </span>
-              <span className="flex flex-wrap gap-2 mt-2">
-                {Array.from(group.types, ([type, count]) => (
-                  <span key={type} className="badge badge-primary h-auto whitespace-normal text-xs py-1">
-                    {type} × {count}
+        {Array.from(employees)
+          .sort(([, a], [, b]) => a.name.localeCompare(b.name))
+          .map(([code, group]) => {
+            const history = pointsByCode.get(code);
+            return (
+              <details key={code} className="border-t border-base-300 py-3">
+                <summary className="cursor-pointer">
+                  <span className="font-bold">
+                    {group.name} ({code}) · {group.warnings.length}{" "}
+                    {group.warnings.length === 1 ? "warning" : "warnings"}
                   </span>
-                ))}
-                {Array.from(group.areas, ([area, count]) => (
-                  <span key={area} className="badge badge-outline h-auto whitespace-normal text-xs py-1">
-                    {area} × {count}
-                  </span>
-                ))}
-              </span>
-            </summary>
-            <div className="overflow-auto mt-2">
-              <table className="table table-sm">
-                <thead>
-                  <tr>
-                    <th>Form Date</th>
-                    <th>Date of Instance</th>
-                    <th>EE Department</th>
-                    <th>Discipline Type</th>
-                    <th>Area</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {group.warnings
-                    .sort((a, b) => (b.formDate ?? "").localeCompare(a.formDate ?? ""))
-                    .map((r) => (
-                      <tr key={r.id}>
-                        <td className="whitespace-nowrap">{r.formDate || "—"}</td>
-                        <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
-                        <td>{r.department || "—"}</td>
-                        <td>{r.disciplineType || "—"}</td>
-                        <td>{r.area}</td>
-                        <td>
-                          <button
-                            className="btn btn-sm btn-ghost"
-                            disabled={busy || drafts.some((d) => d.id === r.id)}
-                            onClick={() => remove(r)}
-                          >
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
+                  {history && (
+                    <span className="badge badge-outline ml-2">
+                      {pointsLabel(history.total)} · through {history.throughDate}
+                    </span>
+                  )}
+                  <span className="flex flex-wrap gap-2 mt-2">
+                    {Array.from(group.types, ([type, count]) => (
+                      <span key={type} className="badge badge-primary h-auto whitespace-normal text-xs py-1">
+                        {type} × {count}
+                      </span>
                     ))}
-                </tbody>
-              </table>
-            </div>
-          </details>
-        ))}
-        {!matches.length && !busy && (
-          <p className="p-3 text-sm">{rows.length ? "No matches." : "No saved warnings."}</p>
+                    {Array.from(group.areas, ([area, count]) => (
+                      <span key={area} className="badge badge-outline h-auto whitespace-normal text-xs py-1">
+                        {area} × {count}
+                      </span>
+                    ))}
+                  </span>
+                </summary>
+                {history && <EmployeePoints history={history} />}
+                {group.warnings.length > 0 && (
+                  <div className="overflow-auto mt-2">
+                    <table className="table table-sm">
+                      <thead>
+                        <tr>
+                          <th>Form Date</th>
+                          <th>Date of Instance</th>
+                          <th>EE Department</th>
+                          <th>Discipline Type</th>
+                          <th>Area</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.warnings
+                          .sort((a, b) => (b.formDate ?? "").localeCompare(a.formDate ?? ""))
+                          .map((r) => (
+                            <tr key={r.id}>
+                              <td className="whitespace-nowrap">{r.formDate || "—"}</td>
+                              <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
+                              <td>{r.department || "—"}</td>
+                              <td>{r.disciplineType || "—"}</td>
+                              <td>{r.area}</td>
+                              <td>
+                                <button
+                                  className="btn btn-sm btn-ghost"
+                                  disabled={busy || drafts.some((d) => d.id === r.id)}
+                                  onClick={() => remove(r)}
+                                >
+                                  Remove
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </details>
+            );
+          })}
+        {!employees.size && !busy && (
+          <p className="p-3 text-sm">
+            {rows.length || histories.length ? "No matches." : "No saved warnings or points."}
+          </p>
         )}
       </section>
     </div>

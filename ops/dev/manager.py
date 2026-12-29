@@ -23,7 +23,7 @@ CONFIRM = {"deploy": "DEPLOY DEV", "sync": "REPLACE COPY", "restart": "RESTART D
 PUBLIC = ROOT / "socket/manager.sock"
 PRIVATE = ROOT / "operator.sock"
 LOCK = threading.Lock()
-HIDDEN = ("EmployeeWarning", "RelayRecording", "AuthSession", "AuthRateLimit", "AuthAudit", "AccountCode", "FinalsLpnReview",
+HIDDEN = ("PaycomPointHistory", "EmployeeWarning", "RelayRecording", "AuthSession", "AuthRateLimit", "AuthAudit", "AccountCode", "FinalsLpnReview",
           "McpArtifact", "McpAuthorization", "McpClient", "McpGrant", "McpOperation", "McpToken")
 BUSINESS = """RouteArchiveRun RouteArchive RouteArchiveDriver CrewScheduleCode CrewScheduleEntry CrewScheduleRow DriverPaperworkRevision
 FinalsAmendment FinalsItem FinalsLpnReview FinalsReport FinalsScanLog InventoryAuditImport

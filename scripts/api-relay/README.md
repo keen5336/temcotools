@@ -227,18 +227,33 @@ detail and delete). MCP cannot start a recording.
 
 Run Connect Temco on the signed-in Paycom dashboard under
 https://www.paycomonline.net/v4/cl/web.php/ or either Exception Points report
-page. Pair as a Temco administrator. Open **Points**, choose up to six months
-and press **Get points**. The range defaults to the first of the month five
-months ago through today in Chicago. Active staff are included by default.
-On Leave is optional. Terminated employees are excluded before report setup.
+page. Pair as a Temco administrator. Open **Points** and press **Get points**.
+The default is the past year through today in Chicago. Paycom restricts each
+request to six months, so longer searches use consecutive, non-overlapping
+periods with six employees per batch. A failed period cancels the whole
+report. On Leave is optional. Terminated employees are excluded.
 
-The tab reads the employee filter and runs the native report in the background
-without navigating. It requests six employees at a time and checks each
-Total Points value against the employee code. No total means Paycom omitted a
-table. The range includes expired exceptions as in the native default.
-CSV export includes the entire selected report even when search is active.
-Closing the dialog clears the report. No employee data is sent to TemcoTools.
-The broker only checks access and cannot issue Paycom requests.
+The tab validates every exception sum against its employee's reported total.
+No total means Paycom omitted that employee in every period. Explicit zero
+remains zero. The report includes expired exceptions. CSV exports all employees
+in the selected report, even when search is active.
+
+For the default year choose **Review in Employee Warnings**. Compare totals,
+then choose **Save points history** in the admin window. Custom periods are
+for lookup and export only. Saving updates the selected employees by Paycom
+code, including employees with no warnings. Open an employee to see dated
+exceptions, expiration, overrides and observed changes. Dates on rows are
+exception dates. History timestamps show when the report was run. Overrides
+already present on first import can have an unknown original amount. Missing
+entries are marked no longer listed only when inside the new period. The
+lookup retains older events outside the period and shows each total as of its
+own report. There are no Paycom writes or manual point adjustments.
+
+The two windows exchange the report through a dedicated message channel.
+Only explicit save persists totals, employee names and codes, dated exception
+facts and opaque event keys. Comments, punch IDs, shift times and supervisor
+details are excluded. The broker only checks access. Dev copies exclude
+both points and warnings.
 
 Debug is separate. Record, stop and save before navigating away. Only masked
 request structure and timing are available in saved recordings.

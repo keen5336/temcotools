@@ -25,9 +25,34 @@ export function pointsRange(start, end) {
   const valid = d => /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) &&
     new Date(d).toISOString().slice(0, 10) === d;
   if (!valid(start) || !valid(end) || start > end) return false;
-  const date = new Date(start);
-  date.setUTCMonth(date.getUTCMonth() + 6);
-  return new Date(end) < date;
+  const anniversary = new Date(end);
+  anniversary.setUTCFullYear(anniversary.getUTCFullYear() - 1);
+  return new Date(start) >= anniversary;
+}
+
+function pointsYearStart(end) {
+  const d = new Date(end);
+  const month = d.getUTCMonth();
+  d.setUTCFullYear(d.getUTCFullYear() - 1);
+  // Feb 29 already rolled forward to March 1.
+  if (month === d.getUTCMonth()) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+// Paycom enforces its six-month limit separately on each report.
+export function pointsWindows(start, end) {
+  if (!pointsRange(start, end)) throw new PointsError("Choose a valid range of up to one year.");
+  const windows = [];
+  while (start <= end) {
+    const next = new Date(start);
+    const month = (next.getUTCMonth() + 6) % 12;
+    next.setUTCMonth(next.getUTCMonth() + 6);
+    if (next.getUTCMonth() !== month) next.setUTCDate(1);
+    const last = new Date(+next - 86400000).toISOString().slice(0, 10);
+    windows.push({start, end: last < end ? last : end});
+    start = next.toISOString().slice(0, 10);
+  }
+  return windows;
 }
 
 export function pointsCSV(rows, start, end) {
@@ -45,7 +70,31 @@ function pointsFragment(text) {
   return template.content;
 }
 
-export function readPointsTables(text, employees) {
+// Only retain dated exception facts. Paycom comments, punches, times and
+// names of supervisors must never travel to the admin lookup.
+function pointEvent(row, code, start, end) {
+  const cell = key => row.querySelector("td[data-column-name='" + key + "']");
+  const text = key => cell(key)?.textContent.trim();
+  const meta = [...row.querySelectorAll("script")].map(script =>
+    /ajaxParameters\s*:\s*(\{[^{}]+\})/.exec(script.textContent)?.[1]).filter(Boolean);
+  const fail = () => { throw new PointsError("Unrecognized Paycom exception. No report was saved."); };
+  if (meta.length !== 1) fail();
+  const { excpdate:date, excpcode, cust_excpid, punchid, eecode } = JSON.parse(meta[0]);
+  const kind = text("Exception"), overridden = text("Overridden");
+  const amount = cell("Points")?.querySelector("input")?.value ?? text("Points");
+  const expiry = text("Expiration Date");
+  if (code !== eecode || !pointsRange(date,date) || date < start || date > end ||
+      text("Date") !== date.slice(5,7)+"/"+date.slice(8)+"/"+date.slice(0,4) ||
+      !/^[A-Z0-9_-]{1,24}$/i.test(excpcode || "") || !Number.isSafeInteger(cust_excpid) ||
+      !Number.isSafeInteger(punchid) || !kind || kind.length > 100 ||
+      !["Yes","No"].includes(overridden) || !(expiry === "(n/a)" || pointsRange(expiry,expiry)) ||
+      !(overridden === "Yes" && amount === "(n/a)" || /^-?\d{1,6}(?:\.\d{1,2})?$/.test(amount))) fail();
+  return { key: JSON.stringify([code,date,excpcode,cust_excpid,punchid]), date, kind,
+    value: amount === "(n/a)" ? null : Math.round(Number(amount)*100),
+    expires: expiry === "(n/a)" ? null : expiry, overridden: overridden === "Yes" };
+}
+
+export function readPointsTables(text, employees, range) {
   const fragment = pointsFragment(text);
   const tables = fragment.querySelectorAll("table.exception-table");
   if (text.trim() && !tables.length && !/^No Exceptions Found$/i.test(fragment.textContent.trim()))
@@ -68,6 +117,15 @@ export function readPointsTables(text, employees) {
     if (codes.size !== 1 || !employees.some(row => row.code === code) || found.has(code) ||
         cells.length !== 1 || !/^-?\d{1,7}(?:\.\d{1,2})?$/.test(value))
       throw new PointsError("Paycom returned an unexpected employee or total. Check the report before using it.");
+    if (range) {
+      const events = [...table.querySelectorAll("tr[data-row-id]")].map(row =>
+        pointEvent(row, code, range.start, range.end));
+      if (events.length !== table.querySelectorAll("td[data-column-name='Date']").length ||
+          new Set(events.map(e=>e.key)).size !== events.length ||
+          events.reduce((sum,e)=>sum+(e.value ?? 0),0) !== Math.round(Number(value)*100))
+        throw new PointsError("Exception rows do not match Paycom totals. Check the Paycom report.");
+      employees.find(e=>e.code === code).events.push(...events);
+    }
     found.set(code, Number(value).toFixed(2));
   }
   return found;
@@ -103,10 +161,24 @@ async function paycomEmployees({leave, signal, actualPage, progress}) {
 }
 
 export async function loadPaycomPoints({ start, end, leave, signal, actualPage, progress }) {
-  if (!pointsRange(start, end)) throw new PointsError("Choose a valid range of up to six months.");
+  const windows = pointsWindows(start, end);
   const { read, roster } = await paycomEmployees({leave, signal, actualPage, progress});
   const { employees } = roster;
   if (!employees.length) throw new PointsError("No employees matched the selected statuses.");
+  for (const employee of employees) employee.events = [];
+  for (const window of windows) {
+    await readPointsWindow(read, employees, window, message => progress(window.start+" – "+window.end+" · "+message));
+  }
+  for (const employee of employees) {
+    for (const event of employee.events) {
+      const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(event.key));
+      event.key = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,"0")).join("");
+    }
+  }
+  return roster;
+}
+
+async function readPointsWindow(read, employees, {start,end}, progress) {
   const us = d => d.slice(5, 7) + "/" + d.slice(8) + "/" + d.slice(0, 4);
   const parameters = new URLSearchParams({
     start: us(start), end: us(end), comparison: "0", minpoints: "", outputtype: "1", selectcheck: "on",
@@ -131,13 +203,15 @@ export async function loadPaycomPoints({ start, end, leave, signal, actualPage, 
     const batch = employees.slice(offset, offset + 6);
     const request = new URLSearchParams(fields);
     for (const { code } of batch) request.append("employees[]", code);
-    const totals = readPointsTables(await read("ta-schrpt-exceptionproc-ajax.php", request, true), batch);
-    for (const employee of batch) employee.points = totals.get(employee.code) ?? null;
+    const totals = readPointsTables(await read("ta-schrpt-exceptionproc-ajax.php", request, true), batch, {start,end});
+    for (const employee of batch) {
+      if (totals.has(employee.code))
+        employee.points = (Number(employee.points) + Number(totals.get(employee.code))).toFixed(2);
+    }
   }
-  return roster;
 }
 
-export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
+export function mountPaycomPoints({ config, panel, actions, actualPage, reply }) {
   const make = (tag, text = "") => {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -168,11 +242,26 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
   heading.append(make("h2", "Attendance points"), button("Close", () => dialog.close()));
   const from = make("input"), to = make("input"), leave = make("input");
   from.type = to.type = "date"; leave.type = "checkbox";
-  const today = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Chicago"}).format(new Date());
+  const currentDay = () => new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Chicago"}).format(new Date());
+  let today = currentDay();
   to.value = today;
-  const first = new Date(today);
-  first.setUTCMonth(first.getUTCMonth() - 5, 1);
-  from.value = first.toISOString().slice(0,10);
+  from.value = pointsYearStart(today);
+  let observedAt, child;
+  const review = button("Review in Employee Warnings", () => {
+    actualPage();
+    child = window.open(config.temcoOrigin + "/admin/employee-warnings#points", "_blank");
+    if (!child) message.textContent = "Allow the Employee Warnings window and try again.";
+  });
+  function transfer(event) {
+    if (!child || event.source !== child || event.origin !== config.temcoOrigin ||
+        event.data?.type !== "temco-points-ready" || !event.ports[0] || !rows.length) return;
+    const port = event.ports[0];
+    child = undefined;
+    port.postMessage({start:from.value, end:to.value, observedAt,
+      rows: rows.map(({code,name,points,events})=>({code,name,total:points === null ? null : Math.round(Number(points)*100),events}))});
+    port.close();
+  }
+  window.addEventListener("message",transfer);
   const label = (text, input) => {
     const node = make("label", text);
     node.append(input);
@@ -180,7 +269,13 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
   };
   const run = button("Get points", () => current ? cancel() : void load());
   run.className = "run";
-  filters.append(label("From", from), label("Through", to), label("Include on leave", leave), run);
+  const year = button("Past year", () => {
+    clear();
+    today = currentDay();
+    to.value = today;
+    from.value = pointsYearStart(today);
+  });
+  filters.append(year, label("From", from), label("Through", to), label("Include on leave", leave), run);
   const result = make("div"), tools = make("section"), search = make("input"), sort = make("select");
   result.hidden = true;
   search.type = "search"; search.placeholder = "Find employee"; search.setAttribute("aria-label", "Find employee");
@@ -195,13 +290,19 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   csv.title = "Export all employees in this report";
-  tools.append(search, sort, csv);
+  tools.append(search, sort, csv, review);
   const table = make("table"), scroll = make("article"), head = table.createTHead().insertRow(), body = table.createTBody();
   for (const text of ["Employee","Status","Points"]) head.append(make("th",text));
   scroll.append(table);
-  result.append(tools, scroll, make("p","No total means Paycom returned no table for that employee. Export includes all report rows."));
-  dialog.append(heading, make("p","Active employees only unless you include leave. Terminated employees are excluded. Includes expired exceptions. Results stay in this tab unless exported."), filters, message, result);
-  const trigger = button("Points", () => { actualPage(); if (!dialog.open) dialog.showModal(); });
+  result.append(tools, scroll, make("p","No total means Paycom returned no table in any period. Only the past year through today can be saved to Employee Warnings."));
+  dialog.append(heading, make("p","Active employees only unless you include leave. Terminated employees are excluded. Includes expired exceptions. Choose up to one year. Results stay here unless exported or sent for admin review."), filters, message, result);
+  const trigger = button("Points", () => {
+    actualPage();
+    if (!dialog.open) {
+      if (today !== currentDay()) year.click();
+      dialog.showModal();
+    }
+  });
   trigger.style.cssText = "margin-top:10px;width:100%;padding:8px;background:#164bc8;color:white;border:0;border-radius:7px;cursor:pointer;font:bold 14px system-ui";
   panel.append(style, dialog); actions.append(trigger);
   function render() {
@@ -226,12 +327,13 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
   }
   search.oninput = sort.onchange = render;
   function clear() {
+    child = undefined;
     rows = []; body.replaceChildren(); message.textContent = search.value = ""; result.hidden = true;
   }
   from.oninput = to.oninput = leave.onchange = clear;
   function busy(controller) {
     current = controller;
-    from.disabled = to.disabled = leave.disabled = !!current;
+    year.disabled = from.disabled = to.disabled = leave.disabled = !!current;
     run.textContent = current ? "Cancel" : "Get points";
   }
   function cancel() {
@@ -243,7 +345,7 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
   async function load() {
     clear();
     if (!pointsRange(from.value, to.value)) {
-      message.textContent = "Choose a valid range of up to six months."; return;
+      message.textContent = "Choose a valid range of up to one year."; return;
     }
     const controller = new AbortController();
     busy(controller);
@@ -258,10 +360,12 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
       });
       if (current !== controller) return;
       if (!allowed) throw new PointsError("Admin access could not be verified. Reconnect using Connect Temco.");
+      observedAt = new Date().toISOString();
       const report = await loadPaycomPoints({ start: from.value, end: to.value, leave: leave.checked,
         signal: controller.signal, actualPage, progress: text => { message.textContent = text; } });
       if (current !== controller) return;
       rows = report.employees;
+      review.hidden = from.value !== pointsYearStart(today) || to.value !== today;
       const missing = rows.filter(row => row.points === null).length;
       message.textContent = rows.length + " employees · " + (rows.length - missing) + " totals · " + missing +
         " missing · " + report.terminated + " terminated excluded" + (leave.checked ? "" : " · " + report.onLeave + " on leave excluded");
@@ -273,6 +377,6 @@ export function mountPaycomPoints({ panel, actions, actualPage, reply }) {
   }
   return {
     access(message) { if (pending && pending.id === message.id) pending.finish(message.ok === true); },
-    destroy() { cancel(); dialog.close(); dialog.remove(); trigger.remove(); style.remove(); },
+    destroy() { window.removeEventListener("message",transfer); cancel(); dialog.close(); dialog.remove(); trigger.remove(); style.remove(); },
   };
 }

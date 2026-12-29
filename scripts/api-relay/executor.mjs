@@ -464,7 +464,7 @@ export function startDmpRelay(config) {
         catch { /* Diagnostics are optional. */ }
       }
       if (recordingOnly && message.debugAdmin && typeof mountPaycomPoints === "function") {
-        pointsPanel = mountPaycomPoints({ panel, actions, actualPage, reply });
+        pointsPanel = mountPaycomPoints({ config, panel, actions, actualPage, reply });
       }
       if (recordingOnly && message.debugAdmin && typeof mountPaycomWarnings === "function") {
         warningsPanel = mountPaycomWarnings({ config, actions, actualPage, reply });
