@@ -24,18 +24,13 @@ const record = z
       .min(2)
       .max(150)
       .regex(/^[\p{L}\p{M} ,.'’()-]+$/u),
-    // Already-open review tabs may still send the retired field. Discard it before persistence.
-    disciplineType: z.string().max(240).optional(),
+    disciplineType: label.toUpperCase(),
     area: label.toUpperCase(),
     department: label.nullable().default(null),
     formDate: z.iso.date().nullable().default(null),
     instanceDate: z.iso.date().nullable().default(null),
   })
-  .strict()
-  .transform((fields) => {
-    delete fields.disciplineType;
-    return fields;
-  });
+  .strict();
 
 async function handle(request: NextRequest) {
   try {
@@ -57,7 +52,8 @@ async function handle(request: NextRequest) {
       .object({ rows: z.array(record).min(1).max(100) })
       .strict()
       .safeParse(body);
-    if (!parsed.success) return relayReply({ error: "Check the employee, area, department and dates." }, 400);
+    if (!parsed.success)
+      return relayReply({ error: "Check the employee, discipline type, area, department and dates." }, 400);
     // Never let a second reviewer overwrite an intervening save or restore a deleted warning.
     const count = await prisma.$transaction(async (tx) => {
       let changed = 0;
@@ -75,6 +71,7 @@ async function handle(request: NextRequest) {
             current?.revision !== row.revision ||
             current.employeeCode !== row.employeeCode ||
             current.employeeName !== row.employeeName ||
+            current.disciplineType !== row.disciplineType ||
             current.area !== row.area ||
             current.department !== row.department ||
             current.formDate !== row.formDate ||

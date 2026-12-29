@@ -5,12 +5,15 @@ export type Saved = {
   revision: string;
   employeeName: string;
   employeeCode: string;
+  disciplineType: string | null;
   area: string;
   department: string | null;
   formDate: string | null;
   instanceDate: string | null;
 };
 export type Draft = Saved & {
+  source?: Blob;
+  disciplineType: string;
   previousRevision: string | null;
   modified?: string;
   verifiedCode: boolean;
@@ -18,8 +21,15 @@ export type Draft = Saved & {
   checked: boolean;
 };
 
+export function missingWarningFields(row: Pick<Draft, "area" | "disciplineType">) {
+  const missing = [];
+  if (row.disciplineType.trim().length < 2) missing.push("Discipline Type");
+  if (row.area.trim().length < 2) missing.push("Area");
+  return missing;
+}
+
 export function canVerifyWarning(row: Draft) {
-  return row.area.trim().length >= 2;
+  return missingWarningFields(row).length === 0;
 }
 
 export function setAllVerified(drafts: Draft[], checked: boolean) {
@@ -104,6 +114,8 @@ export async function scanWarnings({ ask, rows, stopped, progress, extract = rea
               continue;
             }
           }
+          // PDF.js transfers the buffer to its worker. Keep a browser-only copy for incomplete drafts.
+          const source = new Blob([pdf], { type: "application/pdf" });
           const fields = await extract(pdf, code);
           drafts.push({
             id,
@@ -113,6 +125,7 @@ export async function scanWarnings({ ask, rows, stopped, progress, extract = rea
             revision,
             previousRevision: previous?.revision ?? null,
             ...fields,
+            source: missingWarningFields(fields).length ? source : undefined,
             checked: false,
           });
         } catch (error) {

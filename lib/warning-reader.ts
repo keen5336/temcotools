@@ -40,8 +40,11 @@ function dateValue(value: string) {
 export function warningFields(text: string, employeeCode: string) {
   const lines = text
     .normalize("NFKC")
-    // Older forms can include an unused heading immediately after the department.
-    .replace(/(DISCIPLINE TYPE)\s*\(TERMS ONLY ON PAF\)/gi, "$1")
+    // Both versions of the form use the same field with different captions.
+    .replace(
+      /\bDISCIPLINE\s*(?:\/\s*DOCUMENT\s*)?TYPE\b(?:\s*\(\s*TERMS\s+ONLY\s+ON\s+PAF\s*\))?/gi,
+      "DISCIPLINE TYPE",
+    )
     .replace(/(DATE OF INSTANCE)\s*\(OCC[A-Z]+\)/gi, "$1")
     // Some PDF producers join adjacent headings into one text item.
     .replace(
@@ -53,7 +56,7 @@ export function warningFields(text: string, employeeCode: string) {
     .filter(Boolean);
   const fields = new Map<string, string>();
   const label =
-    /^(FORM DATE|EMPLOYEE NAME & CODE|EE DEPARTMENT|AREA|DATE OF (?:INSTANCE|OCCURRENCE))\s*\*?\s*:\s*(.*)$/i;
+    /^(FORM DATE|EMPLOYEE NAME & CODE|EE DEPARTMENT|DISCIPLINE TYPE|AREA|DATE OF (?:INSTANCE|OCCURRENCE))\s*\*?\s*:\s*(.*)$/i;
   const heading = /^[^:]{1,90}[:?]/;
   for (const [index, line] of lines.entries()) {
     if (/^(?:DETAILS\b|DESCRIPTION OF|DESCRIBE\b|EMPLOYEE COMMITMENT|LIST COACHING)/i.test(line)) break;
@@ -81,6 +84,7 @@ export function warningFields(text: string, employeeCode: string) {
   return {
     verifiedCode: !!code,
     hasText: lines.length > 0,
+    disciplineType: choice("DISCIPLINE TYPE").toUpperCase(),
     area: choice("AREA").toUpperCase(),
     department: choice("EE DEPARTMENT") || null,
     formDate: dateValue(fields.get("FORM DATE") ?? ""),
@@ -120,7 +124,7 @@ export async function readWarning(pdf: ArrayBuffer, employeeCode: string) {
       const page = await doc.getPage(i);
       pages.push(warningLines((await page.getTextContent()).items));
       const fields = warningFields(pages.join("\n"), employeeCode);
-      if (fields.area && fields.instanceDate && fields.verifiedCode) return fields;
+      if (fields.disciplineType && fields.area && fields.instanceDate && fields.verifiedCode) return fields;
     }
     return warningFields(pages.join("\n"), employeeCode);
   } finally {

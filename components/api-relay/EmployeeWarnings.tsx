@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   canVerifyWarning,
+  missingWarningFields,
   setAllVerified,
   scanWarnings,
   ScanInterrupted,
@@ -21,7 +22,8 @@ async function request(method = "GET", data?: object) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  if (response.status === 400) throw Error("Check the area, department and dates on the selected rows.");
+  if (response.status === 400)
+    throw Error("Check the discipline type, area, department and dates on the selected rows.");
   if (response.status === 409) throw Error("A saved warning changed during review. Scan again.");
   if (!response.ok)
     throw Error("Could not access Employee Warnings. Check your administrator session and the entered fields.");
@@ -55,6 +57,20 @@ function bridge(port: MessagePort) {
       port.close();
     },
   };
+}
+
+function WarningPdf({ source }: { source: Blob }) {
+  const link = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(source);
+    if (link.current) link.current.href = url;
+    return () => URL.revokeObjectURL(url);
+  }, [source]);
+  return (
+    <a ref={link} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-outline">
+      Open PDF ↗
+    </a>
+  );
 }
 
 export default function EmployeeWarnings() {
@@ -152,7 +168,7 @@ export default function EmployeeWarnings() {
   }
   const eligible = drafts.filter(canVerifyWarning);
   const chosen = eligible.filter((row) => row.checked);
-  const missingArea = drafts.length - eligible.length;
+  const incomplete = drafts.length - eligible.length;
   const manualChecks = eligible.filter((row) => !row.verifiedCode).length;
   function edit(id: string, update: Partial<Draft>) {
     setDrafts((all) => all.map((d) => (d.id === id ? { ...d, ...update } : d)));
@@ -172,6 +188,7 @@ export default function EmployeeWarnings() {
               previousRevision,
               employeeCode,
               employeeName,
+              disciplineType,
               area,
               department,
               formDate,
@@ -182,6 +199,7 @@ export default function EmployeeWarnings() {
               previousRevision,
               employeeCode,
               employeeName,
+              disciplineType,
               area,
               department: department?.trim() || null,
               formDate,
@@ -218,19 +236,24 @@ export default function EmployeeWarnings() {
     }
   }
   const matches = rows.filter((r) =>
-    [r.employeeCode, r.employeeName, r.area, r.department, r.formDate, r.instanceDate]
+    [r.employeeCode, r.employeeName, r.disciplineType, r.area, r.department, r.formDate, r.instanceDate]
       .join(" ")
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
-  const employees = new Map<string, { name: string; warnings: Saved[]; areas: Map<string, number> }>();
+  const employees = new Map<
+    string,
+    { name: string; warnings: Saved[]; types: Map<string, number>; areas: Map<string, number> }
+  >();
   for (const row of matches) {
     const group = employees.get(row.employeeCode) ?? {
       name: row.employeeName,
       warnings: [] as Saved[],
+      types: new Map<string, number>(),
       areas: new Map<string, number>(),
     };
     group.warnings.push(row);
+    if (row.disciplineType) group.types.set(row.disciplineType, (group.types.get(row.disciplineType) ?? 0) + 1);
     group.areas.set(row.area, (group.areas.get(row.area) ?? 0) + 1);
     employees.set(row.employeeCode, group);
   }
@@ -324,10 +347,15 @@ export default function EmployeeWarnings() {
             </div>
             <p className="text-sm" aria-live="polite">
               {chosen.length} of {eligible.length} eligible selected
-              {missingArea > 0 && " · " + missingArea + " missing Area"}
+              {incomplete > 0 && " · " + incomplete + " incomplete"}
               {manualChecks > 0 && " · Check employee identity manually for " + manualChecks}
             </p>
           </div>
+          <datalist id="discipline-types">
+            <option value="COACHING / DOCUMENT" />
+            <option value="WRITTEN WARNING" />
+            <option value="WRITTEN FINAL" />
+          </datalist>
           {drafts.map((d, i) => (
             <div key={d.id} className="border-t border-base-300 pt-3 space-y-2">
               <div className="font-semibold">
@@ -339,24 +367,33 @@ export default function EmployeeWarnings() {
                   .filter((r) => r.id === d.id)
                   .map((r) => (
                     <p key={r.id} className="text-sm">
-                      Previously saved · {r.area}
+                      Previously saved · {r.disciplineType || "—"} · {r.area}
                     </p>
                   ))}
               <div className="text-sm">
                 {d.modified ? "Modified " + d.modified : "Warning " + (i + 1)} ·{" "}
                 {d.verifiedCode ? "Employee code matched" : "Verify employee manually"}
               </div>
-              {!d.hasText ? (
+              {d.source && <WarningPdf source={d.source} />}
+              {!canVerifyWarning(d) && (
                 <p className="text-warning text-sm">
-                  No readable PDF text. Enter Area from Paycom to verify this warning.
+                  {!d.hasText && "No readable PDF text. "}
+                  Enter {missingWarningFields(d).join(" and ")} from the warning form to verify this row.
                 </p>
-              ) : (
-                !canVerifyWarning(d) && (
-                  <p className="text-warning text-sm">Enter Area from Paycom to verify this warning.</p>
-                )
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                <label className="sm:col-span-3">
+                <label>
+                  Discipline Type
+                  <input
+                    className="input w-full"
+                    list="discipline-types"
+                    autoComplete="off"
+                    maxLength={240}
+                    value={d.disciplineType}
+                    onChange={(e) => edit(d.id, { disciplineType: e.target.value, checked: false })}
+                  />
+                </label>
+                <label className="sm:col-span-2">
                   Area
                   <textarea
                     className="textarea w-full min-h-10"
@@ -428,7 +465,7 @@ export default function EmployeeWarnings() {
             className="input"
             autoComplete="off"
             aria-label="Search saved warnings"
-            placeholder="Employee, area, department or date"
+            placeholder="Employee, type, area, department or date"
             value={query}
             onChange={(e) => search(e.target.value)}
           />
@@ -441,6 +478,11 @@ export default function EmployeeWarnings() {
                 {group.warnings.length === 1 ? "warning" : "warnings"}
               </span>
               <span className="flex flex-wrap gap-2 mt-2">
+                {Array.from(group.types, ([type, count]) => (
+                  <span key={type} className="badge badge-primary h-auto whitespace-normal text-xs py-1">
+                    {type} × {count}
+                  </span>
+                ))}
                 {Array.from(group.areas, ([area, count]) => (
                   <span key={area} className="badge badge-outline h-auto whitespace-normal text-xs py-1">
                     {area} × {count}
@@ -455,6 +497,7 @@ export default function EmployeeWarnings() {
                     <th>Form Date</th>
                     <th>Date of Instance</th>
                     <th>EE Department</th>
+                    <th>Discipline Type</th>
                     <th>Area</th>
                     <th />
                   </tr>
@@ -467,6 +510,7 @@ export default function EmployeeWarnings() {
                         <td className="whitespace-nowrap">{r.formDate || "—"}</td>
                         <td className="whitespace-nowrap">{r.instanceDate || "—"}</td>
                         <td>{r.department || "—"}</td>
+                        <td>{r.disciplineType || "—"}</td>
                         <td>{r.area}</td>
                         <td>
                           <button

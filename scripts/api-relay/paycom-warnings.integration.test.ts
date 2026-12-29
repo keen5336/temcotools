@@ -15,6 +15,7 @@ Which Company Policy?*: private
 DATE OF INSTANCE (OCCURANCE)*: 1/30/2026
 DETAILS*: private`;
   const expected = {
+    disciplineType: "WRITTEN FINAL",
     area: "ATTENDANCE",
     department: "Warehouse",
     formDate: "2026-03-31",
@@ -29,6 +30,23 @@ DETAILS*: private`;
   assert.notEqual(await warningKey("EE01", "1"), await warningKey("EE01", "2"));
 });
 
+test("read the document type caption, including split headings, without guessing absent choices", () => {
+  for (const caption of [
+    "DISCIPLINE/DOCUMENT TYPE",
+    "Discipline / Document\nType",
+    "DISCIPLINE TYPE (TERMS ONLY ON\nPAF)*",
+  ]) {
+    const row = warningFields(
+      "EE Department: Warehouse " + caption + ":\nCoaching / Document\nAREA: Attendance",
+      "EE",
+    );
+    assert.equal(row.department, "Warehouse");
+    assert.equal(row.disciplineType, "COACHING / DOCUMENT");
+    assert.equal(row.area, "ATTENDANCE");
+  }
+  assert.equal(warningFields("DISCIPLINE/DOCUMENT TYPE:\nAREA: Attendance", "EE").disciplineType, "");
+});
+
 test("read fields independently, preserving wrapped choices without subsequent notes", () => {
   const area = "SAFETY (BACKING, SPEEDING, DVIR, DISTRACTIONS, MED CARD, PRE-TRIP & POST-TRIP, ACCIDENTS)";
   const fields = warningFields(
@@ -38,7 +56,7 @@ test("read fields independently, preserving wrapped choices without subsequent n
     "A",
   );
   assert.equal(fields.area, area);
-  assert.ok(!("disciplineType" in fields));
+  assert.equal(fields.disciplineType, "");
   assert.equal(fields.formDate, null);
   assert.equal(fields.verifiedCode, false);
   assert.equal(warningFields("AREA*:\nWhich Company Policy?*: private", "A").area, "");
@@ -55,11 +73,11 @@ test("PDF positions reconstruct split and out-of-order fields", () => {
     item("DISCIPLINE TYPE*:", 40, 240),
   ]);
   const data = warningFields(lines, "EE");
-  assert.ok(!("disciplineType" in data));
+  assert.equal(data.disciplineType, "WRITTEN");
   assert.equal(data.area, "ATTENDANCE");
 });
 
-test("Verify all includes every checkable warning, skips missing Area and can be cleared", () => {
+test("Verify all includes every checkable warning, skips missing type or Area and can be cleared", () => {
   const draft = {
     id: "1",
     employeeName: "Sample",
@@ -67,10 +85,11 @@ test("Verify all includes every checkable warning, skips missing Area and can be
     revision: "v1",
     previousRevision: null,
     checked: false,
-    ...warningFields("AREA*: Attendance", "EE"),
+    ...warningFields("Discipline Type: Written Warning\nAREA*: Attendance", "EE"),
   };
   const rows = [
     draft,
+    { ...draft, id: "5", disciplineType: " " },
     { ...draft, id: "2", area: "   " },
     { ...draft, id: "3", area: " A " },
     { ...draft, id: "4", checked: true, previousRevision: "v0", area: "Safety" },
@@ -106,11 +125,12 @@ test("check all active lists, download changed and unsaved files, hash unversion
     progress: () => {},
     extract: async () => {
       extracted++;
-      return warningFields("AREA*: ATTENDANCE", "EE01");
+      return warningFields("DISCIPLINE TYPE*: Written\nAREA*: ATTENDANCE", "EE01");
     },
   };
   const first = await scanWarnings({ ...options, rows: [] });
   assert.equal(first.checked, 2);
+  assert.ok(first.drafts.every((r) => !r.source));
   assert.equal(first.issues.length, 1);
   assert.equal(first.drafts.length, 2);
   assert.notEqual(first.drafts[0].id, first.drafts[1].id);
@@ -152,6 +172,7 @@ test("stop and access interruption preserve completed drafts and stop further re
     assert.equal(result.interruption, expired ? "expired" : "");
     assert.equal(result.drafts.length, 1);
     assert.equal(result.checked, 0);
+    assert.equal(result.drafts[0].source?.type, "application/pdf");
     assert.equal(result.drafts[0].checked, false);
   }
 });
@@ -182,6 +203,7 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     revision: "a".repeat(64),
     employeeName: "Sample, Test",
     employeeCode: "EE01",
+    disciplineType: "WRITTEN FINAL",
     area: "ATTENDANCE",
     department: "Warehouse",
     formDate: "2026-01-03",
@@ -204,18 +226,16 @@ test("only active admins can save or read minimal warnings, replay is idempotent
     assert.equal((await send("POST", { rows: [{ ...initial, formDate: "2026-02-30" }] })).status, 400);
     for (const count of [1, 0])
       assert.deepEqual(await (await send("POST", { rows: [initial] })).json(), { count });
-    // Old tabs may still send a value. Neither the lookup nor the database keeps it.
-    for (const disciplineType of ["", "WRITTEN"]) {
-      assert.deepEqual(await (await send("POST", { rows: [{ ...initial, disciplineType }] })).json(), {
-        count: 0,
-      });
+    for (const disciplineType of ["", undefined]) {
+      assert.equal((await send("POST", { rows: [{ ...initial, disciplineType }] })).status, 400);
     }
+    assert.equal((await send("POST", { rows: [{ ...initial, disciplineType: "Written" }] })).status, 409);
     assert.deepEqual(
       (await (await send("GET")).json()).rows.find((r: typeof row) => r.id === row.id),
       row,
     );
     assert.equal((await send("POST", { rows: [{ ...initial, instanceDate: null }] })).status, 409);
-    const next = { ...row, revision: "b".repeat(64), area: "SAFETY" };
+    const next = { ...row, revision: "b".repeat(64), area: "SAFETY", disciplineType: "WRITTEN WARNING" };
     for (const count of [1, 0])
       assert.deepEqual(
         await (await send("POST", { rows: [{ ...next, previousRevision: row.revision }] })).json(),
@@ -232,6 +252,7 @@ test("only active admins can save or read minimal warnings, replay is idempotent
       id: row.id,
       employeeCode: row.employeeCode,
       employeeName: row.employeeName,
+      disciplineType: "Written Final",
       area: "Attendance",
       revision: "d".repeat(64),
       previousRevision: next.revision,

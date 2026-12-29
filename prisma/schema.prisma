@@ -1293,6 +1293,7 @@ model EmployeeWarning {
   revision     String
   employeeCode String
   employeeName String
+  disciplineType String?
   area         String @map("category")
   department   String?
   formDate     String?
