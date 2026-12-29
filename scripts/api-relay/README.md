@@ -321,13 +321,25 @@ open Disciplinary Cases from Home or Favorites. User access is sufficient.
 Both can review and save Paycom Points and Employee Warnings. Select an employee,
 then Attendance or Safety. Check the incidents that belong together and
 prepare one form. The most recent selected date supplies Date of Instance.
-Review the generated details for all included dates. Each area supports one
-open case at a time. Unchecked incidents remain available for later review.
+Review the generated details for all included dates. Attendance and Safety
+each support one open incident bundle at a time. Unchecked incidents remain available for later review.
 History shows saved cases and prior forms.
 The review uses saved Paycom records. The date on a form separates earlier
 points from later exceptions. A first review starts at coaching and later
 groups move at most one step. The reviewer chooses the actual level. Confirm
 excused time, prior communication and any reset before preparing paperwork.
+
+For a separate write-up, choose **+ Manual case** and select a saved employee.
+Enter a short title and date of instance. Use **Save draft** to finish later.
+Choose the discipline type, area and department, enter the details and action,
+then verify the case and choose **Mark ready**. The title stays in TemcoTools.
+Manual cases can coexist for the same employee. They leave attendance entries
+and safety alerts available for review. Changes to an employee’s name require
+another review. Routine point updates do not invalidate a manual case.
+
+**Drafts** and **Ready** show one row per case. Search by title, employee,
+code, area or date to open the right write-up. The Form 195 picker uses the
+same search and only offers reviewed, current cases.
 
 Use Add safety alerts to preview a Samsara Safety Events by Driver PDF locally
 or add a manual entry. Check Eastern times and employee codes. Remove rows
@@ -356,6 +368,8 @@ Use the returned nextOffset until it is null.
 - `disciplinary.cases` lists grouped cases, optionally filtered by employeeCode, source and state.
 - `disciplinary.case` takes caseId and returns the saved draft and linked incidents. The
   evidenceChanged flag indicates that the employee’s saved evidence has changed or is missing.
+  For manual cases, this check uses employee identity. Filter the list by source
+  `Manual` to see titles and dates of instance.
 - `disciplinary.alerts` lists unassigned safety alerts, optionally filtered by employeeCode.
 
 Imports, case changes and form actions remain in the interactive workflow.

@@ -7,6 +7,9 @@ import { canReviewCases } from "@/lib/job-role";
 import { RelayError } from "@/lib/api-relay/model";
 import {
   draftSchema,
+  evidenceVersion,
+  levels,
+  areas,
   eventSchema,
   incidentKey,
   incidentInfo,
@@ -52,7 +55,7 @@ async function handle(req: NextRequest) {
         employees: [...rows.values()].sort((a, b) =>
           a.name.localeCompare(b.name),
         ),
-        ...await savedReviews(),
+        ...(await savedReviews()),
       });
     }
     const data = requestBody.parse(await relayBody(req));
@@ -92,7 +95,7 @@ async function handle(req: NextRequest) {
       const incidents = members.map((m) => eventSchema.parse(m.incident));
       if (
         !e ||
-        e.version !== c.evidenceVersion ||
+        evidenceVersion(e, incidents[0].source) !== c.evidenceVersion ||
         !draft.verified ||
         incidents.some((i) => i.code !== e.code || !incidentInfo(e, i))
       )
@@ -120,7 +123,19 @@ async function handle(req: NextRequest) {
       throw new RelayError(
         "Select distinct incidents for one employee and area.",
       );
-    if (!e || e.version !== data.version)
+    const manualCase = source === "Manual";
+    if (manualCase && incidents.length !== 1)
+      throw new RelayError("Save each manual write-up separately.");
+    if (
+      !manualCase &&
+      ((draft.level && !levels.some((v) => v === draft.level)) ||
+        (draft.area &&
+          !(source === "Attendance"
+            ? draft.area === areas[0]
+            : areas.slice(1).some((v) => v === draft.area))))
+    )
+      throw new RelayError("Choose a matching area and discipline type.");
+    if (!e || evidenceVersion(e, source) !== data.version)
       throw new RelayError("Records changed. Refresh and review again.", 409);
     if (
       state === "Ready" &&
@@ -130,7 +145,6 @@ async function handle(req: NextRequest) {
         !draft.level ||
         !draft.area ||
         !draft.department ||
-        (source === "Attendance") !== (draft.area === "ATTENDANCE") ||
         incidents.some((i) => !incidentInfo(e, i)))
     )
       throw new RelayError("Check all incidents and verify the form fields.");
@@ -159,6 +173,13 @@ async function handle(req: NextRequest) {
       )
         throw conflict();
       if (
+        manualCase &&
+        current.length &&
+        (current.length !== 1 || current[0].id !== ids[0])
+      )
+        throw conflict();
+      if (
+        !manualCase &&
         (state === "Draft" || state === "Ready") &&
         found.some(
           (c) =>
@@ -177,7 +198,7 @@ async function handle(req: NextRequest) {
         caseId,
         state,
         draft,
-        evidenceVersion: e.version,
+        evidenceVersion: data.version,
         updatedBy: user.id,
         revision: revision + 1,
       };
@@ -210,7 +231,7 @@ async function handle(req: NextRequest) {
       });
       await tx.disciplinaryCase.updateMany({
         where: { id: { in: ids } },
-        data: item,
+        data: manualCase ? { ...item, incident: incidents[0] } : item,
       });
       if (create.length) await tx.disciplinaryCase.createMany({ data: create });
     });

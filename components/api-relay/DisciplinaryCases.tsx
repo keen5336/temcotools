@@ -5,6 +5,12 @@ import { readSafety } from "@/lib/warning-reader";
 import { safetyRows, type SafetyRow } from "@/lib/safety-report";
 import {
   areas,
+  manualAreas,
+  manualLevels,
+  manual,
+  evidenceVersion,
+  needsReview,
+  newDraft,
   levels,
   departments,
   site,
@@ -37,8 +43,7 @@ async function request(body?: object) {
       : {}),
   });
   const data = await response.json();
-  if (!response.ok)
-    throw Error(data.error || "Check your TemcoTools session.");
+  if (!response.ok) throw Error(data.error || "Check your TemcoTools session.");
   return data;
 }
 function message(e: unknown) {
@@ -257,6 +262,7 @@ function person(board: Board, e: Employee) {
 }
 type Person = ReturnType<typeof person>;
 function incidentLabel(e: Employee, i: Incident) {
+  if (i.source === "Manual") return i.title;
   if (i.source === "Safety")
     return (
       i.behavior + " · " + i.time + " ET · " + i.vehicle + " · " + i.status
@@ -275,6 +281,8 @@ function formDate(e: Employee, items: Incident[]) {
   return incidentDate(e, byNewest(e, items)[0]) || "Date unavailable";
 }
 function brief(c: Review) {
+  if (c.incidents[0].source === "Manual")
+    return "Manual · " + c.incidents[0].title;
   return (
     c.incidents[0].source +
     " · " +
@@ -402,23 +410,43 @@ function CaseEditor({
   const { e, a } = p,
     attendance = area === "Attendance";
   const locked = c?.state === "Handled" || c?.state === "Dismissed";
+  const standalone = area === "Manual";
+  const [entry, setEntry] = useState(() => {
+    const incident = c?.incidents[0];
+    if (incident?.source === "Manual") return incident;
+    return {
+      source: "Manual" as const,
+      key: standalone ? crypto.randomUUID() : "",
+      code: e.code,
+      title: "",
+      date: "",
+    };
+  });
   const options = byNewest(e, [
     ...(c?.incidents ?? []),
-    ...(locked ? [] : attendance ? p.attendance : p.safety),
+    ...(locked || standalone ? [] : attendance ? p.attendance : p.safety),
   ]);
   const [keys, choose] = useState(
     () => new Set(c?.incidents.map(incidentKey) ?? []),
   );
-  const selected = options.filter((i) => keys.has(incidentKey(i)));
-  const [editing, edit] = useState(!!c);
+  const selected = standalone
+    ? [entry]
+    : options.filter((i) => keys.has(incidentKey(i)));
+  const [editing, edit] = useState(!!c || standalone);
   const [fields, change] = useState<Draft | undefined>(c?.draft);
   const [changed, mark] = useState(false);
-  const stale = !!c && e.version !== c.evidenceVersion;
+  const stale = !!c && needsReview(e, c);
 
   const prior = history(e, area)[0];
   const draft =
-    fields ?? (selected.length ? bundleDraft(e, selected) : undefined);
-  const usable = selected.every((i) => incidentInfo(e, i));
+    fields ??
+    (standalone
+      ? newDraft(e, entry)
+      : selected.length
+        ? bundleDraft(e, selected)
+        : undefined);
+  const validEntry = !standalone || manual.safeParse(entry).success;
+  const usable = validEntry && selected.every((i) => incidentInfo(e, i));
   function patch(v: Partial<Draft>) {
     if (!draft) return;
     mark(true);
@@ -449,13 +477,13 @@ function CaseEditor({
     choose(next);
   }
   function write(state: Review["state"]) {
-    if (!draft || !selected.length) return;
+    if (!draft || !selected.length || !validEntry) return;
     save({
       op: "save",
       state,
       incidents: selected,
       draft: { ...draft, verified: state === "Ready" && draft.verified },
-      version: e.version,
+      version: evidenceVersion(e, area),
       revision: c?.revision ?? 0,
       caseId: c?.id,
     });
@@ -463,36 +491,76 @@ function CaseEditor({
   const ready = c?.state === "Ready" && !changed && !stale && usable;
   return (
     <div className="space-y-4">
-      <div className="rounded-lg bg-base-200 p-4 text-sm space-y-1">
-        {attendance ? (
-          <>
-            <b>Annual balance · {a.total ?? "Unknown"} pts</b>{" "}
-            {a.previous && ` · ${a.since} pts after the last form`}
-            <p>
-              Paycom through {e.points?.throughDate ?? "unknown"} · Review group
-              · {a.group}
+      {standalone ? (
+        <fieldset
+          disabled={busy || locked}
+          className="grid sm:grid-cols-[1fr_12rem] gap-3"
+        >
+          <label className="text-sm font-semibold">
+            Case title
+            <input
+              className="input w-full mt-1"
+              placeholder="Short title for the reviewed case list"
+              value={entry.title}
+              maxLength={120}
+              onChange={(ev) => {
+                setEntry({ ...entry, title: ev.target.value });
+                patch({});
+              }}
+            />
+          </label>
+          <label className="text-sm font-semibold">
+            Date of instance
+            <input
+              type="date"
+              className="input w-full mt-1"
+              value={entry.date}
+              onChange={(ev) => {
+                setEntry({ ...entry, date: ev.target.value });
+                patch({});
+              }}
+            />
+          </label>
+          {!locked && (
+            <p className="sm:col-span-2 text-sm text-base-content/70">
+              Enter a title and date to save a draft. The title stays in
+              TemcoTools.
             </p>
-            {a.flags.map((f) => (
-              <p key={f}>{f}</p>
-            ))}
-          </>
-        ) : (
-          <p>
-            Check the driver, video and any prior coaching for the same
-            behavior. Times are Eastern.
-          </p>
-        )}
-        {prior && (
-          <p>
-            Last form · {prior.formDate ?? "Undated"} ·{" "}
-            {prior.disciplineType ?? "Unknown type"}
-          </p>
-        )}
-      </div>
+          )}
+        </fieldset>
+      ) : (
+        <div className="rounded-lg bg-base-200 p-4 text-sm space-y-1">
+          {attendance ? (
+            <>
+              <b>Annual balance · {a.total ?? "Unknown"} pts</b>{" "}
+              {a.previous && ` · ${a.since} pts after the last form`}
+              <p>
+                Paycom through {e.points?.throughDate ?? "unknown"} · Review
+                group · {a.group}
+              </p>
+              {a.flags.map((f) => (
+                <p key={f}>{f}</p>
+              ))}
+            </>
+          ) : (
+            <p>
+              Check the driver, video and any prior coaching for the same
+              behavior. Times are Eastern.
+            </p>
+          )}
+          {prior && (
+            <p>
+              Last form · {prior.formDate ?? "Undated"} ·{" "}
+              {prior.disciplineType ?? "Unknown type"}
+            </p>
+          )}
+        </div>
+      )}
       {stale && (
         <p className="alert alert-warning">
-          Paycom changed. Check the included incidents and refresh the wording
-          before verifying again.
+          {standalone
+            ? "Employee details changed. Confirm the employee before verifying again."
+            : "Paycom changed. Check the included incidents and refresh the wording before verifying again."}
         </p>
       )}
       {ready && (
@@ -522,60 +590,69 @@ function CaseEditor({
           </button>
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-semibold mr-auto">
-          {selected.length} of {options.length} incidents selected
-        </h3>
-        {!!options.length && !locked && (
-          <button
-            className="btn btn-sm btn-ghost"
-            disabled={busy}
-            onClick={() =>
-              pick(
-                keys.size === options.length
-                  ? new Set()
-                  : new Set(options.map(incidentKey)),
-              )
-            }
-          >
-            {keys.size === options.length ? "Clear selection" : "Select all"}
-          </button>
-        )}
-      </div>
-      {!options.length ? (
-        <p>
-          No open {area.toLowerCase()} incidents. Past records are in History.
-        </p>
-      ) : (
-        <div className="max-h-72 overflow-y-auto border border-base-300 rounded-xl">
-          {options.map((i) => {
-            const key = incidentKey(i);
-            return (
-              <label
-                key={key}
-                className={`flex items-center gap-3 px-3 py-3 cursor-pointer border-b last:border-b-0 border-base-300 ${keys.has(key) ? "bg-primary/10" : "hover:bg-base-200"}`}
+      {!standalone && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold mr-auto">
+              {selected.length} of {options.length} incidents selected
+            </h3>
+            {!!options.length && !locked && (
+              <button
+                className="btn btn-sm btn-ghost"
+                disabled={busy}
+                onClick={() =>
+                  pick(
+                    keys.size === options.length
+                      ? new Set()
+                      : new Set(options.map(incidentKey)),
+                  )
+                }
               >
-                <input
-                  className="checkbox checkbox-primary checkbox-sm"
-                  type="checkbox"
-                  disabled={locked || busy}
-                  checked={keys.has(key)}
-                  onChange={(ev) => {
-                    const next = new Set(keys);
-                    if (ev.target.checked) next.add(key);
-                    else next.delete(key);
-                    pick(next);
-                  }}
-                />
-                <span className="text-sm">
-                  <b className="mr-3">{incidentDate(e, i) || "Unknown date"}</b>
-                  {incidentLabel(e, i)}{" "}
-                  {!incidentInfo(e, i) && " · No longer eligible"}
-                </span>
-              </label>
-            );
-          })}
-        </div>
+                {keys.size === options.length
+                  ? "Clear selection"
+                  : "Select all"}
+              </button>
+            )}
+          </div>
+          {!options.length ? (
+            <p>
+              No open {area.toLowerCase()} incidents. Past records are in
+              History.
+            </p>
+          ) : (
+            <div className="max-h-72 overflow-y-auto border border-base-300 rounded-xl">
+              {options.map((i) => {
+                const key = incidentKey(i);
+                return (
+                  <label
+                    key={key}
+                    className={`flex items-center gap-3 px-3 py-3 cursor-pointer border-b last:border-b-0 border-base-300 ${keys.has(key) ? "bg-primary/10" : "hover:bg-base-200"}`}
+                  >
+                    <input
+                      className="checkbox checkbox-primary checkbox-sm"
+                      type="checkbox"
+                      disabled={locked || busy}
+                      checked={keys.has(key)}
+                      onChange={(ev) => {
+                        const next = new Set(keys);
+                        if (ev.target.checked) next.add(key);
+                        else next.delete(key);
+                        pick(next);
+                      }}
+                    />
+                    <span className="text-sm">
+                      <b className="mr-3">
+                        {incidentDate(e, i) || "Unknown date"}
+                      </b>
+                      {incidentLabel(e, i)}{" "}
+                      {!incidentInfo(e, i) && " · No longer eligible"}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
       {!!selected.length && draft && (
         <>
@@ -599,9 +676,12 @@ function CaseEditor({
             <fieldset className="space-y-4" disabled={busy || locked}>
               <div className="flex flex-wrap justify-between items-center">
                 <h3 className="font-bold">
-                  Form 195 · {formDate(e, selected)}
+                  Form 195{!standalone && " · " + formDate(e, selected)}
                 </h3>
-                <span className="text-sm">{site} · Latest selected date</span>
+                <span className="text-sm">
+                  {site}
+                  {!standalone && " · Latest selected date"}
+                </span>
               </div>
               <div className="grid gap-3 md:grid-cols-3">
                 {(["level", "area", "department"] as const).map((k, i) => (
@@ -614,11 +694,15 @@ function CaseEditor({
                     >
                       <option value="">Choose…</option>
                       {(k === "level"
-                        ? levels
+                        ? standalone
+                          ? manualLevels
+                          : levels
                         : k === "area"
-                          ? attendance
-                            ? [areas[0]]
-                            : areas.slice(1)
+                          ? standalone
+                            ? manualAreas
+                            : attendance
+                              ? [areas[0]]
+                              : areas.slice(1)
                           : departments
                       ).map((o) => (
                         <option key={o} value={o}>
@@ -647,15 +731,17 @@ function CaseEditor({
               ))}
               {!locked && (
                 <>
-                  <button
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => {
-                      const fresh = bundleDraft(e, selected);
-                      patch({ action: fresh.action, details: fresh.details });
-                    }}
-                  >
-                    Regenerate wording
-                  </button>
+                  {!standalone && (
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => {
+                        const fresh = bundleDraft(e, selected);
+                        patch({ action: fresh.action, details: fresh.details });
+                      }}
+                    >
+                      Regenerate wording
+                    </button>
+                  )}
                   <label className="flex gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -663,10 +749,18 @@ function CaseEditor({
                       checked={draft.verified && (!stale || changed)}
                       onChange={(ev) => patch({ verified: ev.target.checked })}
                     />
-                    I verified this employee, all selected incidents, earlier
-                    actions and form fields.
+                    {standalone
+                      ? "I verified the employee, incident date and write-up."
+                      : "I verified this employee, all selected incidents, earlier actions and form fields."}
                   </label>
-                  <div className="flex flex-wrap gap-2">
+                  <fieldset
+                    disabled={
+                      !validEntry ||
+                      draft.details.length > 2000 ||
+                      draft.action.length > 2000
+                    }
+                    className="flex flex-wrap gap-2"
+                  >
                     <button className="btn" onClick={() => write("Draft")}>
                       Save draft
                     </button>
@@ -691,7 +785,7 @@ function CaseEditor({
                       onClick={() => {
                         if (
                           confirm(
-                            "Close all selected incidents as handled outside TemcoTools?",
+                            "Mark this case as handled outside TemcoTools?",
                           )
                         )
                           write("Handled");
@@ -702,17 +796,13 @@ function CaseEditor({
                     <button
                       className="btn btn-ghost"
                       onClick={() => {
-                        if (
-                          confirm(
-                            "Close all selected incidents without action?",
-                          )
-                        )
+                        if (confirm("Close this case without action?"))
                           write("Dismissed");
                       }}
                     >
                       No action
                     </button>
-                  </div>
+                  </fieldset>
                   <p className="text-xs">
                     The employee commitment, signatures and submission stay
                     manual.
@@ -731,14 +821,6 @@ function matches(p: Person, f: string) {
   switch (f) {
     case "To review":
       return !!p.pending;
-    case "Drafts":
-      return p.open.some(
-        (c) => c.state === "Draft" || c.evidenceVersion !== p.e.version,
-      );
-    case "Ready":
-      return p.open.some(
-        (c) => c.state === "Ready" && c.evidenceVersion === p.e.version,
-      );
     case "History":
       return !!(p.closed.length || p.e.warnings.length || p.a.all.length);
     default:
@@ -750,7 +832,8 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
   const [notice, say] = useState("Loading saved records…"),
     [busy, wait] = useState(false),
     [nonce, setNonce] = useState(""),
-    [importing, showImport] = useState(false);
+    [importing, showImport] = useState(false),
+    [creating, showPicker] = useState(false);
   const [selected, select] = useState(""),
     [filter, group] = useState("To review"),
     [query, search] = useState("");
@@ -817,6 +900,11 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
       const response = await request(body);
       dirty.current = false;
       focusCase(response.caseId);
+      const { state } = body as { state: Review["state"] };
+      group(
+        state === "Draft" ? "Drafts" : state === "Ready" ? "Ready" : "History",
+      );
+      search("");
       await reload("Case saved. No form submitted.");
     } catch (e) {
       say(message(e));
@@ -852,17 +940,42 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
     }
   }
   const people = board.employees.map((e) => person(board, e));
-  const found = people.filter((p) =>
-    [p.e.code, p.e.name]
+  const term = query.trim().toLowerCase();
+  const employeeMatches = (p: Person) =>
+    [p.e.code, p.e.name].join(" ").toLowerCase().includes(term);
+  const caseMatches = (p: Person, c: Review) =>
+    employeeMatches(p) ||
+    [brief(c), formDate(p.e, c.incidents), c.draft.area, c.draft.level]
       .join(" ")
       .toLowerCase()
-      .includes(query.trim().toLowerCase()),
+      .includes(term);
+  const filtered = people.filter(
+    (x) =>
+      matches(x, filter) &&
+      (employeeMatches(x) || x.cases.some((c) => caseMatches(x, c))),
   );
-  const filtered = found.filter((p) => matches(p, filter));
+  const cases = people
+    .flatMap((x) =>
+      x.open.map((c) => ({
+        x,
+        c,
+        ready:
+          c.state === "Ready" &&
+          !needsReview(x.e, c) &&
+          c.incidents.every((i) => incidentInfo(x.e, i)),
+      })),
+    )
+    .sort((a, b) => b.c.updatedAt.localeCompare(a.c.updatedAt));
+  const caseList = filter === "Drafts" || filter === "Ready";
+  const visibleCases = cases.filter(
+    ({ x, c, ready }) => ready === (filter === "Ready") && caseMatches(x, c),
+  );
   const p = people.find((p) => p.e.code === selected);
   const review =
     p?.cases.find((c) => c.id === current) ??
-    p?.open.find((c) => c.incidents[0].source === area);
+    (area === "Manual"
+      ? undefined
+      : p?.open.find((c) => c.incidents[0].source === area));
   function open(x: Person, dest: Source | "History", id = "") {
     if (!leave()) return;
     select(x.e.code);
@@ -871,11 +984,7 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
   }
   function openRow(x: Person) {
     if (filter === "History") return open(x, "History");
-    const c = x.open.find((c) =>
-      filter === "Ready"
-        ? c.state === "Ready" && c.evidenceVersion === x.e.version
-        : c.state === "Draft" || c.evidenceVersion !== x.e.version,
-    );
+    const c = x.open.find((c) => caseMatches(x, c));
     if (c && filter !== "To review")
       return open(x, c.incidents[0].source, c.id);
     open(
@@ -884,27 +993,26 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
         ? "Attendance"
         : x.safety.length
           ? "Safety"
-          : (x.open[0]?.incidents[0].source ?? "History"),
+          : "History",
     );
   }
-  const ready = (relay ? found : []).flatMap((x) =>
-    x.open
-      .filter(
-        (c) =>
-          c.state === "Ready" &&
-          c.evidenceVersion === x.e.version &&
-          c.incidents.every((i) => incidentInfo(x.e, i)),
-      )
-      .map((c) => (
-        <ReadyCard key={c.id} e={x.e} c={c} send={send} busy={busy} />
-      )),
-  );
+  const ready = relay
+    ? cases
+        .filter((r) => r.ready && caseMatches(r.x, r.c))
+        .map(({ x, c }) => (
+          <ReadyCard key={c.id} e={x.e} c={c} send={send} busy={busy} />
+        ))
+    : [];
   const lookup = (
     <input
       className="input w-full sm:max-w-sm"
       type="search"
-      placeholder="Find employee or code"
-      aria-label="Search employees"
+      placeholder={
+        creating
+          ? "Find employee or code"
+          : "Employee, code, case title or date"
+      }
+      aria-label="Search employees and cases"
       value={query}
       onChange={(ev) => search(ev.target.value)}
     />
@@ -922,6 +1030,42 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
           {lookup}
           {ready.length ? ready : <p>No matching ready cases.</p>}
         </>
+      ) : creating ? (
+        <section className="mx-auto max-w-2xl space-y-4">
+          <button
+            className="btn btn-ghost"
+            onClick={() => {
+              showPicker(false);
+              search("");
+            }}
+          >
+            ← Cases
+          </button>
+          <h1 className="font-bold text-2xl">New manual case</h1>
+          <p>Choose an employee from Paycom records.</p>
+          {lookup}
+          <div className="rounded-box bg-base-100 divide-y divide-base-300">
+            {people.filter(employeeMatches).map((x) => (
+              <button
+                key={x.e.code}
+                className="w-full flex text-left justify-between p-4 gap-2 hover:bg-base-200"
+                onClick={() => {
+                  showPicker(false);
+                  search("");
+                  open(x, "Manual");
+                }}
+              >
+                <span className="font-semibold">{x.e.name}</span>
+                <span>{x.e.code} →</span>
+              </button>
+            ))}
+            {!people.some(employeeMatches) && (
+              <p className="p-4">
+                No matching employee. Check the code or refresh Paycom records.
+              </p>
+            )}
+          </div>
+        </section>
       ) : importing ? (
         <>
           <button className="btn btn-ghost" onClick={() => showImport(false)}>
@@ -949,7 +1093,7 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
               }
             }}
           >
-            ← All employees
+            ← Back to cases
           </button>
           <div className="bg-base-100 rounded-box p-4 sm:p-6 space-y-4">
             <div>
@@ -959,29 +1103,70 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
               <h1 className="font-bold text-2xl">{p.e.name}</h1>
             </div>
             <div className="tabs tabs-border flex-nowrap overflow-x-auto">
-              {(["Attendance", "Safety", "History"] as const).map((t) => {
-                const saved = p.open.find((x) => x.incidents[0].source === t);
-                const count =
-                  t === "History"
-                    ? null
-                    : (t === "Attendance" ? p.attendance : p.safety).length;
-                return (
-                  <button
-                    key={t}
-                    disabled={busy}
-                    className={`tab px-2 sm:px-4 ${t === area ? "tab-active" : ""}`}
-                    onClick={() => open(p, t)}
-                  >
-                    {t}
-                    {saved
-                      ? " · " + saved.state
-                      : count
-                        ? " (" + count + ")"
-                        : ""}
-                  </button>
-                );
-              })}
+              {(["Attendance", "Safety", "Manual", "History"] as const).map(
+                (t) => {
+                  const saved =
+                    t === "Manual"
+                      ? undefined
+                      : p.open.find((x) => x.incidents[0].source === t);
+                  const count =
+                    t === "History"
+                      ? null
+                      : t === "Manual"
+                        ? p.open.filter(
+                            (x) => x.incidents[0].source === "Manual",
+                          ).length
+                        : (t === "Attendance" ? p.attendance : p.safety).length;
+                  return (
+                    <button
+                      key={t}
+                      disabled={busy}
+                      className={`tab px-2 sm:px-4 ${t === area ? "tab-active" : ""}`}
+                      onClick={() => {
+                        if (t !== area) open(p, t);
+                      }}
+                    >
+                      {t}
+                      {saved
+                        ? " · " + saved.state
+                        : count
+                          ? " (" + count + ")"
+                          : ""}
+                    </button>
+                  );
+                },
+              )}
             </div>
+            {area === "Manual" && (
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-bold mr-auto">
+                  {review ? "Manual case" : "New manual case"}
+                </h2>
+                {p.open.some((c) => c.incidents[0].source === "Manual") && (
+                  <select
+                    className="select max-w-full"
+                    value={review?.id ?? ""}
+                    disabled={busy}
+                    aria-label="Choose manual case"
+                    onChange={(ev) => open(p, "Manual", ev.target.value)}
+                  >
+                    <option value="">+ New manual case</option>
+                    {p.cases
+                      .filter(
+                        (c) =>
+                          c.incidents[0].source === "Manual" &&
+                          (p.open.includes(c) || c === review),
+                      )
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {incidentLabel(p.e, c.incidents[0])} ·{" "}
+                          {formDate(p.e, c.incidents)} · {c.state}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+            )}
             {area === "History" ? (
               <RecordHistory
                 p={p}
@@ -1003,7 +1188,19 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
       ) : (
         <>
           <CaseHeader admin={admin} view="cases">
-            <button className="btn btn-primary" onClick={() => showImport(true)}>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                search("");
+                showPicker(true);
+              }}
+            >
+              + Manual case
+            </button>
+            <button
+              className="btn btn-outline"
+              onClick={() => showImport(true)}
+            >
               Add safety alerts
             </button>
           </CaseHeader>
@@ -1017,73 +1214,115 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
                     aria-pressed={filter === f}
                     onClick={() => group(f)}
                   >
-                    {f} {people.filter((x) => matches(x, f)).length}
+                    {f}{" "}
+                    {f === "Ready" || f === "Drafts"
+                      ? cases.filter((r) => r.ready === (f === "Ready")).length
+                      : people.filter((x) => matches(x, f)).length}
                   </button>
                 ))}
               </div>
               {lookup}
             </div>
-            <div className="hidden sm:grid grid-cols-[2fr_1fr_1fr_1fr_auto] items-center text-sm bg-base-200/60 px-5 py-3 font-medium">
-              <span>Employee</span>
-              <span>Attendance</span>
-              <span>Safety</span>
-              <span>Open cases</span>
-              <span className="invisible">→</span>
-            </div>
-            {filtered.map((x) => (
-              <button
-                key={x.e.code}
-                className="w-full text-left grid grid-cols-2 sm:grid-cols-[2fr_1fr_1fr_1fr_auto] gap-y-2 items-center p-4 sm:px-5 border-t border-base-300 hover:bg-primary/5"
-                onClick={() => openRow(x)}
-              >
-                <span className="col-span-2 sm:col-span-1 pr-2">
-                  <span className="font-semibold block">{x.e.name}</span>
-                  <span className="text-xs text-base-content/60">
-                    {x.e.code}
-                  </span>
-                </span>
-                <span className="text-sm">
-                  {x.a.total == null ? "No total" : x.a.total + " pts"}
-                  <span className="block text-xs text-base-content/65">
-                    {x.attendance.length} to review
-                  </span>
-                </span>
-                <span className="text-sm">
-                  {x.safety.length} {x.safety.length === 1 ? "alert" : "alerts"}
-                  <span className="block text-xs text-base-content/65">
-                    to review
-                  </span>
-                </span>
-                <span className="flex flex-wrap gap-1">
-                  {x.open.length
-                    ? x.open.map((c) => (
-                        <span
-                          key={c.id}
-                          className="badge badge-sm badge-soft badge-primary"
-                        >
-                          {c.evidenceVersion === x.e.version
-                            ? c.state
-                            : "Recheck"}
-                        </span>
-                      ))
-                    : "—"}
-                </span>
-                <span className="text-right text-primary">→</span>
-              </button>
-            ))}
-            {!filtered.length && (
-              <div className="p-8 text-center">
-                No employees in this view.{" "}
-                <button
-                  className="link link-primary"
-                  onClick={() => {
-                    group("All");
-                    search("");
-                  }}
-                >
-                  View all employees
-                </button>
-              </div>
+            {caseList ? (
+              <>
+                {visibleCases.map(({ x, c }) => (
+                  <button
+                    key={c.id}
+                    className="w-full text-left grid sm:grid-cols-[1fr_1.25fr_auto] items-center gap-2 p-4 sm:px-5 border-t border-base-300 hover:bg-primary/5"
+                    onClick={() => open(x, c.incidents[0].source, c.id)}
+                  >
+                    <span>
+                      <span className="block font-semibold">{x.e.name}</span>
+                      <span className="text-sm text-base-content/65">
+                        {x.e.code} · {formDate(x.e, c.incidents)}
+                      </span>
+                    </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      <span className="font-semibold">{brief(c)}</span>
+                      <span className="block text-sm text-base-content/70">
+                        {c.draft.level || "Level pending"}
+                        {c.draft.area &&
+                          " · " +
+                            (c.draft.area === areas[1]
+                              ? "Safety"
+                              : c.draft.area)}
+                      </span>
+                    </span>
+                    <span className="text-primary">
+                      {needsReview(x.e, c) ? "Recheck" : "Open"} →
+                    </span>
+                  </button>
+                ))}
+                {!visibleCases.length && (
+                  <p className="p-5">
+                    No matching {filter === "Ready" ? "ready cases" : "drafts"}.
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="hidden sm:grid grid-cols-[2fr_1fr_1fr_1fr_auto] items-center text-sm bg-base-200/60 px-5 py-3 font-medium">
+                  <span>Employee</span>
+                  <span>Attendance</span>
+                  <span>Safety</span>
+                  <span>Open cases</span>
+                  <span className="invisible">→</span>
+                </div>
+                {filtered.map((x) => (
+                  <button
+                    key={x.e.code}
+                    className="w-full text-left grid grid-cols-2 sm:grid-cols-[2fr_1fr_1fr_1fr_auto] gap-y-2 items-center p-4 sm:px-5 border-t border-base-300 hover:bg-primary/5"
+                    onClick={() => openRow(x)}
+                  >
+                    <span className="col-span-2 sm:col-span-1 pr-2">
+                      <span className="font-semibold block">{x.e.name}</span>
+                      <span className="text-xs text-base-content/60">
+                        {x.e.code}
+                      </span>
+                    </span>
+                    <span className="text-sm">
+                      {x.a.total == null ? "No total" : x.a.total + " pts"}
+                      <span className="block text-xs text-base-content/65">
+                        {x.attendance.length} to review
+                      </span>
+                    </span>
+                    <span className="text-sm">
+                      {x.safety.length}{" "}
+                      {x.safety.length === 1 ? "alert" : "alerts"}
+                      <span className="block text-xs text-base-content/65">
+                        to review
+                      </span>
+                    </span>
+                    <span className="flex flex-wrap gap-1">
+                      {x.open.length
+                        ? x.open.map((c) => (
+                            <span
+                              key={c.id}
+                              className="badge badge-sm badge-soft badge-primary"
+                            >
+                              {!needsReview(x.e, c) ? c.state : "Recheck"}
+                            </span>
+                          ))
+                        : "—"}
+                    </span>
+                    <span className="text-right text-primary">→</span>
+                  </button>
+                ))}
+                {!filtered.length && (
+                  <div className="p-8 text-center">
+                    No employees in this view.{" "}
+                    <button
+                      className="link link-primary"
+                      onClick={() => {
+                        group("All");
+                        search("");
+                      }}
+                    >
+                      View all employees
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </>

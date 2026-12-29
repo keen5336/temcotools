@@ -62,4 +62,12 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
     textarea_2: data.action,
   });
   await assert.rejects(fillDAF(data), /empty form/);
+  form.data = { select_10: "Technician" };
+  data.area = "UNIFORM / DRESS CODE";
+  data.level = "MANAGER NOTES";
+  await fillDAF(data);
+  assert.equal(form.data.select_1, data.area);
+  assert.equal(form.data.select, data.level);
+  assert.equal(form.data.textarea, data.details);
+  assert.equal(form.data.signature, undefined);
 });

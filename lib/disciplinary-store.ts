@@ -46,8 +46,13 @@ export async function roster(employeeCode?: string) {
     });
     rows.set(e.code, e);
   }
-  for (const e of rows.values())
+  for (const e of rows.values()) {
     e.version = createHash("sha256").update(JSON.stringify(e)).digest("hex");
+    // A Paycom refresh doesn't alter the facts of a standalone write-up.
+    e.manualVersion = createHash("sha256")
+      .update(JSON.stringify([e.code, e.name]))
+      .digest("hex");
+  }
   return rows;
 }
 

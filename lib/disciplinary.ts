@@ -15,6 +15,31 @@ export const areas = [
   safetyArea,
   "ALCOHOL / TOBACCO / DRUG POLICY",
 ] as const;
+// Form 195 offers additional choices for independent write-ups. Keep these
+// separate from the attendance progression and safety import options.
+export const manualLevels = [
+  ...levels,
+  "SUSPENSION INVESTIGATION ONLY",
+  "MANAGER NOTES",
+] as const;
+export const manualAreas = [
+  ...areas,
+  "MEAL BREAK POLICY",
+  "UNIFORM / DRESS CODE",
+  "CLOCK IN/OUT PROCEDURE",
+  "BEHAVIOR / INSUBORDINATION",
+  "PERFORMANCE (COMMUNICATION, ETC)",
+  "MCODE IMPROPER USE / ABUSE",
+  "TRAFFIC CITATION / TICKET",
+  "DOT COMPLIANCE",
+  "FAILURE TO REPORT ACCIDENT/DAMAGE/INJURY",
+  "ACCEPTING TIPS / THEFT / FRAUD",
+  "NOTE TRACKING FOR MISSED CUSTOMERS",
+  "MISSING PARTS / TOOLS",
+  "IMPROPER USE OF GAS CARD",
+  "CUSTOMER SATISFACTION",
+  "COMPANY POLICY (NON-SAFETY)",
+] as const;
 export const departments = [
   "Technician",
   "Warehouse",
@@ -37,11 +62,22 @@ const attendance = z.strictObject({
   code,
   key: z.string().regex(/^[a-f0-9]{64}$/),
 });
-export const eventSchema = z.discriminatedUnion("source", [attendance, safety]);
+export const manual = z.strictObject({
+  source: z.literal("Manual"),
+  code,
+  key: z.uuid(),
+  title: z.string().trim().min(1).max(120),
+  date: z.iso.date(),
+});
+export const eventSchema = z.discriminatedUnion("source", [
+  attendance,
+  safety,
+  manual,
+]);
 export type Incident = z.infer<typeof eventSchema>;
 export const draftSchema = z.strictObject({
-  level: z.enum(["", ...levels]),
-  area: z.enum(["", ...areas]),
+  level: z.enum(["", ...manualLevels]),
+  area: z.enum(["", ...manualAreas]),
   department: z.enum(["", ...departments]),
   details: z.string().trim().max(2000),
   action: z.string().trim().max(2000),
@@ -61,6 +97,7 @@ export type Employee = {
   points: PointHistory | null;
   warnings: Warning[];
   version: string;
+  manualVersion?: string;
 };
 export type Review = {
   id: string;
@@ -77,6 +114,12 @@ export type Board = {
   cases: Review[];
   alerts: Incident[];
 };
+export function evidenceVersion(e: Employee, source: Incident["source"]) {
+  return source === "Manual" ? e.manualVersion : e.version;
+}
+export function needsReview(e: Employee, c: Review) {
+  return evidenceVersion(e, c.incidents[0].source) !== c.evidenceVersion;
+}
 export function pointsFor(p: PointHistory | null) {
   return (p?.events ?? [])
     .flatMap((e) => {
@@ -92,6 +135,7 @@ export function pointsFor(p: PointHistory | null) {
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 export function history(e: Employee, source: Incident["source"]) {
+  if (source === "Manual") return [];
   return e.warnings.filter((w) =>
     source === "Attendance"
       ? w.area === "ATTENDANCE"
@@ -157,7 +201,7 @@ export function attendanceReview(e: Employee) {
 }
 export function incidentKey(i: Incident) {
   return JSON.stringify(
-    i.source === "Attendance"
+    i.source !== "Safety"
       ? [i.source, i.code, i.key]
       : [
           i.source,
@@ -170,6 +214,8 @@ export function incidentKey(i: Incident) {
   );
 }
 export function incidentInfo(e: Employee, i: Incident) {
+  if (i.source === "Manual")
+    return { date: i.date, label: i.title, details: "" };
   if (i.source === "Safety")
     return {
       date: i.date,
@@ -221,22 +267,27 @@ export function newDraft(e: Employee, i: Incident): Draft {
     level: "",
     verified: false,
     area:
-      i.source === "Attendance"
-        ? areas[0]
-        : /smoking/i.test(i.behavior)
-          ? ""
-          : safetyArea,
+      i.source === "Manual"
+        ? ""
+        : i.source === "Attendance"
+          ? areas[0]
+          : /smoking/i.test(i.behavior)
+            ? ""
+            : safetyArea,
     department:
       departments.find(
         (d) => d === dept || (d.startsWith("Customer") && dept === "CSR"),
       ) ?? "",
     details: info?.details ?? "",
-    action: actions[info?.label.toLowerCase() ?? ""] ?? "",
+    action:
+      i.source === "Manual"
+        ? ""
+        : (actions[info?.label.toLowerCase() ?? ""] ?? ""),
   };
 }
 
 export function incidentDate(e: Employee, i: Incident) {
-  return i.source === "Safety"
+  return i.source !== "Attendance"
     ? i.date
     : (e.points?.events.find((r) => r.key === i.key)?.date ?? "");
 }

@@ -1,5 +1,5 @@
 import type { SessionData } from "@/lib/session";
-import type { Employee, Review } from "@/lib/disciplinary";
+import { needsReview, type Employee, type Review } from "@/lib/disciplinary";
 import type { PointEvent } from "@/lib/employee-points";
 import { roster, savedReviews } from "@/lib/disciplinary-store";
 import { OAuthError } from "./config";
@@ -52,7 +52,10 @@ function caseSummary(c: Review, e?: Employee) {
     level: c.draft.level,
     updatedAt: c.updatedAt,
     revision: c.revision,
-    evidenceChanged: e?.version !== c.evidenceVersion,
+    evidenceChanged: !e || needsReview(e, c),
+    ...(c.incidents[0].source === "Manual"
+      ? { title: c.incidents[0].title, incidentDate: c.incidents[0].date }
+      : {}),
   };
 }
 function page<T>(items: T[], { offset = 0, limit = 25 }: Filter) {
@@ -144,7 +147,7 @@ export async function readEmployeeData(
         ...caseSummary(c, e),
         draft: c.draft,
         incidents: c.incidents.map((i) => {
-          if (i.source === "Safety") return i;
+          if (i.source !== "Attendance") return i;
           const event = events.get(i.key);
           return { ...i, exception: event ? exception(event) : null };
         }),

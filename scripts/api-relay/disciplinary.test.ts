@@ -297,6 +297,157 @@ test(
         data: { role: "user", jobRole: "driver_manager" },
       });
       assert.equal((await send()).status, 200);
+      // Manual cases stand alone, even when the employee already has a reviewed case.
+      const manualIncident = {
+        source: "Manual",
+        code,
+        title: "Uniform follow-up",
+        date: "2026-12-17",
+        key: crypto.randomUUID(),
+      };
+      const manualDraft = {
+        op: "save",
+        state: "Draft",
+        version: e.manualVersion,
+        revision: 0,
+        incidents: [manualIncident],
+        draft: {
+          level: "",
+          area: "",
+          department: "",
+          details: "Draft",
+          action: "",
+          verified: false,
+        },
+      };
+      assert.equal(
+        (await send({ ...manualDraft, state: "Ready" })).status,
+        400,
+      );
+      assert.equal(
+        (
+          await send({
+            ...manualDraft,
+            incidents: [{ ...manualIncident, title: " " }],
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await send({
+            ...manualDraft,
+            incidents: [{ ...manualIncident, date: "2026-13-31" }],
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await send({ ...manualDraft, incidents: [manualIncident, incident] }))
+          .status,
+        400,
+      );
+      const manualId = (await (await send(manualDraft)).json()).caseId;
+      assert.ok(manualId);
+      assert.equal((await send(manualDraft)).status, 409);
+      const manualFill = { op: "fill", id: manualId, revision: 1 };
+      assert.equal((await send(manualFill)).status, 409);
+      const second = {
+        ...manualIncident,
+        key: crypto.randomUUID(),
+        title: "Second write-up",
+      };
+      assert.equal(
+        (await send({ ...manualDraft, incidents: [manualIncident, second] }))
+          .status,
+        400,
+      );
+      const secondId = (
+        await (await send({ ...manualDraft, incidents: [second] })).json()
+      ).caseId;
+      assert.ok(secondId && secondId !== manualId);
+      const readyManual = {
+        ...manualDraft,
+        caseId: manualId,
+        revision: 1,
+        state: "Ready",
+        incidents: [
+          { ...manualIncident, title: "Uniform policy", date: "2026-12-18" },
+        ],
+        draft: {
+          ...draft,
+          area: "UNIFORM / DRESS CODE",
+          details: "Test observation",
+          action: "Test follow-up",
+        },
+      };
+      assert.equal(
+        (await send({ ...readyManual, incidents: [second] })).status,
+        409,
+      );
+      assert.equal(
+        (
+          await send({
+            ...readyManual,
+            draft: { ...readyManual.draft, verified: false },
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await send({ ...grouped, revision: 2, draft: readyManual.draft }))
+          .status,
+        400,
+      );
+      assert.equal((await send(readyManual)).status, 200);
+      assert.equal((await send(readyManual)).status, 409);
+      assert.equal((await send(manualFill)).status, 409);
+      const manualReady = { ...manualFill, revision: 2 };
+      const manualFields = await (await send(manualReady)).json();
+      assert.deepEqual(manualFields, {
+        code,
+        site: "19600-Shakopee MN 3PL",
+        level: draft.level,
+        department: "Warehouse",
+        date: "2026-12-18",
+        area: "UNIFORM / DRESS CODE",
+        details: "Test observation",
+        action: "Test follow-up",
+      });
+      const currentManual = await read("disciplinary.cases", {
+        source: "Manual",
+        employeeCode: code,
+      });
+      assert.ok("items" in currentManual);
+      assert.equal(currentManual.total, 2);
+      const singleManual = await read("disciplinary.case", {
+        caseId: manualId,
+      });
+      assert.ok("incidents" in singleManual);
+      assert.deepEqual(singleManual.incidents, readyManual.incidents);
+      assert.equal(
+        (
+          await send({
+            ...manualDraft,
+            caseId: secondId,
+            revision: 1,
+            state: "Dismissed",
+            incidents: [second],
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await send({
+            ...manualDraft,
+            caseId: secondId,
+            revision: 2,
+            incidents: [second],
+          })
+        ).status,
+        200,
+      );
       const nextAlert = { ...alert, date: "2026-12-21" };
       assert.equal(
         (await send({ op: "import", rows: [nextAlert] })).status,
@@ -390,6 +541,20 @@ test(
       assert.equal((await send(fill)).status, 409);
       assert.equal((await send({ ...fill, revision: 2 })).status, 409);
       assert.equal((await send({ ...grouped, revision: 2 })).status, 409);
+      assert.equal(
+        (await send(manualReady)).status,
+        200,
+        "a point change must not invalidate a manual case",
+      );
+      await prisma.paycomPointHistory.update({
+        where: { employeeCode: code },
+        data: { employeeName: "CHANGED, NAME" },
+      });
+      assert.equal(
+        (await send(manualReady)).status,
+        409,
+        "changed employee identity needs review",
+      );
       process.env.TEMCO_DEV_MODE = "copy";
       assert.equal((await send()).status, 403);
       delete process.env.TEMCO_DEV_MODE;
