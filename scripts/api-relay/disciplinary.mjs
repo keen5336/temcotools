@@ -14,7 +14,7 @@ export function dafForm() {
   }
   walk(root);
   if (matches.size !== 1)
-    throw Error("Open a blank Form 195 and wait for it to load.");
+    throw new DAFError("Open a blank Form 195 and wait for it to load.");
   return [...matches][0];
 }
 export function dafHere() {
@@ -23,9 +23,34 @@ export function dafHere() {
     location.pathname === "/form/195/submit-form"
   );
 }
+// Only relay our own field labels and explanations to the picker, never form content.
+const dafLabels = {
+  temcoemployees: "Employee",
+  email_1: "General Manager’s Email",
+  select_3: "Division",
+  temcoregions: "Region",
+  select_2: "Regional Manager’s Email",
+  date: "Form Date",
+  temcosites: "Employee Location",
+  select_10: "EE Department",
+  select: "Discipline Type",
+  select_1: "Area",
+  date_1: "Date of Instance",
+  textarea: "Details",
+  textarea_2: "Coaching or Disciplinary Action",
+};
+class DAFError extends Error {}
+
+function dafOptions(input) {
+  // Region is a native select. Vueform's searchable dropdowns use eo.
+  return input?.tagName === "SELECT"
+    ? Array.from(input.options)
+    : (input?.eo ?? []);
+}
+
 export async function fillDAF(data) {
   if (!dafHere() || !data || !/^([A-Z0-9_-]{1,24})$/.test(data.code))
-    throw Error("Check the form and employee.");
+    throw new DAFError("Check the form and employee.");
   const form = dafForm();
   const defaults = {
     email_1: data.generalManagerEmail,
@@ -46,7 +71,7 @@ export async function fillDAF(data) {
   };
   const check = () => {
     if (!dafHere() || form !== dafForm())
-      throw Error("Form changed. Reconnect.");
+      throw new DAFError("Form changed. Reconnect.");
     for (const k of [
       "temcoemployees",
       ...Object.keys(fields),
@@ -65,46 +90,63 @@ export async function fillDAF(data) {
       if (k === "select_10" && (v === "Technician" || v === data.department))
         continue;
       if (v && (!Array.isArray(v) || v.length))
-        throw Error(
-          "Use an empty form. Existing entries will not be replaced.",
+        throw new DAFError(
+          `Use an empty form. ${dafLabels[k] ?? "A protected field"} already has an entry.`,
         );
     }
   };
   check();
-  const employee = form.el$("temcoemployees").input;
+  const employee = form.el$("temcoemployees")?.input;
+  if (!employee)
+    throw new DAFError("Employee search is unavailable. Reload Form 195.");
   employee.search = data.code;
   const until = Date.now() + 8000;
   let hits = [];
   do {
     await new Promise((resolve) => setTimeout(resolve, 120));
-    hits = (employee.eo || []).filter(
+    hits = dafOptions(employee).filter(
       (r) => r.value === r.label && r.label?.startsWith("(" + data.code + ") "),
     );
   } while (!hits.length && Date.now() < until);
   if (hits.length !== 1)
-    throw Error("Could not confirm one employee code in the directory.");
+    throw new DAFError("Could not confirm one employee code in the directory.");
   const values = { temcoemployees: hits[0].value, ...fields };
   for (const [key, value] of Object.entries(values)) {
     const el = form.el$(key);
-    if (!value || !el?.update)
-      throw Error("Missing or unsupported form field.");
+    if (!value || typeof el?.update !== "function")
+      throw new DAFError(
+        `Missing or unsupported field on Form 195 · ${dafLabels[key]}.`,
+      );
     if (key.startsWith("select") || key.startsWith("temco")) {
-      if (!el.input?.eo?.some((r) => r.value === value))
-        throw Error("Check the current dropdown options on Form 195.");
+      const available = () =>
+        dafOptions(el.input).some((r) => r.value === value && !r.disabled);
+      // The site and region lists load independently of employee search.
+      if (key === "temcoregions" || key === "temcosites") {
+        while (
+          !available() &&
+          !dafOptions(el.input).some((r) => r.value && !r.disabled) &&
+          Date.now() < until
+        )
+          await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+      if (!available())
+        throw new DAFError(
+          `Check the ${dafLabels[key]} dropdown on Form 195. The expected option is unavailable.`,
+        );
     }
   }
   check();
   for (const [key, value] of Object.entries(values))
     if (form.data[key] !== value) form.el$(key).update(value);
   await new Promise((resolve) => setTimeout(resolve, 150));
-  if (
-    !dafHere() ||
-    form !== dafForm() ||
-    Object.entries(values).some(([key, v]) => form.data[key] !== v)
-  )
-    throw Error(
-      "Some fields did not match. Inspect the form before continuing.",
-    );
+  if (!dafHere() || form !== dafForm())
+    throw new DAFError("Form changed. Inspect it before continuing.");
+  for (const [key, value] of Object.entries(values)) {
+    if (form.data[key] !== value)
+      throw new DAFError(
+        `${dafLabels[key]} did not match. Inspect the form before continuing.`,
+      );
+  }
 }
 export function startDAF(origin) {
   if (!dafHere()) return;
@@ -167,17 +209,26 @@ export function startDAF(origin) {
         return;
       stop();
       open.disabled = true;
+      note.textContent = "Checking Form 195…";
       let ok = false;
+      let reason = "";
       try {
         await fillDAF(event.data.fields);
         ok = true;
         note.textContent =
           "Draft filled. Verify employee and fields. Sign and submit manually.";
       } catch (e) {
-        note.textContent = e.message || "Check the form before continuing.";
+        reason =
+          e instanceof DAFError
+            ? e.message
+            : "Could not confirm the fill. Check Form 195 before continuing.";
+        note.textContent = reason;
         open.disabled = false;
       }
-      popup.postMessage({ type: "temco-daf-result", nonce, ok }, origin);
+      popup.postMessage(
+        { type: "temco-daf-result", nonce, ok, reason },
+        origin,
+      );
     }
     window.addEventListener("message", receive);
   };

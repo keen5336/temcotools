@@ -940,7 +940,10 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
       say(
         e.data.ok
           ? "Draft filled. Review it on the Forms tab. Nothing submitted."
-          : "Check the Forms tab for the error. Reconnect before retrying.",
+          : typeof e.data.reason === "string" && e.data.reason
+            ? e.data.reason +
+              " Choose a reviewed case again from the Forms tab."
+            : "Check the Forms tab for the error. Reconnect before retrying.",
       );
       setBoard(empty);
     }
@@ -1101,11 +1104,13 @@ export default function DisciplinaryCases({ admin }: { admin: boolean }) {
         </div>
       )}
       {relay ? (
-        <>
-          <h1 className="text-2xl font-bold">Choose a reviewed case</h1>
-          {lookup}
-          {ready.length ? ready : <p>No matching ready cases.</p>}
-        </>
+        notice && !board.employees.length ? null : (
+          <>
+            <h1 className="text-2xl font-bold">Choose a reviewed case</h1>
+            {lookup}
+            {ready.length ? ready : <p>No matching ready cases.</p>}
+          </>
+        )
       ) : creating ? (
         <section className="mx-auto max-w-2xl space-y-4">
           <button

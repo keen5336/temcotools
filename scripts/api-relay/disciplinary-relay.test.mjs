@@ -19,6 +19,11 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   };
   const row = { label: "(DEMO) Test", value: "(DEMO) Test" };
   const employee = { eo: [row, row] };
+  // The region control is an HTMLSelectElement, unlike the other pickers.
+  const region = {
+    tagName: "SELECT",
+    options: [{ value: "Other" }, { value: data.region }],
+  };
   const form = {
     data: { select_10: "Technician" },
     updates: [],
@@ -28,7 +33,9 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
         input:
           k === "temcoemployees"
             ? employee
-            : { eo: Object.values(data).map((value) => ({ value })) },
+            : k === "temcoregions"
+              ? region
+              : { eo: Object.values(data).map((value) => ({ value })) },
         update(v) {
           form.updates.push(k);
           form.data[k] = v;
@@ -59,6 +66,9 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   await assert.rejects(fillDAF({ ...data, level: "Invalid" }), /dropdown/);
   for (const field of ["division", "region", "regionalManagerEmail"])
     await assert.rejects(fillDAF({ ...data, [field]: "Unknown" }), /dropdown/);
+  region.options[1].disabled = true;
+  await assert.rejects(fillDAF(data), /Region dropdown/);
+  region.options[1].disabled = false;
   await assert.rejects(fillDAF({ ...data, formDate: undefined }), /Missing/);
   for (const field of [
     "email_1",
@@ -73,6 +83,12 @@ test("Form 195 requires a unique employee, blank fields and exact options, with 
   }
   assert.deepEqual(form.updates, []);
   assert.deepEqual(form.data, { select_10: "Technician" });
+  // Options can arrive later than the employee directory response.
+  const options = region.options;
+  region.options = [];
+  setTimeout(() => {
+    region.options = options;
+  }, 230);
   await fillDAF(data);
   assert.deepEqual(form.data, {
     select_10: "Warehouse",
