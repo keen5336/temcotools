@@ -15,8 +15,7 @@ export default async function LpnPutAwayPage() {
       <main className="max-w-screen-xl mx-auto px-4 py-8 print:p-0">
         <h1 className="print:hidden text-2xl font-semibold text-base-content mb-1">LPN Put Away</h1>
         <p className="print:hidden text-base-content/70 mb-6">
-          Generate barcodes for received items that need to be put away. The next dispatch manifest determines
-          which LPNs are planned for staging.
+          Generate barcodes for LPNs still in Placing. Check the dispatch date before you start.
         </p>
         <LpnPutAwayClient initialInventory={initialInventory} />
       </main>

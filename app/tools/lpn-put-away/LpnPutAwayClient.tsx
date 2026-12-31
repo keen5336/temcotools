@@ -18,6 +18,8 @@ import type { LpnPutAwayInventoryData, WmsInventorySyncSummary } from "@/lib/wms
 type SourceMode = "inventory" | "upload";
 
 type PutAwayRow = {
+  status: string;
+  stagingRoute?: string;
   lpn: string;
   sku: string;
   vendor: string;
@@ -62,6 +64,7 @@ export default function LpnPutAwayClient({
   const [sourceMode, setSourceMode] = useState<SourceMode>("inventory");
   const [selectedDate, setSelectedDate] = useState(initialInventory.selectedDate);
 
+  const [dispatchOverride, setDispatchOverride] = useState("");
   const [showStaging, setShowStaging] = useState(false);
   const [barcodes, setBarcodes] = useState(false);
   const request = useRef(0);
@@ -107,7 +110,7 @@ export default function LpnPutAwayClient({
     return () => window.clearInterval(timer);
   }, [syncingInventory]);
 
-  const fetchInventoryForDate = useCallback(async (dateValue: string) => {
+  const fetchInventoryForDate = useCallback(async (dateValue: string, override: string) => {
     const id = ++request.current;
     setBarcodes(false);
     setCopyStatus("");
@@ -118,7 +121,9 @@ export default function LpnPutAwayClient({
     setLoadingInventory(true);
     setInventoryError("");
     try {
-      const res = await fetch(`/api/lpn-put-away?date=${encodeURIComponent(dateValue)}`, {
+      const params = new URLSearchParams({ date: dateValue });
+      if (override) params.set("dispatchDate", override);
+      const res = await fetch(`/api/lpn-put-away?${params}`, {
         cache: "no-store",
       });
       const json = (await res.json()) as {
@@ -166,7 +171,7 @@ export default function LpnPutAwayClient({
       setSyncMessage(
         `Inventory updated (${s.uniqueLpns.toLocaleString()} LPNs · +${s.insertedCount} new · ${s.updatedCount} updated in ${(s.durationMs / 1000).toFixed(1)}s).`,
       );
-      await fetchInventoryForDate(selectedDate);
+      await fetchInventoryForDate(selectedDate, dispatchOverride);
     } catch (err) {
       setInventoryError(err instanceof Error ? err.message : "Failed to update WMS Inventory.");
     } finally {
@@ -176,7 +181,15 @@ export default function LpnPutAwayClient({
 
   function handleDateChange(nextDate: string) {
     setSelectedDate(nextDate);
-    void fetchInventoryForDate(nextDate);
+    setDispatchOverride("");
+    setShowStaging(false);
+    void fetchInventoryForDate(nextDate, "");
+  }
+
+  function changeDispatch(day: string) {
+    setDispatchOverride(day);
+    setShowStaging(false);
+    void fetchInventoryForDate(selectedDate, day);
   }
 
   function handleModeSwitch(nextMode: SourceMode) {
@@ -184,7 +197,7 @@ export default function LpnPutAwayClient({
     setSourceMode(nextMode);
     setCopyStatus("");
     if (nextMode === "inventory" && selectedDate && inventoryData.selectedDate !== selectedDate) {
-      void fetchInventoryForDate(selectedDate);
+      void fetchInventoryForDate(selectedDate, dispatchOverride);
     }
   }
 
@@ -193,6 +206,7 @@ export default function LpnPutAwayClient({
     const first = rows[0];
     return {
       lpn: findColumn(first, "LPN"),
+      status: findColumn(first, "Status"),
       sku: findColumn(first, "SKU"),
       orderNumber: findColumn(first, "Order Number"),
       vendor: findColumn(first, "Vendor"),
@@ -208,10 +222,11 @@ export default function LpnPutAwayClient({
   }, [rows]);
 
   const uploadResults = useMemo<PutAwayRow[]>(() => {
-    const { lpn, sku, orderNumber, vendor, receivedDate, description, customerName } = columns;
+    const { lpn, status, sku, orderNumber, vendor, receivedDate, description, customerName } = columns;
     if (
       missingColumns.length ||
       !lpn ||
+      !status ||
       !orderNumber ||
       !vendor ||
       !receivedDate ||
@@ -224,6 +239,7 @@ export default function LpnPutAwayClient({
       .filter((row) => parseDateLike(row[receivedDate]) === selectedDate)
       .map((row) => ({
         lpn: valueToString(row[lpn]),
+        status: valueToString(row[status]),
         sku: sku ? valueToString(row[sku]) : "",
         vendor: valueToString(row[vendor]),
         customerName: valueToString(row[customerName]),
@@ -233,22 +249,22 @@ export default function LpnPutAwayClient({
   }, [columns, rows, selectedDate, missingColumns]);
 
   const current =
-    !!selectedDate && !loadingInventory && !syncingInventory && inventoryData.selectedDate === selectedDate;
-  const {
-    rows: results,
-    staged,
-    total,
-  } = useMemo(() => {
-    const known = new Map(inventoryData.rows.map((r) => [r.lpn.toUpperCase(), r]));
-    const receipts =
-      sourceMode === "inventory"
-        ? inventoryData.rows
-        : uploadResults.map((r) => {
-            const match = known.get(r.lpn.toUpperCase());
-            return { ...r, sku: r.sku || (match?.orderNumber === r.orderNumber ? match.sku : "") };
-          });
-    return putAwayList(current ? receipts : [], inventoryData.manifest?.items ?? [], showStaging);
-  }, [current, inventoryData, sourceMode, uploadResults, showStaging]);
+    !!selectedDate && !loadingInventory && !syncingInventory && inventoryData.selectedDate === selectedDate &&
+    (dispatchOverride ? inventoryData.dispatchDate === dispatchOverride : inventoryData.dispatchSource !== "manual");
+
+  const list = useMemo(() => {
+    if (sourceMode === "inventory") return inventoryData;
+    const known = new Map([...inventoryData.rows, ...inventoryData.stagingRows].map(r => [r.lpn.toUpperCase(), r]));
+    const receipts = uploadResults.map((r) => {
+      const match = known.get(r.lpn.toUpperCase());
+      return { ...r, sku: r.sku || (match?.orderNumber === r.orderNumber ? match.sku : "") };
+    });
+    return putAwayList(receipts, inventoryData.manifest?.items ?? []);
+  }, [inventoryData, sourceMode, uploadResults]);
+  const results = useMemo<PutAwayRow[]>(() => {
+    if (!current) return [];
+    return showStaging ? [...list.rows, ...list.stagingRows] : list.rows;
+  }, [current, list, showStaging]);
 
   const lpnList = useMemo(
     () =>
@@ -400,10 +416,32 @@ export default function LpnPutAwayClient({
             </div>
 
             <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="dispatch-date" className="font-medium">Dispatch Date</label>
+                {dispatchOverride && (
+                  <button className="link text-sm" disabled={syncingInventory} onClick={() => changeDispatch("")}>
+                    Use automatic date
+                  </button>
+                )}
+              </div>
+              <input id="dispatch-date" type="date" className="input input-bordered w-full"
+                min={selectedDate} disabled={!selectedDate || syncingInventory}
+                value={dispatchOverride || (inventoryData.selectedDate === selectedDate ? inventoryData.dispatchDate : "")}
+                onChange={e => changeDispatch(e.target.value)} />
+              {current && (
+                <p className="text-xs text-base-content/75">
+                  {{ audit: "Morning audit", calendar: "Next dispatch day", manual: "Manual date" }[inventoryData.dispatchSource]}
+                  {inventoryData.manifest && ` · Manifest rev. ${inventoryData.manifest.revision}`}
+                </p>
+              )}
+              {current && !inventoryData.manifest && (
+                <p role="status" className="text-xs rounded-lg bg-warning/15 p-2">
+                  No manifest for {inventoryData.dispatchDate}. Only WMS status is filtering the list.
+                  Check the dispatch date before generating barcodes.
+                </p>
+              )}
               <label className="flex items-center gap-2 cursor-pointer font-medium">
-                <input
-                  type="checkbox"
-                  className="checkbox checkbox-primary checkbox-sm"
+                <input type="checkbox" className="checkbox checkbox-primary checkbox-sm"
                   checked={showStaging}
                   onChange={(e) => {
                     setShowStaging(e.target.checked);
@@ -411,23 +449,12 @@ export default function LpnPutAwayClient({
                     setCopyStatus("");
                   }}
                 />
-                Show LPNs planned for staging
+                Include staging and shipping
               </label>
-              {current &&
-                (inventoryData.manifest ? (
-                  <p className="text-xs text-base-content/75" role="status">
-                    Dispatch {inventoryData.dispatchDate} · Manifest rev. {inventoryData.manifest.revision}
-                    <br />
-                    {staged} of {total} LPNs {showStaging ? "marked for staging" : "hidden for staging"}
-                  </p>
-                ) : (
-                  <p role="status" className="text-xs rounded-lg bg-warning/15 p-2">
-                    No manifest for {inventoryData.dispatchDate}. All received LPNs are included.
-                  </p>
-                ))}
+              {showStaging && <p className="text-xs">Barcodes, copy and CSV include staging and shipping.</p>}
               {current && inventoryData.manifest && results.some((row) => !row.sku && !row.stagingRoute) && (
                 <p className="text-xs">
-                  Rows without a SKU stay visible unless the manifest lists their LPN.
+                  Placing rows without a SKU stay visible unless the manifest lists their LPN.
                 </p>
               )}
             </div>
@@ -614,6 +641,26 @@ export default function LpnPutAwayClient({
         </aside>
 
         <section className="min-w-0">
+          {current && (sourceMode === "inventory" || canUseWorkbook) && (
+            <div className="mb-4 print:hidden" role="status">
+              <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 rounded-xl border border-base-300 p-4">
+                {[
+                  ["Received", list.counts.received],
+                  ["Staging / shipping", list.counts.staging],
+                  ["Already put away", list.counts.putAway],
+                  ["Remaining", list.counts.remaining],
+                ].map(([label, count]) => (
+                  <div key={label}>
+                    <dt className="text-xs text-base-content/70">{label}</dt>
+                    <dd className={`text-2xl tabular-nums font-semibold ${label === "Remaining" ? "text-primary" : ""}`}>{count}</dd>
+                  </div>
+                ))}
+              </dl>
+              {list.counts.other > 0 && (
+                <p className="text-sm mt-2">{list.counts.other} excluded with other or conflicting WMS statuses.</p>
+              )}
+            </div>
+          )}
           {sourceMode === "upload" && !hasUploadRows ? (
             <div className="flex items-center justify-center min-h-72 border border-dashed border-base-300 rounded-lg text-base-content/50 text-sm">
               Filtered LPNs will appear here
@@ -628,10 +675,10 @@ export default function LpnPutAwayClient({
               Loading received LPNs for {selectedDate}…
             </div>
           ) : !current ? (
-            <p>Choose a received date to load the list.</p>
-          ) : !results.length && staged > 0 ? (
+            <p>Check the received and dispatch dates to load the list.</p>
+          ) : !results.length && list.counts.received > 0 ? (
             <div className="rounded-xl border border-base-300 p-6 text-center">
-              All {staged} received LPNs are planned for staging. Nothing to put away.
+              No LPNs remaining for put-away on {selectedDate}.
             </div>
           ) : results.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 min-h-72 border border-dashed border-base-300 rounded-lg text-base-content/50 text-sm px-4 text-center">

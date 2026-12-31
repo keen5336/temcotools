@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { PutAwayDateError } from "@/lib/lpn-put-away";
 import { getSession } from "@/lib/auth";
 import { getLpnPutAwayFromInventory } from "@/lib/wms-inventory";
 
@@ -11,12 +12,13 @@ export async function GET(req: NextRequest) {
 
   try {
     const rawDate = req.nextUrl.searchParams.get("date")?.trim() || undefined;
-    const data = await getLpnPutAwayFromInventory(rawDate);
+    const override = req.nextUrl.searchParams.get("dispatchDate")?.trim() || undefined;
+    const data = await getLpnPutAwayFromInventory(rawDate, override);
     return NextResponse.json({ ok: true, data });
   } catch (error) {
     return NextResponse.json(
-      { ok: false, error: error instanceof Error ? error.message : "Failed to load received LPNs from Inventory." },
-      { status: 500 },
+      { ok: false, error: error instanceof PutAwayDateError ? error.message : "Failed to load received LPNs from Inventory." },
+      { status: error instanceof PutAwayDateError ? 400 : 500 },
     );
   }
 }

@@ -51,7 +51,8 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
       });
     const { getLpnPutAwayFromInventory } = await import("./wms-inventory");
     const received = await getLpnPutAwayFromInventory("2026-11-01");
-    assert.deepEqual(received.rows.map(r=>r.lpn), ["LPN1", "LPN2"]);
+    assert.deepEqual(received.rows.map(r=>r.lpn), ["LPN1"]);
+    assert.deepEqual(received.counts, { received: 2, staging: 0, putAway: 0, other: 1, remaining: 1 });
     assert.deepEqual(received.availableDates, [{ date: "2026-11-01", count: 2 }]);
     assert.equal(received.manifest, null);
     for (const scannedValue of ["LPN1", "LPN2", "LPN1", "NO-LABEL"])
@@ -284,6 +285,11 @@ test("seed once, count, reconcile and repeat without creating a wave", { skip: !
     assert.equal(stageAction(prepared,prepared.phases[0]).label,"Begin audit");
     assert.equal(prepared.phases[0].steps.find(step => step.name === "Appliance DMP")?.detail, "Fixture");
     const id = await beginAudit(dispatch, review.digest, actor);
+    assert.equal((await getLpnPutAwayFromInventory()).dispatchSource, "audit");
+    const manualDispatch = await getLpnPutAwayFromInventory(undefined, offsetDay(dispatch, 1));
+    assert.equal(manualDispatch.dispatchDate, offsetDay(dispatch, 1));
+    assert.equal(manualDispatch.dispatchSource, "manual");
+    assert.equal((await getLpnPutAwayFromInventory()).dispatchDate, dispatch);
     await assert.rejects(createFinalsReport({ userId: actor, dispatchDate: dispatch }), /Finish scanning/);
     const started = await dailyCycle();
     assert.equal(started.done, 7);

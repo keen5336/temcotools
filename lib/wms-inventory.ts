@@ -8,8 +8,9 @@ import type { RelayOwner } from "@/lib/api-relay/control";
 import { RelayError } from "@/lib/api-relay/model";
 import { getRelayStatus, requestViaRelay } from "@/lib/api-relay/service";
 import { parseLookup } from "./dmp-core";
-import type { StagingLine } from "./lpn-put-away";
-import { nextDispatchDay, isSameWarehouseDay, warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
+import { PutAwayDateError, putAwayDispatch, putAwayList, type StagingLine } from "./lpn-put-away";
+import { warehouseDayRange } from "./warehouse-days";
+import { isSameWarehouseDay, warehouseCalendarDay } from "@/lib/pick-waves-manifest-core";
 import {
   inventoryRecordsEqual,
   parseWmsInventoryWorkbook,
@@ -522,6 +523,7 @@ export async function queryWmsInventory(params: {
 }
 
 export type LpnPutAwayInventoryRow = {
+  status: string;
   lpn: string;
   vendor: string;
   customerName: string;
@@ -531,23 +533,27 @@ export type LpnPutAwayInventoryRow = {
   sku: string;
 };
 
-export type LpnPutAwayInventoryData = {
+export type LpnPutAwayInventoryData = ReturnType<typeof putAwayList<LpnPutAwayInventoryRow>> & ReturnType<typeof putAwayDispatch> & {
   selectedDate: string;
   todayWarehouseDate: string;
-  rows: LpnPutAwayInventoryRow[];
-  dispatchDate: string;
   manifest: { revision: number; items: StagingLine[] } | null;
   availableDates: { date: string; count: number }[];
   latestSync: (WmsInventorySyncSummary & { isFreshToday: boolean }) | null;
 };
 
-export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnPutAwayInventoryData> {
+export async function getLpnPutAwayFromInventory(rawDate?: string, override?: string): Promise<LpnPutAwayInventoryData> {
   const now = new Date();
   const todayWarehouseDate = warehouseCalendarDay(now);
-  const selectedDate = parseLookup("date", rawDate)?.query ?? todayWarehouseDate;
-  const dispatchDate = nextDispatchDay(selectedDate);
+  const selectedDate = rawDate ? parseLookup("date", rawDate)?.query : todayWarehouseDate;
+  if (!selectedDate) throw new PutAwayDateError("Choose a valid receipt date.");
+  const audit = override ? null : await prisma.propertyAudit.findFirst({
+    where: { mode: "walk", startedAt: warehouseDayRange(selectedDate), dispatchDate: { gte: selectedDate } },
+    orderBy: { startedAt: "desc" },
+    select: { dispatchDate: true },
+  });
+  const dispatch = putAwayDispatch(selectedDate, audit?.dispatchDate, override);
 
-  // A report receipt is eligible regardless of the current WMS status.
+  // Read every receipt for the counts, then classify before returning the work list.
   // Open ASNs and pending Order Inquiry supplements are not report receipts.
   const receiptWhere = { asnOnly: false, reportPending: false, receivedDate: { not: "" } };
   const [rows, dateGroups, latestSyncRow, manifest] = await Promise.all([
@@ -559,6 +565,7 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
       orderBy: [{ vendor: "asc" }, { lpn: "asc" }],
       select: {
         lpn: true,
+        status: true,
         vendor: true,
         customerName: true,
         orderNumber: true,
@@ -578,7 +585,7 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
       include: { syncedByUser: { select: { displayName: true } } },
     }),
     prisma.routeManifestSnapshot.findFirst({
-      where: { manifestDate: dispatchDate },
+      where: { manifestDate: dispatch.dispatchDate },
       orderBy: { revision: "desc" },
       select: { revision: true, items: {
         where: { isServiceOrAccessory: false }, orderBy: { rowIndex: "asc" },
@@ -598,8 +605,8 @@ export async function getLpnPutAwayFromInventory(rawDate?: string): Promise<LpnP
   return {
     selectedDate,
     todayWarehouseDate,
-    rows,
-    dispatchDate,
+    ...putAwayList(rows, manifest?.items ?? []),
+    ...dispatch,
     manifest,
     availableDates,
     latestSync: latestSyncRow
